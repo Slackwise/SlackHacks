@@ -3,7 +3,7 @@
 local now, bags, equipped, mail, offered, received, hooks = 100, {}, {}, {}, {}, {}, {}
 local inbox = {}
 local lootUnits, guidTokens, zone, subzone = {}, {}, nil, nil
-local cursor, lootItems, lootSources, rewards, choices = nil, {}, {}, {}, {}
+local cursor, lootItems, lootSources = nil, {}, {}
 local frames, callbacks, modules = {}, {}, {}
 local popup, notices = nil, {}
 local tradePartner = "Trade Partner-Realm"
@@ -54,6 +54,16 @@ ERR_TRADE_COMPLETE = "Trade complete."
 
 --- Supply unused native frame methods.
 local function noop() end
+--- Model Blizzard's native colon-separated item-link splitter.
+---@param separator string Native field separator.
+---@param text string Item payload.
+---@return string ... Item fields, including empty fields.
+function strsplit(separator, text)
+  assert(separator == ":")
+  local fields = {}
+  for field in (text .. separator):gmatch("(.-):") do fields[#fields + 1] = field end
+  return unpack(fields)
+end
 --- Supply an inspectable native widget mock.
 ---@param frameType string|nil Widget type.
 ---@param name string|nil Global name.
@@ -353,7 +363,7 @@ function GetTradeTargetItemInfo(slot) return "name", "icon", received[slot].coun
 function SlackHacks.unitFullName(unit) assert(unit == "NPC"); return tradePartner end
 --- Supply cursor ownership.
 function GetCursorInfo() if cursor then return "item", 101, cursor end end
-DeleteCursorItem, SendMail, GetQuestReward, PostAuction, BuyMerchantItem = noop, noop, noop, noop, noop
+DeleteCursorItem, SendMail, PostAuction, BuyMerchantItem = noop, noop, noop, noop
 TakeInboxItem, AutoLootMailItem = noop, noop
 --- Supply the visible inbox message count.
 ---@return number count Messages in the mailbox.
@@ -444,14 +454,6 @@ function GetSubZoneText() return subzone end
 C_Spell = {}
 --- Supply localized native gathering spell names.
 function C_Spell.GetSpellName(spellID) return tostring(spellID) end
---- Supply guaranteed quest rewards.
-function GetNumQuestRewards() return #rewards end
---- Supply no choice rewards.
-function GetNumQuestChoices() return #choices end
---- Supply reward links.
-function GetQuestItemLink(kind, index) return (kind == "choice" and choices or rewards)[index].link end
---- Supply reward quantities.
-function GetQuestItemInfo(kind, index) return "name", "icon", (kind == "choice" and choices or rewards)[index].count end
 
 assert(loadfile("ListviewBag.lua"))()
 assert(loadfile("InventoryLog.lua"))()
@@ -1131,25 +1133,99 @@ log:Reconcile()
 assert(data.entries[1].lootSource == nil,
   "Partially identified area loot must not falsely attribute the entire stack to one known mob")
 
+-- Replay the authoritative award before QUEST_TURNED_IN, as observed on Forever.
+for _, quantity in ipairs({ 1, 5, 10 }) do
+  reset(5)
+  assert(log.events.QUEST_LOOT_RECEIVED == "OnQuestLootReceived"
+    and not log.events.QUEST_COMPLETE and not log.events.QUEST_TURNED_IN and not hooks.GetQuestReward,
+    "Quest recording must use the actual award event without reward-dialog or post-hook dependencies")
+  log[log.events.QUEST_LOOT_RECEIVED](log, "QUEST_LOOT_RECEIVED", 277, link, quantity)
+  check(1, "Quest", quantity, 1)
+  bags[0][1].stackCount = 5 + quantity
+  log:Reconcile()
+  assert(#data.entries == 1, "The subsequent bag update must not duplicate an authoritative quest award")
+end
+
+-- Native rewards remain identifiable when bag notifications arrived before the award event.
 reset(5)
-rewards = { { link = link, count = 2 } }
-log:OnQuestComplete()
-log:OnQuestTurnedIn()
-bags[0][1].stackCount = 7
-log:Reconcile()
-check(1, "Quest", 2, 1)
-reset(5)
-rewards, choices = {}, { { link = link, count = 1 }, { link = other, count = 1 } }
-log:OnQuestComplete()
-hooks.GetQuestReward(2)
-log:OnQuestTurnedIn()
 bags[0][2] = stack(other, 1)
 log:Reconcile()
+assert(#data.entries == 0, "An unattributed gain must not be guessed to be a quest reward")
+log:OnQuestLootReceived("QUEST_LOOT_RECEIVED", 98310, other, 1)
 check(1, "Quest", 1, 1)
-bags[0][1].stackCount = 6
+assert(data.entries[1].link == other, "The native event must identify the awarded item without a selected choice")
 log:Reconcile()
-assert(#data.entries == 1, "Unselected quest rewards or unrelated gains must not create extra entries")
-choices = {}
+assert(#data.entries == 1, "A late quest award must be recorded once, without an additional delta record")
+
+reset(5)
+log:GetSettings().actionsToLog.Quest = false
+log:OnQuestLootReceived("QUEST_LOOT_RECEIVED", 277, link, 10)
+bags[0][1].stackCount = 15
+log:Reconcile()
+assert(#data.entries == 0, "Quest recording preferences must suppress native awards without guessing another action")
+
+reset(5)
+local beforeMissingReward = #notices
+log:OnQuestLootReceived("QUEST_LOOT_RECEIVED", 277, link, 0)
+assert(#data.entries == 0 and #notices == beforeMissingReward + 1
+  and notices[#notices]:find("Could not identify a confirmed quest reward", 1, true),
+  "Invalid native reward payloads must fail explicitly instead of recording a fabricated quantity")
+
+--- Build a complete native reward link with configurable display context.
+---@param level number Viewer level.
+---@param specialization number Viewer specialization.
+---@return string itemLink Native item hyperlink.
+local function contextualRewardLink(level, specialization)
+  return ("|cffffffff|Hitem:6453:0:0:0:0:0:0:0:%d:%d:0:0:1:100|h[Strong Anti-Venom]|h|r")
+    :format(level, specialization)
+end
+local rewardLink, bagLink = contextualRewardLink(0, 0), contextualRewardLink(20, 71)
+names[rewardLink], names[bagLink] = "Strong Anti-Venom", "Strong Anti-Venom"
+
+reset(5)
+bags[0] = { stack(rewardLink, 5) }
+log:ResetTracking()
+bags[0][1] = stack(bagLink, 10)
+log:OnQuestLootReceived("QUEST_LOOT_RECEIVED", 98282, rewardLink, 5)
+check(1, "Quest", 5, 1)
+assert(data.entries[1].link == bagLink,
+  "A viewer-context change must record only the real five-item gain and retain the bag's usable link")
+log:Reconcile()
+assert(#data.entries == 1, "A hyperlink context change must not duplicate quest reward records")
+
+reset(5)
+bags[0] = { stack(rewardLink, 5) }
+log:ResetTracking()
+log:Expect("Quest", rewardLink, 5, 1)
+bags[0][1] = stack(bagLink, 5)
+log:Reconcile()
+assert(#data.entries == 0, "Changing only a link's display context must not look like an inventory gain")
+
+-- The same identity matching must preserve the sender and immediate gain capture for incoming mail.
+reset(5)
+MailFrame = widget()
+local mailLink = "|Hitem:6453::::::::0:0:::1:100:0:0|h[Anti-Venom]|h"
+inbox = { { sender = "Other Character-Realm", { link = mailLink, count = 5 } } }
+log:OnInboxUpdate("MAIL_SHOW")
+hooks.TakeInboxItem(1, 1)
+bags[0][2] = stack(bagLink, 5)
+log:OnAcquiredBagUpdate()
+check(1, "Mail", 5, 1)
+assert(data.entries[1].link == bagLink and data.entries[1].counterparty == "Other Character-Realm",
+  "Mail links with different display context, zero formatting, and presentation must match the bag variant and sender")
+MailFrame = nil
+
+-- Physical variants must never match merely because their item IDs and viewer contexts agree.
+for _, field in ipairs({ 3, 4, 8, 9, 15 }) do
+  reset(5)
+  log:Expect("Looted", rewardLink, 5, 1)
+  local fields = { strsplit(":", bagLink:match("|H([^|]+)|h")) }
+  fields[field] = tostring(tonumber(fields[field]) + 1)
+  local different = "|cffffffff|H" .. table.concat(fields, ":") .. "|h[Strong Anti-Venom]|h|r"
+  bags[0][2] = stack(different, 5)
+  log:Reconcile()
+  assert(#data.entries == 0, "Enchants, gems, suffixes, random-property seeds, and bonus IDs must remain distinct")
+end
 
 reset(5)
 cursor = link

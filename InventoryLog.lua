@@ -14,9 +14,9 @@ local PAPER_ICON = "Interface\\Icons\\INV_Scroll_03"
 local snapshot, pending, metadataCache = nil, {}, {}
 local auctionRequests = {}
 local merchantOpen, bankOpen, guildBankOpen, tradeOpen = false, false, false, false
-local loot, questRewards, tradeItems, outgoingMail = {}, {}, {}, {}
+local loot, tradeItems, outgoingMail = {}, {}, {}
 local inbox = {}
-local questChoice, legacyAuctionLink, legacyAuctionRequest, outgoingMailRecipient
+local legacyAuctionLink, legacyAuctionRequest, outgoingMailRecipient
 local lastCursorLink, gatheringUntil, gatheringKind, reconcileTimer
 local window
 local observing = false
@@ -88,24 +88,48 @@ function module:IsLoggingEnabled()
   return self:GetSettings().enabled == true
 end
 
---- Add quantities to an aggregate without losing the item's captured metadata.
----@param items table Aggregates indexed by exact item link.
+--- Extract a variant identity without hyperlink presentation or viewer-dependent item fields.
+---@param link string|nil Item hyperlink.
+---@return string|nil identity Item modifiers, or the original non-item link.
+local function itemIdentity(link)
+  if not link then return nil end
+  local payload = link:match("|H(item:[^|]+)|h") or link
+  if not payload:match("^item:") then return payload end
+  local fields = { strsplit(":", payload) }
+  -- With the "item" prefix included, fields 10/11 are link level and viewing specialization.
+  -- Keep all physical modifiers, including random-property seeds and bonus IDs, unchanged.
+  if fields[10] then fields[10] = "0" end
+  if fields[11] then fields[11] = "0" end
+  -- Native links can represent absent modifiers with empty fields or omit a zero-valued tail.
+  for index, field in ipairs(fields) do
+    if field == "" then fields[index] = "0" end
+  end
+  for index = #fields, 3, -1 do
+    if fields[index] ~= "0" then break end
+    fields[index] = nil
+  end
+  return table.concat(fields, ":")
+end
+
+--- Add quantities by stable variant without losing the item's original hyperlink or metadata.
+---@param items table Aggregates indexed by stable item variant.
 ---@param item table Item metadata, including its link.
 ---@param count number Quantity to add.
 local function addItem(items, item, count)
-  local existing = items[item.link]
+  local identity = itemIdentity(item.link)
+  local existing = items[identity]
   if not existing then
     existing = {}
     for key, value in pairs(item) do existing[key] = value end
     existing.count = 0
-    items[item.link] = existing
+    items[identity] = existing
   end
   existing.count = existing.count + count
 end
 
 --- Capture mail/trade attachments as inventory until the transaction actually succeeds.
 ---@param kind string "mail", "player", or "target".
----@return table items Attached items indexed by link.
+---@return table items Attached items indexed by stable variant.
 local function attachments(kind)
   local items = {}
   for slot = 1, (kind == "mail" and (ATTACHMENTS_MAX_SEND or 12) or 6) do
@@ -152,7 +176,7 @@ local function readInventory()
   for slot = 1, lastBag + 19 do
     local link = GetInventoryItemLink and GetInventoryItemLink("player", slot)
     if link then
-      local old = snapshot and snapshot.items[link]
+      local old = snapshot and snapshot.items[itemIdentity(link)]
       addItem(state.items, old or Self.ListviewBag:GetInventoryLogMetadata(nil, nil,
         { hyperlink = link, isBound = true }),
         GetInventoryItemCount("player", slot))
@@ -160,16 +184,16 @@ local function readInventory()
   end
   local heldMail = attachments("mail")
   -- Server responses can outlive the visible attachment slots. Keep submitted mail in escrow.
-  for link, item in pairs(outgoingMail) do
-    local held = heldMail[link] and heldMail[link].count or 0
+  for identity, item in pairs(outgoingMail) do
+    local held = heldMail[identity] and heldMail[identity].count or 0
     if held < item.count then addItem(heldMail, item, item.count - held) end
   end
   for _, item in pairs(heldMail) do
-    addItem(state.items, snapshot and snapshot.items[item.link] or item, item.count)
+    addItem(state.items, snapshot and snapshot.items[itemIdentity(item.link)] or item, item.count)
   end
   if tradeOpen then
     for _, item in pairs(attachments("player")) do
-      addItem(state.items, snapshot and snapshot.items[item.link] or item, item.count)
+      addItem(state.items, snapshot and snapshot.items[itemIdentity(item.link)] or item, item.count)
     end
   end
   if bankOpen then
@@ -186,7 +210,8 @@ local function readInventory()
         for slot = 1, C_Container.GetContainerNumSlots(bag) do
           local info = C_Container.GetContainerItemInfo(bag, slot)
           if info and info.hyperlink then
-            state.bank[info.hyperlink] = (state.bank[info.hyperlink] or 0) + info.stackCount
+            local identity = itemIdentity(info.hyperlink)
+            state.bank[identity] = (state.bank[identity] or 0) + info.stackCount
           end
         end
       end
@@ -198,7 +223,8 @@ local function readInventory()
         local link = GetGuildBankItemLink(tab, slot)
         if link then
           local count = select(2, GetGuildBankItemInfo(tab, slot))
-          state.bank[link] = (state.bank[link] or 0) + count
+          local identity = itemIdentity(link)
+          state.bank[identity] = (state.bank[identity] or 0) + count
         end
       end
     end
@@ -217,7 +243,7 @@ end
 ---@return table|nil candidate Pending correlation, if logging is enabled.
 function module:Expect(action, link, count, direction, item, details, counterparty)
   if not observing or not self:IsLoggingEnabled() or not link or count <= 0 then return end
-  local candidate = { action = action, link = link, remaining = count,
+  local candidate = { action = action, link = link, identity = itemIdentity(link), remaining = count,
     direction = direction, item = item, details = details, counterparty = counterparty,
     expires = GetTime() + CORRELATION_SECONDS }
   pending[#pending + 1] = candidate
@@ -248,15 +274,16 @@ end
 
 --- Commit server-confirmed transfers and offset the baseline to prevent duplicate delta records.
 ---@param action string Confirmed transaction type.
----@param items table Transferred quantities indexed by link.
+---@param items table Transferred quantities containing their original links.
 ---@param direction number Sign of the transfer.
 ---@param counterparty string|nil Mail recipient or trade partner captured before confirmation.
 function module:ConfirmTransfers(action, items, direction, counterparty)
   if not observing or not self:IsLoggingEnabled() then return end
   local current = readInventory()
-  for link, transfer in pairs(items) do
-    local item = direction > 0 and current.items[link] or snapshot and snapshot.items[link]
-    item = item or Self.ListviewBag:GetInventoryLogMetadata(nil, nil, { hyperlink = link })
+  for _, transfer in pairs(items) do
+    local identity = itemIdentity(transfer.link)
+    local item = direction > 0 and current.items[identity] or snapshot and snapshot.items[identity]
+    item = item or Self.ListviewBag:GetInventoryLogMetadata(nil, nil, { hyperlink = transfer.link })
     self:Record(item, action, transfer.count, direction, counterparty)
     -- Recording both sides matters when a trade exchanges identical items and its net delta is zero.
     if snapshot then addItem(snapshot.items, item, direction * transfer.count) end
@@ -272,16 +299,16 @@ function module:Reconcile()
   if GetCursorInfo and GetCursorInfo() == "item" then return end
   local current = readInventory()
   if snapshot then
-    local links = {}
-    for link in pairs(snapshot.items) do links[link] = true end
-    for link in pairs(current.items) do links[link] = true end
-    for link in pairs(links) do
-      local before, after = snapshot.items[link], current.items[link]
+    local identities = {}
+    for identity in pairs(snapshot.items) do identities[identity] = true end
+    for identity in pairs(current.items) do identities[identity] = true end
+    for identity in pairs(identities) do
+      local before, after = snapshot.items[identity], current.items[identity]
       local delta = (after and after.count or 0) - (before and before.count or 0)
       if delta ~= 0 then
         local direction, remaining = delta > 0 and 1 or -1, math.abs(delta)
         local item = direction > 0 and after or before
-        local bankGain = (current.bank[link] or 0) - (snapshot.bank[link] or 0)
+        local bankGain = (current.bank[identity] or 0) - (snapshot.bank[identity] or 0)
         if direction < 0 and bankGain > 0 then
           local count = math.min(remaining, bankGain)
           self:Record(item, "Banked", count, direction)
@@ -289,7 +316,7 @@ function module:Reconcile()
         end
         for _, candidate in ipairs(pending) do
           if remaining == 0 then break end
-          if candidate.expires >= GetTime() and candidate.link == link
+          if candidate.expires >= GetTime() and candidate.identity == identity
             and candidate.direction == direction and candidate.remaining > 0 then
             local count = math.min(remaining, candidate.remaining)
             self:Record(candidate.item or item, candidate.action, count, direction, candidate.counterparty, candidate.details)
@@ -326,7 +353,7 @@ function module:OnAcquiredBagUpdate()
       or (candidate.action == "Mail" and candidate.direction == 1))
       and candidate.remaining > 0 and candidate.expires >= GetTime() then
       current = current or readInventory()
-      local before, after = snapshot.items[candidate.link], current.items[candidate.link]
+      local before, after = snapshot.items[candidate.identity], current.items[candidate.identity]
       -- Leave unrelated updates coalesced so their loot, mail, and equipment notifications can settle.
       if after and after.count > (before and before.count or 0) then
         self:Reconcile()
@@ -340,9 +367,9 @@ end
 function module:ResetTracking()
   if reconcileTimer then self:CancelTimer(reconcileTimer); reconcileTimer = nil end
   pending, metadataCache, snapshot, auctionRequests = {}, {}, nil, {}
-  loot, questRewards, tradeItems, outgoingMail = {}, {}, {}, {}
+  loot, tradeItems, outgoingMail = {}, {}, {}
   inbox = {}
-  questChoice, legacyAuctionLink, legacyAuctionRequest, outgoingMailRecipient = nil, nil, nil, nil
+  legacyAuctionLink, legacyAuctionRequest, outgoingMailRecipient = nil, nil, nil
   lastCursorLink, gatheringUntil, gatheringKind = nil, nil, nil
   merchantOpen = MerchantFrame and MerchantFrame:IsShown() or false
   bankOpen = BankFrame and BankFrame:IsShown() or false
@@ -590,29 +617,20 @@ function module:OnItemCreated(event, message)
   self:OnAcquiredBagUpdate()
 end
 
---- Capture guaranteed and selectable quest rewards while their native item links are available.
-function module:OnQuestComplete()
-  if not self:IsLoggingEnabled() then return end
-  questRewards = {}
-  questChoice = nil
-  for _, kind in ipairs({ "reward", "choice" }) do
-    local count = kind == "reward" and GetNumQuestRewards() or GetNumQuestChoices()
-    for index = 1, count do
-      local link = GetQuestItemLink(kind, index)
-      if link then
-        questRewards[#questRewards + 1] = { link = link, count = select(3, GetQuestItemInfo(kind, index)),
-          choice = kind == "choice" and index or nil }
-      end
-    end
+--- Record the actual item award rather than relying on reward-dialog data or turn-in ordering.
+---@param event string Native reward event.
+---@param questID number Quest that awarded the item.
+---@param link string Actual reward hyperlink.
+---@param quantity number Awarded item quantity.
+function module:OnQuestLootReceived(event, questID, link, quantity)
+  if not observing or not self:IsLoggingEnabled() then return end
+  if type(link) ~= "string" or link == "" or type(quantity) ~= "number" or quantity < 1
+    or quantity >= math.huge or quantity ~= math.floor(quantity) then
+    prn("Could not identify a confirmed quest reward; its inventory change will remain unattributed.")
+    return
   end
-end
-
---- Commit reward candidates after the native quest turn-in succeeds.
-function module:OnQuestTurnedIn()
-  for _, item in ipairs(questRewards) do
-    if not item.choice or item.choice == questChoice then self:Expect("Quest", item.link, item.count, 1) end
-  end
-  questRewards = {}
+  -- QUEST_LOOT_RECEIVED is the native award confirmation, even before QUEST_TURNED_IN.
+  self:ConfirmTransfers("Quest", { { link = link, count = quantity } }, 1)
   self:QueueReconcile()
 end
 
@@ -632,10 +650,10 @@ function module:OnAuctionSellChanged()
   legacyAuctionLink = guid and C_Item.GetItemLinkByGUID and C_Item.GetItemLinkByGUID(guid)
   if not legacyAuctionLink and snapshot and itemID then
     -- Older clients without GUID links are safe only when the owned item ID has one variant.
-    for link, item in pairs(snapshot.items) do
+    for _, item in pairs(snapshot.items) do
       if item.itemID == itemID then
         if legacyAuctionLink then legacyAuctionLink = nil; break end
-        legacyAuctionLink = link
+        legacyAuctionLink = item.link
       end
     end
   end
@@ -784,7 +802,7 @@ function module:InstallHooks()
   if DeleteCursorItem then
     --- Confirm deletion through the matching negative delta.
     hooksecurefunc("DeleteCursorItem", function()
-      local item = snapshot and snapshot.items[lastCursorLink]
+      local item = snapshot and snapshot.items[itemIdentity(lastCursorLink)]
       if item then module:Expect("Destroyed", item.link, item.count, -1) end
       module:QueueReconcile()
     end)
@@ -831,11 +849,6 @@ function module:InstallHooks()
     hooksecurefunc("TakeInboxItem", function(index, slot) receivedMail(index, slot or 1) end)
   end
   if AutoLootMailItem then hooksecurefunc("AutoLootMailItem", receivedMail) end
-  if GetQuestReward then
-    --- Remember the chosen reward, rather than attributing every available choice.
-    ---@param choice number Selected reward index.
-    hooksecurefunc("GetQuestReward", function(choice) questChoice = choice end)
-  end
   --- Capture auction requests; failed/cancelled requests have no matching item loss.
   ---@param location table Native item location.
   ---@param duration number Listing duration.
@@ -921,8 +934,7 @@ function module:OnEnable()
   self:RegisterEvent("LOOT_OPENED", "OnLootOpened")
   self:RegisterEvent("LOOT_SLOT_CLEARED", "OnLootSlotCleared")
   self:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED", "OnSpellSucceeded")
-  self:RegisterEvent("QUEST_COMPLETE", "OnQuestComplete")
-  self:RegisterEvent("QUEST_TURNED_IN", "OnQuestTurnedIn")
+  self:RegisterEvent("QUEST_LOOT_RECEIVED", "OnQuestLootReceived")
   self:RegisterEvent("UI_INFO_MESSAGE", "OnInfoMessage")
   self:RegisterEvent("MAIL_SEND_SUCCESS", "OnMailSuccess")
   self:RegisterEvent("MAIL_FAILED", "OnMailFailed")
