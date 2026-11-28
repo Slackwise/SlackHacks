@@ -115,14 +115,17 @@ assert(type(alreadyCurrent.listviewBag.trashItemsOnce) == "table",
 local history = { { link = "item:101", action = "Sold", quantity = 2, category = "special" },
   { link = "item:102", action = "Looted", quantity = 1, category = "equipment" },
   { link = "item:103", action = "Unknown", quantity = 3 },
-  { link = "item:104", action = "Used", quantity = 1 } }
-local activeCharacter = { inventoryLog = { entries = history, actions = { Sold = false },
+  { link = "item:104", action = "Used", quantity = 1 },
+  { link = "item:105", action = "Mailed", quantity = 2, direction = -1, counterparty = "Recipient-Realm" },
+  { link = "item:106", action = "Mailed", quantity = 3, direction = 1, counterparty = "Untrusted Legacy Name" },
+  { link = "item:107", action = "Mailed", quantity = 1, counterparty = "Older Recipient-Realm" } }
+local activeCharacter = { inventoryLog = { entries = history, actions = { Sold = false, Mailed = false, Mail = true },
   categories = { special = false, consumables = false } } }
 activeCharacter.inventoryLog.actions.Unknown, activeCharacter.inventoryLog.actions.Used = false, false
 local otherCharacter = { reminders = { keep = true } }
 local oldProfile = { inventory = { autoRepair = true, autoSellGreyItems = true } }
 local optedIn = { inventory = { inventoryLogEnabled = true },
-  inventoryLog = { actionsToLog = { Unknown = true, Used = false, Sold = false } } }
+  inventoryLog = { actionsToLog = { Unknown = true, Used = false, Sold = false, Mailed = false, Sent = true } } }
 addon.db = { global = { configVersion = 17 }, char = activeCharacter, profile = oldProfile,
   profiles = { Default = oldProfile, Other = optedIn }, sv = { char = { One = activeCharacter, Two = otherCharacter } } }
 addon.migrateConfig()
@@ -140,8 +143,17 @@ assert(history[1].category == nil and history[2].category == "equipment"
 assert(activeCharacter.inventoryLog.actions.Unknown == nil and activeCharacter.inventoryLog.actions.Used == nil
   and optedIn.inventoryLog.actionsToLog.Unknown == nil and optedIn.inventoryLog.actionsToLog.Used == nil
   and optedIn.inventoryLog.actionsToLog.Sold == false
-  and #history == 4 and history[3].action == "Unknown" and history[4].action == "Used",
+  and #history == 7 and history[3].action == "Unknown" and history[4].action == "Used",
   "Retiring actions must preserve historical entries and unrelated recording preferences")
+assert(history[5].action == "Sent" and history[5].counterparty == "Recipient-Realm"
+  and history[6].action == "Mail" and history[6].counterparty == nil
+  and history[7].action == "Sent" and history[7].counterparty == "Older Recipient-Realm",
+  "Legacy Mailed history must split by direction while preserving recipients and never inventing old senders")
+assert(activeCharacter.inventoryLog.actions.Mailed == nil and activeCharacter.inventoryLog.actions.Mail == true
+  and activeCharacter.inventoryLog.actions.Sent == false
+  and optedIn.inventoryLog.actionsToLog.Mailed == nil and optedIn.inventoryLog.actionsToLog.Mail == false
+  and optedIn.inventoryLog.actionsToLog.Sent == true,
+  "Legacy mail choices must apply to both new actions without overriding explicit Mail or Sent settings")
 local developmentProfile = {
   inventory = { inventoryLogEnabled = true, autoRepair = true },
   inventoryLog = setmetatable({}, { __index = { enabled = false, entriesToKeep = 3000 } }),
@@ -151,6 +163,8 @@ addon.migrateConfig()
 assert(developmentProfile.inventory.inventoryLogEnabled, "An already-current config does not rerun migration 18")
 history[1].category, activeCharacter.inventoryLog.categories.special = "special", false
 activeCharacter.inventoryLog.actions.Unknown, activeCharacter.inventoryLog.actions.Used = false, false
+history[#history + 1] = { link = "item:108", action = "Mailed", direction = 1 }
+developmentProfile.inventoryLog.actionsToLog = { Mailed = false }
 addon.InventoryLog:MigrateCharacterSettings(activeCharacter)
 assert(history[1].category == nil and activeCharacter.inventoryLog.categories.special == nil
   and activeCharacter.inventoryLog.categories.consumables == false
@@ -159,6 +173,10 @@ assert(history[1].category == nil and activeCharacter.inventoryLog.categories.sp
 assert(addon.InventoryLog:GetSettings().enabled and developmentProfile.inventory.inventoryLogEnabled == nil
   and developmentProfile.inventory.autoRepair,
   "Runtime migration must preserve v18 opt-in even when AceDB inherits a disabled default")
+assert(history[#history].action == "Mail" and developmentProfile.inventoryLog.actionsToLog.Mail == false
+  and developmentProfile.inventoryLog.actionsToLog.Sent == false
+  and developmentProfile.inventoryLog.actionsToLog.Mailed == nil,
+  "Already-current v38 development saves must also migrate combined mail history and preferences")
 developmentProfile.inventory.inventoryLogEnabled = true
 developmentProfile.inventoryLog.enabled = false
 developmentProfile.inventoryLog.entriesToKeep = 17

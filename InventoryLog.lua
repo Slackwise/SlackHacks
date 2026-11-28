@@ -4,7 +4,7 @@ Self.InventoryLog = module
 
 module.ACTIONS = {}
 for _, action in ipairs({ "Quest", "Looted", "Gathered", "Created", "Purchased", "Sold", "Auctioned", "Destroyed",
-  "Banked", "Mailed", "Traded" }) do
+  "Banked", "Mail", "Sent", "Traded" }) do
   module.ACTIONS[#module.ACTIONS + 1] = { id = action, name = action }
 end
 
@@ -21,7 +21,18 @@ local lastCursorLink, gatheringUntil, gatheringKind, reconcileTimer
 local window
 local observing = false
 
---- Migrate the former Inventory checkbox and initialize standalone module settings.
+--- Preserve explicit mail choices when splitting the former combined action into Mail and Sent.
+---@param actions table Recording preferences or character display filters.
+local function migrateMailActions(actions)
+  local mailed = rawget(actions, "Mailed")
+  if mailed == nil then return end
+  for _, action in ipairs({ "Mail", "Sent" }) do
+    if rawget(actions, action) == nil then actions[action] = mailed end
+  end
+  actions.Mailed = nil
+end
+
+--- Migrate the former Inventory checkbox and combined mail action into standalone settings.
 ---@param profile table Saved profile, including profiles from earlier v38 development builds.
 function module:MigrateProfileSettings(profile)
   local config = profile.inventoryLog or {}
@@ -33,9 +44,10 @@ function module:MigrateProfileSettings(profile)
   if config.entriesToKeep == nil then config.entriesToKeep = 3000 end
   if config.actionsToLog == nil then config.actionsToLog = {} end
   config.actionsToLog.Unknown, config.actionsToLog.Used = nil, nil
+  migrateMailActions(config.actionsToLog)
 end
 
---- Remove retired ledger filters while preserving history and unrelated filter choices.
+--- Migrate mail directions and retire removed ledger filters without losing character history.
 ---@param character table Saved character data, including earlier v38 development builds.
 function module:MigrateCharacterSettings(character)
   character.inventoryLog = character.inventoryLog or {}
@@ -45,9 +57,15 @@ function module:MigrateCharacterSettings(character)
   end
   data.categories.special = nil
   data.actions.Unknown, data.actions.Used = nil, nil
+  migrateMailActions(data.actions)
   -- Resolve former Essentials through item metadata when the cache becomes available.
   for _, entry in ipairs(data.entries) do
     if entry.category == "special" then entry.category = nil end
+    if entry.action == "Mailed" then
+      entry.action = entry.direction == 1 and "Mail" or "Sent"
+      -- Older received entries never captured a sender; any legacy counterparty is not trustworthy.
+      if entry.direction == 1 then entry.counterparty = nil end
+    end
   end
 end
 
@@ -195,11 +213,13 @@ end
 ---@param direction number 1 for incoming items, -1 for outgoing items.
 ---@param item table|nil Metadata of the exact source slot when known.
 ---@param details table|nil Loot source and location captured before the slot disappears.
+---@param counterparty string|nil Mail sender captured before an inbox attachment is claimed.
 ---@return table|nil candidate Pending correlation, if logging is enabled.
-function module:Expect(action, link, count, direction, item, details)
+function module:Expect(action, link, count, direction, item, details, counterparty)
   if not observing or not self:IsLoggingEnabled() or not link or count <= 0 then return end
   local candidate = { action = action, link = link, remaining = count,
-    direction = direction, item = item, details = details, expires = GetTime() + CORRELATION_SECONDS }
+    direction = direction, item = item, details = details, counterparty = counterparty,
+    expires = GetTime() + CORRELATION_SECONDS }
   pending[#pending + 1] = candidate
   self:QueueReconcile()
   return candidate
@@ -210,7 +230,7 @@ end
 ---@param action string Action label.
 ---@param count number Changed quantity.
 ---@param direction number Sign of the inventory change.
----@param counterparty string|nil Mail recipient or trade partner captured before confirmation.
+---@param counterparty string|nil Mail sender, recipient, or trade partner captured before confirmation.
 ---@param details table|nil Captured loot source and location; absent on older history.
 function module:Record(item, action, count, direction, counterparty, details)
   if not observing or not self:IsLoggingEnabled() then return end
@@ -272,7 +292,7 @@ function module:Reconcile()
           if candidate.expires >= GetTime() and candidate.link == link
             and candidate.direction == direction and candidate.remaining > 0 then
             local count = math.min(remaining, candidate.remaining)
-            self:Record(candidate.item or item, candidate.action, count, direction, nil, candidate.details)
+            self:Record(candidate.item or item, candidate.action, count, direction, candidate.counterparty, candidate.details)
             candidate.remaining = candidate.remaining - count
             remaining = remaining - count
           end
@@ -303,7 +323,7 @@ function module:OnAcquiredBagUpdate()
   local current
   for _, candidate in ipairs(pending) do
     if (candidate.action == "Purchased" or candidate.action == "Created"
-      or (candidate.action == "Mailed" and candidate.direction == 1))
+      or (candidate.action == "Mail" and candidate.direction == 1))
       and candidate.remaining > 0 and candidate.expires >= GetTime() then
       current = current or readInventory()
       local before, after = snapshot.items[candidate.link], current.items[candidate.link]
@@ -638,7 +658,7 @@ end
 function module:OnMailSuccess()
   local sent, recipient = outgoingMail, outgoingMailRecipient
   outgoingMail, outgoingMailRecipient = {}, nil
-  self:ConfirmTransfers("Mailed", sent, -1, recipient)
+  self:ConfirmTransfers("Sent", sent, -1, recipient)
   self:QueueReconcile()
 end
 
@@ -648,8 +668,8 @@ function module:OnMailFailed()
   self:QueueReconcile()
 end
 
---- Cache inbox attachments before native pickup requests can remove their item information.
----@param event string|nil Native mailbox event, or nil when establishing a baseline.
+--- Cache inbox senders and attachments before native pickup requests remove their information.
+---@param event string|nil Native mailbox event, or nil for a baseline or pickup-time refresh.
 function module:OnInboxUpdate(event)
   local previous = inbox
   inbox = {}
@@ -661,14 +681,16 @@ function module:OnInboxUpdate(event)
   if messageCount < #previous then previous = {} end
   for index = 1, messageCount do
     inbox[index] = {}
-    for slot = 1, (ATTACHMENTS_MAX_RECEIVE or 12) do
+    local sender = GetInboxHeaderInfo and select(3, GetInboxHeaderInfo(index))
+    if sender == "" then sender = nil end
+    for slot = 1, (ATTACHMENTS_MAX_RECEIVE or ATTACHMENTS_MAX or 16) do
       local link = GetInboxItemLink(index, slot)
       local count = link and select(4, GetInboxItem(index, slot))
       if link and count and count > 0 then
         local old = previous[index] and previous[index][slot]
         -- Keep the request token across refreshes so repeated pickup clicks cannot double-count a gain.
-        inbox[index][slot] = old and old.link == link and old.count == count and old
-          or { link = link, count = count }
+        inbox[index][slot] = old and old.link == link and old.count == count and old.sender == sender and old
+          or { link = link, count = count, sender = sender }
       end
     end
   end
@@ -784,6 +806,11 @@ function module:InstallHooks()
   local function receivedMail(index, slot)
     if not observing or not module:IsLoggingEnabled() then return end
     local items = inbox[index]
+    -- Open All can see attachments that were unavailable when the earlier mailbox event was cached.
+    if not items or not next(items) or (slot and not items[slot]) then
+      module:OnInboxUpdate()
+      items = inbox[index]
+    end
     if not items or (slot and not items[slot]) then
       prn("Could not identify the requested mail attachments; their inventory changes will remain unattributed.")
       return
@@ -791,7 +818,7 @@ function module:InstallHooks()
     for attachment, item in pairs(items) do
       if not slot or attachment == slot then
         if not item.request or item.request.remaining == 0 or item.request.expires < GetTime() then
-          item.request = module:Expect("Mailed", item.link, item.count, 1)
+          item.request = module:Expect("Mail", item.link, item.count, 1, nil, nil, item.sender)
         end
       end
     end
@@ -1017,10 +1044,11 @@ local function renderViewport()
         GameTooltip:SetHyperlink(entry.link)
         local quantity = quantityText(entry, true)
         if quantity ~= "" then GameTooltip:AddLine("Quantity: " .. quantity, 1, 1, 1) end
-        if entry.action == "Mailed" and entry.direction == 1 then
-          GameTooltip:AddLine("Mail received", 1, 1, 1, true)
+        if entry.action == "Mail" then
+          GameTooltip:AddLine(entry.counterparty and ("Mail from: " .. entry.counterparty)
+            or "Mail received (sender unavailable)", 1, 1, 1, true)
         elseif entry.counterparty then
-          local label = entry.action == "Mailed" and "Mailed to: "
+          local label = entry.action == "Sent" and "Sent to: "
             or (entry.direction < 0 and "Traded to: " or "Traded from: ")
           GameTooltip:AddLine(label .. entry.counterparty, 1, 1, 1, true)
         end
@@ -1063,8 +1091,8 @@ local function renderViewport()
         row.timestamp:SetText(date("%m/%d %I:%M%p", entry.timestamp):lower())
         row.icon:SetTexture(entry.icon or PAPER_ICON)
         row.item:SetText(entry.link)
-        local counterparty = entry.action == "Mailed" and entry.direction == 1 and "(Received)"
-          or (entry.action == "Mailed" or entry.action == "Traded") and entry.counterparty
+        local counterparty = (entry.action == "Mail" or entry.action == "Sent" or entry.action == "Traded")
+          and entry.counterparty
         local creatureLoot = entry.action == "Looted" or entry.action == "Gathered"
         local source = creatureLoot and entry.lootSource
         local location = creatureLoot and entry.lootLocation

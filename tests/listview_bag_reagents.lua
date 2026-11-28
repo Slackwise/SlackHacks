@@ -228,6 +228,8 @@ local function entry(text, section)
 end
 openModernFilters(filtersButton)
 assert(menuEntries[1].text == "Show All" and menuEntries[1].response == MenuResponse.Refresh)
+assert(menuEntries[2].text == "Uncheck All" and menuEntries[2].response == MenuResponse.Refresh,
+  "Bag Uncheck All must appear directly below Show All and refresh the native menu")
 assert(not entry("Reagent Bag") and entry("Unflagged", "Flags").checked())
 assert(entry("Junk", "Flags").checked() and entry("Junk", "Categories").checked())
 assert(entry("Unbound", "Binding").checked() and entry("Soulbound", "Binding").checked()
@@ -260,6 +262,17 @@ end
 assert(filtersButton.label == "Filters (17)", "Count every visible unchecked filter")
 entry("Show All").select()
 assert(filtersButton.label == "Filters (None)", "Show All must clear the filter count")
+local beforeUncheckAll = refreshes
+entry("Uncheck All").select()
+for _, value in ipairs(menuEntries) do
+  if value.checked then assert(not value.checked(), "Bag Uncheck All must deselect every visible checkbox") end
+end
+assert(filtersButton.label == "Filters (17)" and refreshes == beforeUncheckAll + 1
+  and profile.showReagentBagContents == false and not next(profile.protectedItems) and not next(profile.trashItems),
+  "Bulk deselection must refresh the bag without changing item flags or unrelated settings")
+entry("Show All").select()
+assert(filtersButton.label == "Filters (None)" and entry("Unflagged", "Flags").checked(),
+  "Show All must restore bag filters after bulk deselection")
 local updateFiltersLabel = upvalue(createFooter, "updateFiltersLabel")
 local originalProfile = SlackHacks.db.profile.listviewBag
 SlackHacks.db.profile.listviewBag = { flagFilters = { mail = false }, categoryFilters = {}, showReagentBagContents = false }
@@ -687,7 +700,9 @@ filtersButton = frames.SlackHacksListviewBagFiltersButton
 assert(filtersButton.template == "UIDropDownMenuTemplate" and filtersButton.label == "Filters (None)")
 local legacyButton = _G[filtersButton:GetName() .. "Button"]
 legacyButton.scripts.OnClick(legacyButton)
-assert(legacy[1].text == "Show All")
+assert(legacy[1].text == "Show All" and legacy[2].text == "Uncheck All"
+  and legacy[2].notCheckable and legacy[2].keepShownOnClick,
+  "Legacy bag filters must offer Uncheck All directly below Show All")
 categoryLabels = {}
 local inCategories = false
 for _, value in ipairs(legacy) do
@@ -709,6 +724,16 @@ end
 assert(table.concat(categoryLabels, ",") == expectedCategories, "Legacy menu must use the requested category order")
 legacy[1].func()
 assert(profile.flagFilters.unflagged and filtersButton.label == "Filters (None)")
+local unavailableWarbound = profile.bindingFilters.warbound
+legacy[2].func()
+for _, value in ipairs(legacy) do
+  if value.checked then assert(not value.checked(), "Legacy Uncheck All must deselect every visible checkbox") end
+end
+assert(filtersButton.label == "Filters (16)" and profile.bindingFilters.warbound == unavailableWarbound,
+  "Legacy bulk deselection must update the filter count without modifying unavailable bindings")
+legacy[1].func()
+assert(profile.flagFilters.unflagged and filtersButton.label == "Filters (None)",
+  "Legacy Show All must restore the bag after Uncheck All")
 forever = false
 
 -- Each item matches one checked category and its checked flag.

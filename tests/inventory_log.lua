@@ -358,6 +358,12 @@ TakeInboxItem, AutoLootMailItem = noop, noop
 --- Supply the visible inbox message count.
 ---@return number count Messages in the mailbox.
 function GetInboxNumItems() return #inbox end
+--- Supply the sender from the native inbox header before pickup or reindexing.
+---@param index number Message index.
+---@return nil packageIcon Unused package icon.
+---@return nil stationeryIcon Unused stationery icon.
+---@return string|nil sender Sender name.
+function GetInboxHeaderInfo(index) return nil, nil, inbox[index] and inbox[index].sender end
 --- Supply exact attachment links before a native pickup request.
 ---@param index number Message index.
 ---@param slot number Attachment slot.
@@ -743,15 +749,80 @@ log:Reconcile()
 assert(#data.entries == 0, "Submitted mail must remain in escrow until success or failure")
 log:OnMailSuccess()
 log:Reconcile()
-check(1, "Mailed", 5, -1)
+check(1, "Sent", 5, -1)
 assert(data.entries[1].category == "consumables", "Staging must preserve captured filtering metadata")
 assert(data.entries[1].counterparty == "Mail Recipient-Realm",
   "Confirmed mail must retain the recipient submitted with its attachments, not the failed draft")
 
+-- Open All can start after inbox data arrived before Blizzard showed the mailbox frame.
+reset(5)
+MailFrame = widget()
+MailFrame:Hide()
+inbox = { { sender = "Other Character-Realm", { link = link, count = 1 } } }
+log:OnInboxUpdate("MAIL_INBOX_UPDATE")
+MailFrame:Show()
+hooks.TakeInboxItem(1, 1)
+bags[0][1].stackCount = 6
+log:OnAcquiredBagUpdate()
+log:Reconcile()
+check(1, "Mail", 1, 1)
+assert(data.entries[1].counterparty == "Other Character-Realm",
+  "Open All must capture live attachments and their sender when the earlier inbox cache was empty")
+
+reset(5)
+MailFrame:Show()
+inbox = { { sender = "Bulk Sender-Realm" } }
+log:OnInboxUpdate("MAIL_SHOW")
+inbox[1][1] = { link = link, count = 1 }
+hooks.AutoLootMailItem(1)
+bags[0][1].stackCount = 6
+log:OnAcquiredBagUpdate()
+check(1, "Mail", 1, 1)
+assert(data.entries[1].counterparty == "Bulk Sender-Realm",
+  "Bulk pickup must refresh a cached message whose attachment metadata was not yet available")
+
+reset(5)
+MailFrame:Show()
+inbox = { { sender = "Money Sender-Realm" } }
+log:OnInboxUpdate("MAIL_SHOW")
+local beforeMoneyNotices = #notices
+hooks.AutoLootMailItem(1)
+log:Reconcile()
+assert(#data.entries == 0 and #notices == beforeMoneyNotices,
+  "Refreshing a money-only message must not invent an item receipt or report an attachment error")
+
+-- FrameXML's receive limit is sixteen, even before its lazy-loaded constants become available.
+reset(5)
+MailFrame:Show()
+inbox = { { sender = "Other Character-Realm", [16] = { link = link, count = 1 } } }
+log:OnInboxUpdate("MAIL_SHOW")
+hooks.TakeInboxItem(1, 16)
+bags[0][1].stackCount = 6
+log:OnAcquiredBagUpdate()
+check(1, "Mail", 1, 1)
+assert(data.entries[1].counterparty == "Other Character-Realm",
+  "Native Open All must record receive slots beyond the twelve outgoing attachment slots")
+
+-- A pickup-time refresh must preserve the request token for other pending attachments.
+reset(5)
+MailFrame:Show()
+inbox = { { sender = "Bulk Sender-Realm", { link = link, count = 1 } } }
+log:OnInboxUpdate("MAIL_SHOW")
+hooks.TakeInboxItem(1, 1)
+inbox[1][2] = { link = variant, count = 1 }
+hooks.TakeInboxItem(1, 2)
+hooks.TakeInboxItem(1, 1)
+bags[0][1].stackCount, bags[0][2] = 6, stack(variant, 1)
+log:OnAcquiredBagUpdate()
+assert(#data.entries == 2, "Refreshing a missing slot must not duplicate already requested attachments")
+bags[0][1].stackCount = 7
+log:Reconcile()
+assert(#data.entries == 2, "A refreshed request token must not attribute a later unrelated gain to mail")
+
 reset(5)
 MailFrame = widget()
 MailFrame:SetHeight(424)
-inbox = { { { link = link, count = 5 } } }
+inbox = { { sender = "Mail Sender-Realm", { link = link, count = 5 } } }
 log:OnInboxUpdate("MAIL_SHOW")
 assert(#data.entries == 0, "Opening mail must not count unclaimed attachments as received")
 hooks.TakeInboxItem(1)
@@ -759,18 +830,21 @@ log:OnInboxUpdate("MAIL_INBOX_UPDATE")
 hooks.TakeInboxItem(1, 1)
 assert(#data.entries == 0, "Repeated pickup requests must wait for an actual inventory gain")
 inbox[1][1] = nil
+inbox[1].sender = "Unrelated Sender-Realm"
 log:OnInboxUpdate("MAIL_INBOX_UPDATE")
 bags[0][1].stackCount = 10
 log:OnAcquiredBagUpdate()
-check(1, "Mailed", 5, 1)
-assert(not data.entries[1].counterparty, "Received mail must not store a fake outgoing recipient")
+check(1, "Mail", 5, 1)
+assert(data.entries[1].counterparty == "Mail Sender-Realm",
+  "Received mail must retain the sender captured before pickup rather than a later header or outgoing recipient")
 bags[0][1].stackCount = 15
 log:Reconcile()
 assert(#data.entries == 1, "Repeated pickup clicks must not leave duplicate mail correlations")
 
 reset(5)
 MailFrame:Show()
-inbox = { { { link = link, count = 5 } }, { { link = link, count = 5 } } }
+inbox = { { sender = "First Sender-Realm", { link = link, count = 5 } },
+  { sender = "Second Sender-Realm", { link = link, count = 5 } } }
 log:OnInboxUpdate("MAIL_SHOW")
 hooks.AutoLootMailItem(1)
 table.remove(inbox, 1)
@@ -778,13 +852,15 @@ log:OnInboxUpdate("MAIL_INBOX_UPDATE")
 hooks.AutoLootMailItem(1)
 bags[0][1].stackCount = 15
 log:OnAcquiredBagUpdate()
-check(1, "Mailed", 5, 1)
-check(2, "Mailed", 5, 1)
+check(1, "Mail", 5, 1)
+check(2, "Mail", 5, 1)
 assert(#data.entries == 2, "Reindexed identical messages must retain separate pickup requests")
+assert(data.entries[1].counterparty == "First Sender-Realm" and data.entries[2].counterparty == "Second Sender-Realm",
+  "Reindexed identical attachments must keep the sender associated with each pickup")
 
 reset(5)
 MailFrame:Show()
-inbox = { { { link = variant, count = 2 }, { link = other, count = 3 } } }
+inbox = { { sender = "Bulk Sender-Realm", { link = variant, count = 2 }, { link = other, count = 3 } } }
 log:OnInboxUpdate("MAIL_SHOW")
 hooks.AutoLootMailItem(1)
 inbox[1] = {}
@@ -793,8 +869,9 @@ bags[0][2], bags[0][3] = stack(variant, 2), stack(other, 3)
 log:OnAcquiredBagUpdate()
 local claimed = {}
 for _, entry in ipairs(data.entries) do claimed[entry.link] = entry end
-assert(#data.entries == 2 and claimed[variant].action == "Mailed" and claimed[variant].quantity == 2
-  and claimed[other].action == "Mailed" and claimed[other].quantity == 3,
+assert(#data.entries == 2 and claimed[variant].action == "Mail" and claimed[variant].quantity == 2
+  and claimed[other].action == "Mail" and claimed[other].quantity == 3
+  and claimed[variant].counterparty == "Bulk Sender-Realm" and claimed[other].counterparty == "Bulk Sender-Realm",
   "Bulk mail pickup must attribute each exact attachment and its quantity")
 
 reset(5)
@@ -823,11 +900,13 @@ reset(5)
 MailFrame:Show()
 inbox = { { { link = link, count = 1 } } }
 log:OnInboxUpdate("MAIL_SHOW")
-log:GetSettings().actionsToLog.Mailed = false
+log:GetSettings().actionsToLog.Mail = false
 hooks.TakeInboxItem(1, 1)
 bags[0][1].stackCount = 6
 log:OnAcquiredBagUpdate()
-assert(#data.entries == 0, "Disabling Mailed recording must also suppress received attachments")
+assert(#data.entries == 0, "Disabling Mail recording must suppress received attachments")
+log:Record({ link = link }, "Sent", 1, -1, "Still Enabled-Realm")
+assert(#data.entries == 1 and data.entries[1].action == "Sent", "Disabling Mail must not disable Sent")
 
 reset(5)
 MailFrame:Show()
@@ -837,7 +916,7 @@ hooks.TakeInboxItem(1, 1)
 log:OnInboxUpdate("MAIL_CLOSED")
 bags[0][1].stackCount = 6
 log:OnAcquiredBagUpdate()
-check(1, "Mailed", 1, 1)
+check(1, "Mail", 1, 1)
 MerchantFrame:Show()
 hooks[C_Container].UseContainerItem(0, 1)
 bags[0] = {}
@@ -1185,7 +1264,7 @@ bags[0][1].stackCount = 3
 log:Reconcile()
 assert(#data.entries == 0, "Disabled Sold actions must not be relabeled Unknown")
 reset(5)
-log:GetSettings().actionsToLog.Mailed = false
+log:GetSettings().actionsToLog.Sent = false
 mail[1], bags[0] = { link = link, count = 5 }, {}
 log:Reconcile()
 hooks.SendMail()
@@ -1193,6 +1272,8 @@ mail = {}
 log:OnMailSuccess()
 log:Reconcile()
 assert(#data.entries == 0, "Disabled confirmed transfers must still reconcile their inventory changes")
+log:Record({ link = link }, "Mail", 1, 1, "Still Enabled-Realm")
+assert(#data.entries == 1 and data.entries[1].action == "Mail", "Disabling Sent must not disable Mail")
 reset(5)
 log:GetSettings().actionsToLog.Unknown, log:GetSettings().actionsToLog.Used = true, true
 bags[0][1].stackCount = 6
@@ -1247,6 +1328,7 @@ data.bindings.unbound = true
 assert(#log:GetFilteredEntries("[") == 0, "Search must use literal text rather than Lua patterns")
 
 local titles, selections, filterButtons = {}, {}, {}
+local filterButtonOrder = {}
 local root = {
   --- Capture section titles.
   CreateTitle = function(_, title) titles[title] = true end,
@@ -1254,7 +1336,15 @@ local root = {
   --- Capture shared menu selections.
   CreateCheckbox = function(_, title, checked, select) selections[title] = { checked = checked, select = select } end,
   --- Supply native refresh responses.
-  CreateButton = function(_, title, select) filterButtons[title] = select; return { SetResponse = noop } end,
+  ---@param _ table Menu root.
+  ---@param title string Button label.
+  ---@param select function Selection callback.
+  ---@return table button Native button response stub.
+  CreateButton = function(_, title, select)
+    filterButtonOrder[#filterButtonOrder + 1] = title
+    filterButtons[title] = select
+    return { SetResponse = noop }
+  end,
 }
 data.categories.special = false
 SlackHacks.ListviewBag:OpenInventoryLogFilters({}, root, log)
@@ -1262,8 +1352,30 @@ assert(titles.Actions and titles.Binding and titles.Categories and not titles.Fl
   and selections.Quest and selections.Traded and not selections.Unflagged and not selections.Essentials
   and not selections.Unknown and not selections.Used,
   "Retired actions and Listview Bag-only categories must not appear in ledger filters")
+assert(selections.Mail and selections.Sent and not selections.Mailed,
+  "Received Mail and outgoing Sent must have separate display filters")
+selections.Mail.select()
+assert(data.actions.Mail == false and data.actions.Sent == nil and log:GetSettings().actionsToLog.Mail ~= false,
+  "Hiding Mail must not hide Sent or disable mail recording")
+data.actions.Mail = nil
+assert(filterButtonOrder[1] == "Show All" and filterButtonOrder[2] == "Uncheck All",
+  "Uncheck All must appear immediately below Show All in the modern ledger filter menu")
+local recordedSold = log:GetSettings().actionsToLog.Sold
+local hiddenUnknown = data.actions.Unknown
+data.actions.Unknown = true
+filterButtons["Uncheck All"]()
+for _, selection in pairs(selections) do
+  assert(selection.checked() == false, "Uncheck All must deselect every visible ledger checkbox")
+end
+assert(#log:GetFilteredEntries("") == 0 and #data.entries == 3000
+  and data.actions.Unknown == true and data.categories.special == false
+  and log:GetSettings().actionsToLog.Sold == recordedSold
+  and SlackHacks.db.profile.listviewBag.flagFilters.Sold == nil,
+  "Uncheck All must only change visible character display filters, preserving history and recording preferences")
+data.actions.Unknown = hiddenUnknown
 filterButtons["Show All"]()
-assert(data.categories.special == false, "Show All must not restore the retired, invisible Essentials filter")
+assert(data.categories.special == false and #log:GetFilteredEntries("") == 3000,
+  "Show All must restore visible filters without restoring the retired, invisible Essentials filter")
 selections.Sold.select()
 assert(data.actions.Sold == false and SlackHacks.db.profile.listviewBag.flagFilters.Sold == nil
   and log:GetSettings().actionsToLog.Sold ~= false,
@@ -1456,13 +1568,25 @@ local legacyFilters
 --- Capture the shared legacy filter menu.
 function EasyMenu(entries) legacyFilters = entries end
 SlackHacks.ListviewBag:OpenInventoryLogFilters({}, nil, log)
-assert(legacyFilters[2].text == "Actions" and legacyFilters[3].text == "Quest"
+assert(legacyFilters[1].text == "Show All" and legacyFilters[2].text == "Uncheck All"
+  and legacyFilters[3].text == "Actions" and legacyFilters[4].text == "Quest"
   and log.filtersMenu ~= SlackHacks.ListviewBag.filtersMenu)
 for _, entry in ipairs(legacyFilters) do
   assert(entry.text ~= "Essentials" and entry.text ~= "Unknown" and entry.text ~= "Used",
     "The legacy ledger filter must not offer retired actions or Listview Bag Essentials")
 end
-legacyFilters[3].func()
+legacyFilters[2].func()
+for _, entry in ipairs(legacyFilters) do
+  if entry.checked then
+    assert(entry.checked() == false, "Legacy Uncheck All must deselect every visible ledger checkbox")
+  end
+end
+assert(#log:GetFilteredEntries("") == 0 and panel.empty.shown,
+  "Legacy Uncheck All must immediately refresh the ledger to show no matching entries")
+legacyFilters[1].func()
+assert(#log:GetFilteredEntries("") == 3000 and panel.filters.text == "Filters (None)",
+  "Legacy Show All must restore the ledger after Uncheck All")
+legacyFilters[4].func()
 assert(data.actions.Quest == false and panel.filters.text == "Filters (1)")
 assert(log:IsEnabled(), "A parent shutdown does not clear the module's desired enabled state")
 log.active = false
@@ -1522,11 +1646,11 @@ bags[0] = {}
 log:Reconcile()
 assert(#data.entries == 1 and data.entries[1].action == "Sold" and data.entries[1].quantity == 2,
   "Clearing history must not invalidate an in-flight transaction")
-log:Record({ link = link }, "Mailed", 1, -1, "Long Mail Recipient-Realm")
+log:Record({ link = link }, "Sent", 1, -1, "Long Mail Recipient-Realm")
 log:Record({ link = link }, "Traded", 1, 1, "Trade Partner-Realm")
 log:Open()
 assert(panel.rows[1].action.text == "Traded" and panel.rows[1].counterparty.text == "Trade Partner-Realm"
-  and panel.rows[2].action.text == "Mailed" and panel.rows[2].counterparty.text == "Long Mail Recipient-Realm"
+  and panel.rows[2].action.text == "Sent" and panel.rows[2].counterparty.text == "Long Mail Recipient-Realm"
   and panel.rows[1].counterparty.fontSize < panel.rows[1].action.fontSize
   and panel.rows[1].counterparty.points.LEFT[2] < panel.rows[1].action.points.LEFT[2],
   "Transfer counterparties must appear beneath the action without changing its filter key")
@@ -1547,7 +1671,7 @@ assert(panel.rows[1].quantity.textColor[1] == GREEN_FONT_COLOR.r
 panel.rows[1].scripts.OnEnter(panel.rows[1])
 assert(GameTooltip.lines[2] == "Traded from: Trade Partner-Realm")
 panel.rows[2].scripts.OnEnter(panel.rows[2])
-assert(GameTooltip.lines[2] == "Mailed to: Long Mail Recipient-Realm")
+assert(GameTooltip.lines[2] == "Sent to: Long Mail Recipient-Realm")
 panel.rows[3].scripts.OnEnter(panel.rows[3])
 assert(#GameTooltip.lines == 1 and GameTooltip.lines[1] == "Quantity: -2",
   "Entries without counterparty metadata must show their quantity without stale transfer details")
@@ -1558,19 +1682,22 @@ assert(panel.rows[1].quantity.textColor[1] == RED_FONT_COLOR.r
   "Reusing a formerly positive row for a loss must replace its green color")
 panel.rows[1].scripts.OnEnter(panel.rows[1])
 assert(GameTooltip.lines[2] == "Traded to: Trade Partner-Realm")
-log:Record({ link = link }, "Mailed", 5, 1, "Legacy Name-Realm")
+log:Record({ link = link }, "Mail", 5, 1, "Mail Sender-Realm")
 log:Refresh()
-assert(panel.rows[1].action.text == "Mailed" and panel.rows[1].counterparty.text == "(Received)"
+assert(panel.rows[1].action.text == "Mail" and panel.rows[1].counterparty.text == "Mail Sender-Realm"
   and panel.rows[1].counterparty.shown
   and panel.rows[1].counterparty.points.LEFT[2] < panel.rows[1].action.points.LEFT[2],
-  "Incoming mail must show (Received) beneath Mailed, not an outgoing recipient name")
+  "Incoming mail must show its sender beneath Mail")
 panel.rows[1].scripts.OnEnter(panel.rows[1])
-assert(GameTooltip.lines[1] == "Quantity: +5" and GameTooltip.lines[2] == "Mail received"
-  and #GameTooltip.lines == 2, "Incoming mail tooltips must not describe a recipient")
-log:Record({ link = link }, "Mailed", 1, 1)
+assert(GameTooltip.lines[1] == "Quantity: +5" and GameTooltip.lines[2] == "Mail from: Mail Sender-Realm"
+  and #GameTooltip.lines == 2, "Incoming mail tooltips must identify the sender")
+log:Record({ link = link }, "Mail", 1, 1)
 log:Refresh()
-assert(panel.rows[1].counterparty.text == "(Received)" and panel.rows[1].counterparty.shown,
-  "Incoming mail without counterparty metadata must still show its received label")
+assert(panel.rows[1].action.text == "Mail" and not panel.rows[1].counterparty.shown,
+  "Older incoming mail without a sender must not invent one or retain a recycled row's name")
+panel.rows[1].scripts.OnEnter(panel.rows[1])
+assert(GameTooltip.lines[2] == "Mail received (sender unavailable)",
+  "Missing historical sender information must be explicit in the tooltip")
 log:Record({ link = other }, "Looted", 1, 1)
 log:Refresh()
 assert(panel.rows[1].entry.stackSize == 1 and panel.rows[1].quantity.text == ""
