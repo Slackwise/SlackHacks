@@ -8,6 +8,7 @@
 ### Inventory
 
 #### ListviewBag
+- Essentials options and filtering now exclude items unavailable on the current client.
 - Bank Once and Auction Once now let you choose quantities for stackable items. Automated deposits and Quick Sell split partial stacks and retain unfulfilled quantities.
 - Item flags distinguish crafting qualities and other item variants. Existing flags, including protection, and mail queues are cleared, so items must be flagged again.
 

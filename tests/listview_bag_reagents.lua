@@ -775,7 +775,6 @@ local cases = {
   { "other", makeItem(8, 15, "", 1) },
   { "special", makeItem(6948, 15, "", 1) },
   { "special", makeItem(211527, 15, "", 1) },
-  { "special", makeItem(280612, 15, "", 1) },
   { "special", makeItem(2901, 2, "INVTYPE_WEAPONMAINHAND", 1) },
   { "special", makeItem(7005, 2, "INVTYPE_WEAPON", 1) },
   { "special", makeItem(5956, 2, "INVTYPE_WEAPONMAINHAND", 1) },
@@ -801,8 +800,10 @@ profile.essentialItems[4471] = true
 assert(classify(tinder) == "special", "A saved opt-in for Flint and Tinder must remain enabled")
 profile.essentialItems[4471] = nil
 for _, item in ipairs(SlackHacks.ListviewBag.ESSENTIAL_ITEMS) do
-  assert(classify(makeItem(item.id, 15, "", 1)) == "special",
-    item.name .. " must remain an Essential by default")
+  if SlackHacks.ListviewBag:IsEssentialItemAvailable(item.id) then
+    assert(classify(makeItem(item.id, 15, "", 1)) == "special",
+      item.name .. " must remain an Essential by default")
+  end
 end
 profile.essentialItems[2901] = false
 assert(classify(makeItem(2901, 2, "INVTYPE_WEAPONMAINHAND", 1)) == "equipment",
