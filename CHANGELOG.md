@@ -1,5 +1,15 @@
 # SlackHacks Changelog
 
+## v40
+
+### Inventory
+
+#### ListviewBag
+- Shaman elemental totems are included in Essentials by default.
+
+### Info Display
+- Fixed the Friends and Guildie lists not appearing when enabled after a profile reset.
+
 ## v39
 
 #### General
@@ -30,7 +40,6 @@
 - Right-click toggles Junk (Once) on or off without changing remembered Junk or other flags.
 - Renamed "Default View" to "General View" and expanded the width to fit the text.
 - Listview Bag and Inventory Log filters include Uncheck All beneath Show All to deselect all visible filters without changing item flags or recording preferences.
-
 
 ## v37
 

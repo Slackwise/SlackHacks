@@ -160,6 +160,10 @@ module.ESSENTIAL_ITEMS = {
   { id = 11130, name = "Runed Golden Rod", unavailableRetail = true },
   { id = 11145, name = "Runed Truesilver Rod", unavailableRetail = true },
   { id = 16207, name = "Runed Arcanite Rod", unavailableRetail = true },
+  { id = 5175, name = "Earth Totem", unavailableRetail = true },
+  { id = 5176, name = "Fire Totem", unavailableRetail = true },
+  { id = 5177, name = "Water Totem", unavailableRetail = true },
+  { id = 5178, name = "Air Totem", unavailableRetail = true },
 }
 local ESSENTIAL_ITEM_IDS = {}
 for _, item in ipairs(module.ESSENTIAL_ITEMS) do ESSENTIAL_ITEM_IDS[item.id] = item end
