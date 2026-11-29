@@ -57,7 +57,9 @@ dbDefaults = {
     },
     listviewBag = {
       enabled = false,
-      showListviewBag = false,
+      interactions = { all = true, vendor = true, bank = true, auction = true, mail = true },
+      clicks = { all = true, backpack = true, reagent = true, specialty = true },
+      bagBindings = { backpack = true, allBags = true },
       flagFilters = { ["*"] = true },
       categoryFilters = { ["*"] = true },
       -- Retain the retired preference so existing profiles remain unchanged.
@@ -590,12 +592,9 @@ local function toggleListviewBag()
   if not profile.listviewBag then profile.listviewBag = {} end
   local newState = not profile.listviewBag.enabled
   profile.listviewBag.enabled = newState
-  profile.listviewBag.showListviewBag = newState
   if newState then
     if Self.ListviewBag then Self.ListviewBag:Enable() end
-    if Self.ListviewBag and Self.ListviewBag.SetShowListviewBag then Self.ListviewBag:SetShowListviewBag(true) end
   else
-    if Self.ListviewBag and Self.ListviewBag.SetShowListviewBag then Self.ListviewBag:SetShowListviewBag(false) end
     if Self.ListviewBag then Self.ListviewBag:Disable() end
   end
   local acr = LibStub and LibStub("AceConfigRegistry-3.0", true)
@@ -1099,11 +1098,11 @@ local function listviewFlagItemOptions(itemsField, flagName)
     local link, itemIcon
     if type(entry) == "table" then
       link, itemIcon = entry.link, entry.icon
-      -- A legacy entry can only resolve to the base item until its exact variant is seen again.
+      -- A linkless legacy entry cannot identify a particular item variant.
       if not link and entry.name then
         args.legacyInfo = {
           type = "description",
-          name = "Older entries show the base item until the exact item is seen in your bags.",
+          name = "Entries without item links show the base item.",
           width = "full",
           order = 0.5,
         }
@@ -1122,7 +1121,7 @@ local function listviewFlagItemOptions(itemsField, flagName)
       suffix = tostring(itemKey):find("\031soulbound", 1, true) and "(soulbound)"
         or tostring(itemKey):find("\031auction-ineligible", 1, true) and "(not auctionable)" or nil,
       desc = type(entry) == "table" and not entry.link
-        and "Older entries show the base item until the exact item is seen in your bags." or nil,
+        and "The item link is unavailable; showing the base item." or nil,
     }, function()
       local target = db.profile.listviewBag[itemsField]
       if type(target) == "table" then target[itemKey] = nil end
@@ -1200,7 +1199,14 @@ local function customEssentialItemOptions()
     empty = {
       type = "description",
       name = "|cff808080No custom essential items added.|r",
-      hidden = function() return next(db.profile.listviewBag.customEssentialItems) ~= nil end,
+      --- Hide the empty message when a saved custom item is available on this client.
+      ---@return boolean hidden Whether at least one custom item is visible.
+      hidden = function()
+        for id in pairs(db.profile.listviewBag.customEssentialItems) do
+          if Self.ListviewBag:IsEssentialItemAvailable(id) then return true end
+        end
+        return false
+      end,
       width = "full",
       order = 0,
     },
@@ -1317,14 +1323,16 @@ local function customEssentialItemOptions()
   }
   for id, item in pairs(db.profile.listviewBag.customEssentialItems or {}) do
     local itemID = id
-    args["item:" .. tostring(itemID)] = removableItemRow({
-      name = item.name or tostring(itemID),
-      link = item.link,
-      icon = item.icon,
-    }, function()
-      db.profile.listviewBag.customEssentialItems[itemID] = nil
-      if Self.ListviewBag then Self.ListviewBag:Refresh() end
-    end, "Remove this item from custom Essentials.", 0)
+    if Self.ListviewBag:IsEssentialItemAvailable(itemID) then
+      args["item:" .. tostring(itemID)] = removableItemRow({
+        name = item.name or tostring(itemID),
+        link = item.link,
+        icon = item.icon,
+      }, function()
+        db.profile.listviewBag.customEssentialItems[itemID] = nil
+        if Self.ListviewBag then Self.ListviewBag:Refresh() end
+      end, "Remove this item from custom Essentials.", 0)
+    end
   end
   return args
 end
@@ -1346,6 +1354,9 @@ local function essentialItemOptions()
     args["item:" .. id] = {
       type = "toggle",
       name = function() return C_Item.GetItemInfo(id) or defaultName end,
+      --- Hide built-in items unavailable on this client.
+      ---@return boolean hidden Whether the item is unavailable.
+      hidden = function() return not Self.ListviewBag:IsEssentialItemAvailable(id) end,
       get = function() syncEssentialSearch(); return db.profile.listviewBag.essentialItems[id] ~= false end,
       set = function(_, value)
         syncEssentialSearch()
@@ -1361,6 +1372,9 @@ local function essentialItemOptions()
     args[key] = {
       type = "toggle",
       name = choice.name,
+      --- Hide the retired inventory items on Retail.
+      ---@return boolean hidden Whether this is Retail.
+      hidden = function() return isRetail() end,
       get = function() syncEssentialSearch(); return db.profile.listviewBag.essentialItems[key] == true end,
       set = function(_, value)
         syncEssentialSearch()
@@ -1888,6 +1902,41 @@ local function dialogBindingUnavailable()
   return not db.profile.dialog.enabled
 end
 
+--- Disable bag controls when the module is disabled.
+---@return boolean disabled Whether the Listview Bag module is disabled.
+local function listviewBagUnavailable()
+  return not db.profile.listviewBag.enabled
+end
+
+--- Build related bag-opening toggles, preserving individual choices while All is enabled.
+---@param group string Saved settings group.
+---@param choices table Ordered keys and labels.
+---@return table args AceConfig toggles.
+local function bagOpeningOptions(group, choices)
+  local args = {}
+  for index, choice in ipairs(choices) do
+    local key, label = choice[1], choice[2]
+    args[key] = {
+      type = "toggle", name = label, order = index, width = "full",
+      desc = group == "interactions" and key == "all"
+        and "Includes trade and all Blizzard interaction windows, including quest and other NPC dialogs." or nil,
+      --- Read the saved opening preference.
+      ---@return boolean enabled Whether this opening source is enabled.
+      get = function() return db.profile.listviewBag[group][key] end,
+      --- Save the opening preference.
+      ---@param _ table Option path.
+      ---@param value boolean Selected value.
+      set = function(_, value) db.profile.listviewBag[group][key] = value end,
+      --- Disable individual choices while All applies.
+      ---@return boolean disabled Whether this choice is unavailable.
+      disabled = function()
+        return not db.profile.listviewBag.enabled or key ~= "all" and db.profile.listviewBag[group].all
+      end,
+    }
+  end
+  return args
+end
+
 local keybindingOptions = {}
 local ASSIST_TANK_BINDING_DETAIL = "Runs the generated Assist Tank Macro once it is enabled."
 addBindingOptions(keybindingOptions, "convenience", "Convenience", 1, {
@@ -1896,6 +1945,7 @@ addBindingOptions(keybindingOptions, "convenience", "Convenience", 1, {
   { "SLACKHACKS_MOUNT", "Mount" },
   { "SLACKHACKS_SETBINDINGS", "Load Keybindings", hidden = function() return not isSlackwise() end },
   { "SLACKHACKS_OPTIONS", "Open Options" },
+  { "SLACKHACKS_LISTVIEW_BAG", "Open Listview Bag" },
   { "SLACKHACKS_QUICK_KEYBIND_MODE", "Open Quick Keybind Mode" },
   { "SLACKHACKS_CLICK_CASTING", "Open Click Casting" }
 })
@@ -1997,6 +2047,20 @@ options = {
       order = 6,
       args = {
         overview = goldModuleOverview("Small quality-of-life features for managing your inventory."),
+        hideBagsFrame = {
+          name = "Hide Bags Frame",
+          desc = "Hides the Blizzard Backpack and Bag icons/frame. " ..
+            "(Useful if you only use keyboard shortcuts to open your bags.)",
+          type = "toggle",
+          descStyle = "inline",
+          width = "full",
+          get = function() return db.profile.inventory.hideBagsFrame end,
+          set = function(_, value)
+            db.profile.inventory.hideBagsFrame = value
+            applyHideBagsFrame()
+          end,
+          order = 1
+        },
         autoSellGreyItems = {
           name = "Auto-Sell |cffff4040ALL|r Grey Items",
           desc = "Use Blizzard's grey-item sale when visiting a merchant. This sells all grey items, including protected items, unless Listview Bag's Auto-Sell Junk is enabled.",
@@ -2047,20 +2111,6 @@ options = {
               order = 3
             }
           },
-        },
-        hideBagsFrame = {
-          name = "Hide Bags Frame",
-          desc = "Hides the Blizzard Backpack and Bag icons/frame. " ..
-            "(Useful if you only use keyboard shortcuts to open your bags.)",
-          type = "toggle",
-          descStyle = "inline",
-          width = "full",
-          get = function() return db.profile.inventory.hideBagsFrame end,
-          set = function(_, value)
-            db.profile.inventory.hideBagsFrame = value
-            applyHideBagsFrame()
-          end,
-          order = 4.5
         },
         inventoryLog = {
           type = "group",
@@ -2148,19 +2198,62 @@ options = {
               end,
               order = 1
             },
-            showListviewBag = {
-              name = "Switch Backpack with Listview Bag",
-              desc = "Use Listview Bag instead of Blizzard's grid bags when opening the backpack. Turn this off to return to the standard bags.",
-              type = "toggle",
-              descStyle = "inline",
-              width = "full",
-              get = function() return db.profile.listviewBag.showListviewBag end,
-              set = function(_, value)
-                db.profile.listviewBag.showListviewBag = value
-                Self.ListviewBag:SetShowListviewBag(value)
-              end,
-              disabled = function() return not db.profile.listviewBag.enabled end,
-              order = 2
+            interactions = {
+              type = "group", name = "Interactions", inline = true, order = 2,
+              disabled = listviewBagUnavailable,
+              args = bagOpeningOptions("interactions", {
+                { "all", "Open on ALL interactions" },
+                { "vendor", "Open on Vendor interaction" },
+                { "bank", "Open on Bank interaction" },
+                { "auction", "Open on Auction House interaction" },
+                { "mail", "Open on Mail interaction" },
+              }),
+            },
+            clicks = {
+              type = "group", name = "Clicks", inline = true, order = 2.1,
+              disabled = listviewBagUnavailable,
+              args = bagOpeningOptions("clicks", {
+                { "all", "Open on ALL bag clicks" },
+                { "backpack", "Open on Backpack click" },
+                { "reagent", "Open on Reagent Bag click" },
+                { "specialty", "Open on Quiver/Ammo/Soul Shard Bag click" },
+              }),
+            },
+            bagBindings = {
+              type = "group", name = "Keybindings", inline = true, order = 2.2,
+              disabled = listviewBagUnavailable,
+              args = {
+                backpack = {
+                  type = "toggle", name = "Override Backpack Open", order = 1, width = "full",
+                  --- Read the backpack shortcut preference.
+                  ---@return boolean enabled Whether the shortcut is overridden.
+                  get = function() return db.profile.listviewBag.bagBindings.backpack end,
+                  --- Save and apply the backpack shortcut preference.
+                  ---@param _ table Option path.
+                  ---@param value boolean Selected value.
+                  set = function(_, value)
+                    db.profile.listviewBag.bagBindings.backpack = value
+                    Self.ListviewBag:UpdateListViewBindings()
+                  end,
+                },
+                allBags = {
+                  type = "toggle", name = "Override All-Bags Open", order = 2, width = "full",
+                  --- Read the all-bags shortcut preference.
+                  ---@return boolean enabled Whether the shortcut is overridden.
+                  get = function() return db.profile.listviewBag.bagBindings.allBags end,
+                  --- Save and apply the all-bags shortcut preference.
+                  ---@param _ table Option path.
+                  ---@param value boolean Selected value.
+                  set = function(_, value)
+                    db.profile.listviewBag.bagBindings.allBags = value
+                    Self.ListviewBag:UpdateListViewBindings()
+                  end,
+                },
+                listviewKey1 = bindingKeyOption("SLACKHACKS_LISTVIEW_BAG", "Open Listview Bag", 1, 3,
+                  listviewBagUnavailable),
+                listviewKey2 = bindingKeyOption("SLACKHACKS_LISTVIEW_BAG", "Open Listview Bag", 2, 4,
+                  listviewBagUnavailable),
+              },
             },
             essentials = {
               type = "group",

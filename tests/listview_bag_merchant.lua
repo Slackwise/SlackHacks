@@ -1,6 +1,7 @@
 -- Run with Lua 5.1 from the addon root: lua tests/listview_bag_merchant.lua
 
-local profile = { enabled = true, protectedItems = {}, trashItems = {} }
+local profile = { enabled = true, protectedItems = {}, trashItems = {},
+  interactions = { all = false, vendor = false } }
 SlackHacks = setmetatable({ db = { profile = { listviewBag = profile } } }, { __index = _G })
 SlackHacks.Self = SlackHacks
 Enum = { ItemClass = {}, ItemQuality = { Common = 1 } }
@@ -20,6 +21,7 @@ function CreateFrame()
   return { SetOwner = function() end, SetAllPoints = function() end, Hide = function() end }
 end
 
+assert(loadfile("InventoryLog.lua"))()
 assert(loadfile("ListviewBag.lua"))()
 
 --- Read or replace a named closure upvalue.
@@ -61,12 +63,14 @@ local slots = {
   { itemID = 9, itemName = "Protected Grey", hyperlink = "Protected Grey", quality = 0 },
   { itemID = 10, itemName = "Uncached Grey", hyperlink = "Uncached Grey", quality = 0 },
 }
-for _, item in ipairs(slots) do profile.trashItems[statusKey(item.itemName, item.quality, 10, nil)] = true end
-profile.protectedItems[statusKey("Protected", 1, 10, nil)] = true
-profile.protectedItems[statusKey("Protected Grey", 0, 10, nil)] = true
-profile.bankItems = { [statusKey("Banked", 1, 10, nil)] = true }
-profile.auctionItems = { [statusKey("Auction", 1, 10, nil)] = true }
-profile.mailItems = { [statusKey("Mail", 1, 10, nil)] = true }
+for _, item in ipairs(slots) do
+  profile.trashItems[statusKey(item.itemName, item.quality, 10, nil, item.hyperlink)] = true
+end
+profile.protectedItems[statusKey("Protected", 1, 10, nil, "Protected")] = true
+profile.protectedItems[statusKey("Protected Grey", 0, 10, nil, "Protected Grey")] = true
+profile.bankItems = { [statusKey("Banked", 1, 10, nil, "Banked")] = true }
+profile.auctionItems = { [statusKey("Auction", 1, 10, nil, "Auction")] = true }
+profile.mailItems = { [statusKey("Mail", 1, 10, nil, "Mail")] = true }
 slots[#slots + 1] = { itemID = 11, quality = 0 }
 local actions = {}
 local warnings = {}
@@ -178,7 +182,8 @@ assert(loadfile("Core.lua"))()
 SlackHacks.db.profile.inventory = { autoSellGreyItems = true, autoRepair = false }
 local vendorContext = false
 local originalUseItem, originalSellJunk = C_Container.UseContainerItem, C_MerchantFrame.SellAllJunkItems
-SlackHacks.InventoryLog = {}
+local inventoryLog = SlackHacks.InventoryLog
+SlackHacks.InventoryLog = setmetatable({}, { __index = inventoryLog })
 --- Capture vendor context before either automatic seller invokes a protected sale.
 ---@param event string Merchant-open event.
 function SlackHacks.InventoryLog:OnInteraction(event)
@@ -226,11 +231,11 @@ SlackHacks:MERCHANT_SHOW("MERCHANT_SHOW")
 module:MERCHANT_SHOW()
 assert(table.concat(actions, ",") == "native", "The independent grey option must work when the bag module is disabled")
 C_Container.UseContainerItem, C_MerchantFrame.SellAllJunkItems = originalUseItem, originalSellJunk
-SlackHacks.InventoryLog = nil
+SlackHacks.InventoryLog = inventoryLog
 
 -- A separately protected soulbound copy must not be sold with an identical marked copy.
 do
-  local key = statusKey("Marked", 1, 10, nil)
+  local key = statusKey("Marked", 1, 10, nil, "Marked")
   local variant = key .. "\031auction-ineligible\031soulbound"
   slots = {
     { itemID = 1, itemName = "Marked", hyperlink = "Marked", quality = 1 },
@@ -313,5 +318,30 @@ do
     and timers[1].delay < timers[2].delay and timers[2].delay < timers[3].delay
     and timers[3].delay < timers[4].delay and timers[4].delay < timers[5].delay,
     "Unconfirmed sales must keep their one-time mark after progressively delayed checks.")
+end
+
+-- A Junk flag and a Protect flag on different crafting variants must not cross over.
+do
+  local junk = upvalue(upvalue(visitSlots, "isTrashItem"), "junk")
+  local a = "|Hitem:100:0:0:0:0:0:0:0:70:64:0:1:101|h[Ore]|h"
+  local b = "|Hitem:100:0:0:0:0:0:0:0:70:64:0:1:102|h[Ore]|h"
+  slots = {
+    { itemID = 100, itemName = "Ore", hyperlink = a, quality = 1 },
+    { itemID = 100, itemName = "Ore", hyperlink = b, quality = 1 },
+  }
+  C_Item.GetItemInfo = function(link) return "Ore", link, 1, 10 end
+  C_Item.GetDetailedItemLevelInfo = function() return 10 end
+  profile.trashItems, profile.trashItemsOnce = { [junk.variantKey(a, 1, 10)] = true }, {}
+  profile.protectedItems = { [statusKey("Ore", 1, 10, nil, b)] = true }
+  profile.auctionItems, profile.auctionItemsOnce, profile.bankItems, profile.bankItemsOnce, profile.mailItems =
+    {}, {}, {}, {}, {}
+  profile.auctionIneligibleOverrides = {}
+  local visited = {}
+  visitSlots(function(_, slot) visited[#visited + 1] = slot end)
+  assert(#visited == 1 and visited[1] == 1, "Only the explicitly marked variant may be sold.")
+  profile.trashItems[junk.variantKey(b, 1, 10)] = true
+  visited = {}
+  visitSlots(function(_, slot) visited[#visited + 1] = slot end)
+  assert(#visited == 1 and visited[1] == 1, "Protection must prevent selling its exact variant.")
 end
 print("Listview bag merchant tests passed")

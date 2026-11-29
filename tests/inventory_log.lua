@@ -1,5 +1,42 @@
 -- Run from the addon root with Lua 5.1: lua tests\inventory_log.lua
 
+do
+  local manifest = assert(io.open("embeds.xml", "r"))
+  local xml = manifest:read("*a")
+  manifest:close()
+  local include = assert(xml:match('<Include file="(Libs\\Ace3\\AceTimer%-3%.0\\AceTimer%-3%.0%.xml)"'),
+    "Inventory Log's AceTimer dependency must be included without relying on another addon")
+  local libraryManifest = assert(io.open(include, "r"))
+  local script = assert(libraryManifest:read("*a"):match('<Script file="([^"]+)"'))
+  libraryManifest:close()
+  assert(loadfile("Libs\\Ace3\\LibStub\\LibStub.lua"))()
+  C_Timer = { After = function() end }
+  assert(loadfile(include:match("^(.*\\)") .. script))()
+  assert(LibStub("AceTimer-3.0", true), "The embedded AceTimer manifest must register the library")
+  LibStub, C_Timer = nil, nil
+end
+
+do
+  local file = assert(io.open("Init.lua", "r"))
+  local source = file:read("*a")
+  file:close()
+  local first = assert(source:find("function Self:OnInitialize()", 1, true))
+  local last = assert(source:find("  -- One-time nudge", first, true))
+  local startup = assert(loadstring(source:sub(first, last - 1) .. "\nend"))
+  local saved = { profiles = { Default = {} } }
+  local globals = { SlackHacksDB = saved }
+  local env = setmetatable({ Self = {}, _G = globals }, { __index = _G })
+  setfenv(startup, env)
+  startup()
+  local ok, message = pcall(env.Self.OnInitialize, env.Self)
+  assert(not ok and message:find("Inventory Log failed to load", 1, true) and globals.SlackHacksDB == saved,
+    "A missing Inventory Log module must fail explicitly without resetting saved settings")
+  env.Self.InventoryLog = { GetItemIdentity = function() end }
+  ok, message = pcall(env.Self.OnInitialize, env.Self)
+  assert(not ok and message:find("Listview Bag failed to load", 1, true) and globals.SlackHacksDB == saved,
+    "A missing Listview Bag module must fail explicitly without resetting saved settings")
+end
+
 local now, bags, equipped, mail, offered, received, hooks = 100, {}, {}, {}, {}, {}, {}
 local inbox = {}
 local lootUnits, guidTokens, zone, subzone = {}, {}, nil, nil

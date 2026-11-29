@@ -1,11 +1,13 @@
 -- Run with Lua 5.1 from the addon root: lua tests/listview_bag_status.lua
 
-local profile = { enabled = true, protectedItems = {}, trashItems = {} }
+local profile = { enabled = true, protectedItems = {}, trashItems = {},
+  interactions = { all = false, vendor = false, bank = false, auction = false, mail = false } }
 SlackHacks = setmetatable({ db = { profile = { listviewBag = profile } } }, { __index = _G })
 SlackHacks.Self = SlackHacks
 Enum = { ItemClass = {}, ItemQuality = { Common = 1 } }
 UIParent = {}
 C_AuctionHouse = {}
+C_Item = { GetItemInfo = function() return nil, nil, nil, nil, nil, nil, nil, 1 end }
 --- Allow auction eligibility checks in interaction tests.
 ---@return boolean valid Whether the item can be auctioned.
 function C_AuctionHouse.IsSellItemValid() return true end
@@ -648,6 +650,43 @@ assert(openedPicker > 0 and profile.mailAssignments.other == 1)
 legacy[2].func()
 assert(not getStatus("other"))
 
+-- Flags distinguish physical variants, but not the viewer's level or specialization.
+do
+  local statusKey = upvalue(visitSlots, "itemStatusKey")
+  local effectiveKey = upvalue(setStatus, "effectiveStatusKey")
+  local statuses = upvalue(setStatus, "ITEM_STATUSES")
+  local originalValidate = upvalue(setStatus, "validateStatusContext", function() return true end)
+  local saved = {}
+  for _, field in ipairs({ "trashItems", "trashItemsOnce", "auctionItems", "auctionItemsOnce",
+    "bankItems", "bankItemsOnce", "mailItems", "protectedItems",
+    "auctionIneligibleOverrides", "mailAssignments", "mailQueues" }) do
+    saved[field], profile[field] = profile[field], {}
+  end
+  local a = "|Hitem:100:0:0:0:0:0:0:0:70:64:0:1:101|h[Ore]|h"
+  local b = "|Hitem:100:0:0:0:0:0:0:0:70:64:0:1:102|h[Ore]|h"
+  local viewed = "|Hitem:100:0:0:0:0:0:0:0:80:65:0:1:101|h[Ore]|h"
+  local differentID = "|Hitem:101:0:0:0:0:0:0:0:70:64:0:1:101|h[Ore]|h"
+  local keyA, keyB = statusKey("Ore", 1, 10, nil, a), statusKey("Ore", 1, 10, nil, b)
+  assert(keyA == statusKey("Ore", 1, 10, nil, viewed)
+    and keyA ~= keyB and keyA ~= statusKey("Ore", 1, 10, nil, differentID),
+    "Viewer context must not change the key, but item IDs and bonuses must.")
+  local infoA = { name = "Ore", quality = 1, itemLevel = 10, link = a }
+  local contextA = { baseKey = keyA, eligible = true, bag = profile, entries = { {} } }
+  for _, status in ipairs(statuses) do
+    for _, mode in ipairs(status.onceField and { "once", "always" } or { "always" }) do
+      local key = effectiveKey(keyA, true, profile, false)
+      assert(setStatus(key, infoA, status, contextA, mode))
+      assert(getStatus(effectiveKey(keyA, true, profile, false), 1, a, 10).id == status.id)
+      assert(not getStatus(effectiveKey(keyB, true, profile, false), 1, b, 10),
+        status.id .. " " .. mode .. " must not flag another variant")
+      assert(getStatus(effectiveKey(keyA, true, profile, false), 1, viewed, 10).id == status.id)
+      setStatus(effectiveKey(keyA, true, profile, false), infoA, nil, contextA)
+    end
+  end
+  upvalue(setStatus, "validateStatusContext", originalValidate)
+  for field, value in pairs(saved) do profile[field] = value end
+end
+
 -- Build the actual window as on reload, including its flag header icon.
 local buildFrame = upvalue(module.OnEnable, "buildFrame")
 local createFooter = upvalue(buildFrame, "createFooter", function() end)
@@ -737,10 +776,10 @@ local pickerStackSize = 1
 for _, item in ipairs(items) do
   item.quality = item.quality or 1
   qualities[item.name] = item.quality
-  if item.field then profile[item.field][statusKey(item.name, item.quality, 10, nil)] = {} end
+  if item.field then profile[item.field][statusKey(item.name, item.quality, 10, nil, item.name)] = {} end
 end
 -- Older overlapping marks must sort as the same flag displayed on the row.
-profile.trashItems[statusKey("Protect", 1, 10, nil)] = {}
+profile.trashItems[statusKey("Protect", 1, 10, nil, "Protect")] = {}
 C_Container = {
   GetContainerNumSlots = function(bagID) return bagID == 0 and #items or 0 end,
   GetContainerItemInfo = function(_, slot)
@@ -782,7 +821,7 @@ layoutHeaders()
 assert(sortRefreshes == 4 and statusHeader.sortIcon.shown and statusHeader.sortIcon.rotation == math.pi / 2
   and displayedNames() == "Grey,Unmarked,Junk A,Junk B,Auction,Mail,Bank,Protect",
   "Returning to the flag column must start in ascending order")
-profile.mailItems[statusKey("Unmarked", 1, 10, nil)] = {}
+profile.mailItems[statusKey("Unmarked", 1, 10, nil, "Unmarked")] = {}
 assert(displayedNames() == "Grey,Junk A,Junk B,Auction,Mail,Unmarked,Bank,Protect",
   "Changing a flag must update its position in the active sort")
 
@@ -845,8 +884,13 @@ upvalue(module.OnEnable, "installBagMenuOptions", function() end)
 local realBuildFrame = upvalue(module.OnEnable, "buildFrame", function() end)
 upvalue(module.OnEnable, "hookMerchantJunkButton", function() end)
 upvalue(module.OnEnable, "updateMerchantJunkButton", function() end)
+local previousUpdateBindings = module.UpdateListViewBindings
+module.UpdateListViewBindings = function() end
+Enum.PlayerInteractionType = {}
 module:OnEnable()
 assert(registeredEvents.CURSOR_CHANGED == "OnCursorChanged", "Enable must register the supported cursor event")
+assert(registeredEvents.PLAYER_INTERACTION_MANAGER_FRAME_SHOW == "OnOtherBagInteractionOpen"
+  and registeredEvents.TRADE_SHOW == "OnOtherBagInteractionOpen", "All interactions must include Blizzard windows and trades")
 assert(registeredEvents.UNIT_INVENTORY_CHANGED == "OnSupplyInventoryChanged"
   and registeredEvents.UPDATE_INVENTORY_DURABILITY == "RefreshFooter",
   "Equipped ammunition and thrown durability must refresh")
@@ -866,8 +910,6 @@ assert(not upvalue(module.OnEnable, "auctionOpen") and not upvalue(module.OnBagI
 AuctionHouseFrame = openAuctionHouseFrame
 module:OnEnable()
 local previousShowDefaultBags = upvalue(module.OnDisable, "showDefaultBags", function() end)
-local previousUpdateBindings = module.UpdateListViewBindings
-module.UpdateListViewBindings = function() end
 EventRegistry.UnregisterCallback = function() end
 module:OnDisable()
 assert(not upvalue(module.OnDisable, "auctionOpen") and not upvalue(module.OnDisable, "temporaryView"),
@@ -913,7 +955,10 @@ function CreateFrame(kind, name, parent, template)
   function result:SetParent(parent) self.parent = parent end
   function result:GetParent() return self.parent end
   function result:GetPoint() return "TOPLEFT", unpack(self.points.TOPLEFT) end
-  if name == "SlackHacksMailAmountPrompt" then
+  if name == "SlackHacksFlagAmountPrompt" then
+    SlackHacks.testFlagPrompt = result
+    result.Inset, result.Bg = widget(), widget()
+  elseif name == "SlackHacksMailAmountPrompt" then
     amountPrompt, amountButtons, amountLabels = result, {}, {}
     result.Inset, result.Bg = widget(), widget()
     function result:CreateFontString(_, _, font)
@@ -1222,6 +1267,43 @@ recipientRow.scripts.OnClick()
 assert(picker.shown and not amountPrompt.shown and profile.bankItems.stack,
   "Unavailable stack metadata must preserve the flag and keep recipient selection open")
 amountPrompt:Hide()
+do
+local bankHelpers = upvalue(selectStatus, "bankDeposit")
+local priorGroups = upvalue(bankHelpers.OpenAmountPrompt, "collectGroups", function()
+  return {
+    { statusKey = "stack", hyperlink = row.statusInfo.link, count = 10, auctionEligible = true },
+    { statusKey = "stack", hyperlink = row.statusInfo.link, count = 7, auctionEligible = true },
+    { statusKey = "other", hyperlink = row.statusInfo.link, count = 90, auctionEligible = true },
+  }
+end)
+pickerStackSize = 20
+selectStatus(button, "stack", row.statusInfo, statuses[4], nil, "once")
+local flagPrompt = SlackHacks.testFlagPrompt
+assert(flagPrompt.shown and flagPrompt.title.text == "Bank Once Quantity" and flagPrompt.amount:GetText() == "17"
+  and profile.bankItems.stack and not profile.bankItemsOnce.stack and not rawget(flagPrompt.Bg, "texture"),
+  "Bank Once must prompt with the current matching stack total and Quick Sell's native panel background")
+flagPrompt.amount:SetText("0")
+flagPrompt.amount.scripts.OnEnterPressed()
+assert(flagPrompt.shown and profile.bankItems.stack, "Invalid quantities must not change the existing flag")
+flagPrompt.amount:SetText("5")
+flagPrompt.amount.scripts.OnEnterPressed()
+assert(not flagPrompt.shown and profile.bankItemsOnce.stack.remaining == 5 and not profile.bankItems.stack,
+  "Confirming a Bank Once quantity must preserve the exact remaining count")
+local beforeEmpty = upvalue(junk.reconcileOneTimeFlags, "collectGroups", function() return {} end)
+junk.reconcileOneTimeFlags(profile)
+assert(profile.bankItemsOnce.stack and profile.bankItemsOnce.stack.remaining == 5,
+  "An unfulfilled finite quantity must remain flagged even when no matching items are currently carried")
+upvalue(junk.reconcileOneTimeFlags, "collectGroups", beforeEmpty)
+selectStatus(button, "stack", row.statusInfo, statuses[2], nil, "once")
+assert(flagPrompt.shown and flagPrompt.title.text == "Auction Once Quantity",
+  "Auction Once must use an appropriately titled quantity prompt")
+setStatus("stack", row.statusInfo, statuses[3])
+flagPrompt.amount:SetText("6")
+flagPrompt.amount.scripts.OnEnterPressed()
+assert(not flagPrompt.shown and profile.protectedItems.stack and not profile.auctionItemsOnce.stack,
+  "A stale quantity prompt must not overwrite a changed flag")
+upvalue(bankHelpers.OpenAmountPrompt, "collectGroups", priorGroups)
+end
 pickerStackSize = 1
 openPicker(button, "another", row.statusInfo)
 recipientRow = pickerRow(scroll.elements[1])
@@ -1453,7 +1535,8 @@ profile.mailRecipients = {
   [2] = { nickname = "Empty", character = "Empty-Realm", icon = 2 },
 }
 profile.mailItems, profile.mailAssignments = {}, {}
-local swordKey, herbKey = statusKey("Sword", 1, 10, nil), statusKey("Herb", 1, 10, nil)
+local swordKey, herbKey = statusKey("Sword", 1, 10, nil, "sword-link"),
+  statusKey("Herb", 1, 10, nil, "reagent-link")
 profile.mailItems[swordKey], profile.mailItems[herbKey] = {}, {}
 profile.mailAssignments[swordKey], profile.mailAssignments[herbKey] = 1, 1
 for slot = 1, 13 do
@@ -2102,7 +2185,7 @@ do
     { itemID = 1, hyperlink = "sword-link", isBound = true },
     { itemID = 1, hyperlink = "sword-link" },
   }
-  local base = statusKey("Sword", 1, 10, nil)
+  local base = statusKey("Sword", 1, 10, nil, "sword-link")
   local variant = base .. "\031auction-ineligible"
   local info = { name = "Sword", quality = 1, itemLevel = 10, link = "sword-link" }
   local bound = { bag = profile, baseKey = base, eligible = false, soulbound = true, itemID = 1, link = "sword-link",

@@ -106,7 +106,8 @@ local function itemIdentity(link)
   if not link then return nil end
   local payload = link:match("|H(item:[^|]+)|h") or link
   if not payload:match("^item:") then return payload end
-  local fields = { strsplit(":", payload) }
+  local fields = {}
+  for field in (payload .. ":"):gmatch("(.-):") do fields[#fields + 1] = field end
   -- With the "item" prefix included, fields 10/11 are link level and viewing specialization.
   -- Keep all physical modifiers, including random-property seeds and bonus IDs, unchanged.
   if fields[10] then fields[10] = "0" end
@@ -120,6 +121,13 @@ local function itemIdentity(link)
     fields[index] = nil
   end
   return table.concat(fields, ":")
+end
+
+--- Return the stable identity shared by inventory tracking and item flags.
+---@param link string|nil Item hyperlink.
+---@return string|nil identity Item identity without presentation or viewer context.
+function module:GetItemIdentity(link)
+  return itemIdentity(link)
 end
 
 --- Add quantities by stable variant without losing the item's original hyperlink or metadata.
