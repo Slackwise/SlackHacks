@@ -2,7 +2,12 @@
 
 local retail = true
 local forever = false
-local profile = { showReagentBagContents = false, protectedItems = {}, trashItems = {} }
+local profile = {
+  showReagentBagContents = false, protectedItems = {}, trashItems = {},
+  interactions = { all = false, vendor = false, bank = false, auction = false, mail = false },
+  clicks = { all = true, backpack = true, reagent = true, specialty = true },
+  bagBindings = { backpack = true, allBags = true },
+}
 local frames = {}
 local refreshes = 0
 SlackHacks = setmetatable({ db = { profile = { listviewBag = profile } } }, { __index = _G })
@@ -1140,70 +1145,151 @@ function bagFrame:IsShown() return self.shown end
 function bagFrame:Show() self.shown = true end
 --- Close the mocked bag.
 function bagFrame:Hide() self.shown = false end
-upvalue(module.OnNativeBagOpen, "frame", bagFrame)
-upvalue(module.OnNativeBagOpen, "hideDefaultBags", function() end)
-upvalue(module.MERCHANT_SHOW, "updateMerchantJunkButton", function() end)
+upvalue(module.ToggleListviewBag, "frame", bagFrame)
+local suppressed = false
+upvalue(module.ToggleListviewBag, "hideDefaultBags", function() suppressed = true end)
+upvalue(module.OnNativeBagOpen, "showDefaultBags", function() suppressed = false end)
 profile.enabled = true
-profile.showListviewBag = true
-local hooks = {}
---- Capture native bag hooks for explicit execution.
----@param name string Native function name.
----@param callback function Hook callback.
-function hooksecurefunc(name, callback) hooks[name] = callback end
-for _, name in ipairs({ "OpenBackpack", "OpenBag", "ToggleBackpack", "ToggleBag", "CloseBackpack" }) do
-  _G[name] = function() end
-end
-local now = 0
---- Supply distinct timestamps for native toggles.
----@return number time
-function GetTime() now = now + 1; return now end
-upvalue(module.OnInitialize, "hookDefaultBagToggles")()
-for _, name in ipairs({ "OpenBackpack", "OpenBag" }) do
-  bagFrame.shown = true
-  hooks[name]()
-  assert(bagFrame.shown, name .. " must not close an already-open bag")
-  bagFrame.shown = false
-  hooks[name]()
-  assert(bagFrame.shown, name .. " must open a closed bag")
-end
-hooks.ToggleBackpack()
-assert(not bagFrame.shown, "Ordinary toggles must still close the bag")
-hooks.ToggleBackpack()
-assert(bagFrame.shown, "Ordinary toggles must still open the bag")
-hooks.CloseBackpack()
-assert(not bagFrame.shown, "Ordinary native close must still close the bag")
-
-for _, interaction in ipairs({
-  { open = "MAIL_SHOW", close = "MAIL_CLOSED" },
-  { open = "AUCTION_HOUSE_SHOW", close = "AUCTION_HOUSE_CLOSED" },
-  { open = "BANKFRAME_OPENED", close = "BANKFRAME_CLOSED" },
-  { open = "GUILDBANKFRAME_OPENED", close = "GUILDBANKFRAME_CLOSED" },
-  { open = "MERCHANT_SHOW", close = "MERCHANT_CLOSED" },
+profile.interactions = { all = false, vendor = false, bank = false, auction = false, mail = false }
+profile.clicks = { all = false, backpack = true, reagent = true, specialty = true }
+profile.bagBindings = { backpack = true, allBags = false }
+local bagOpening = upvalue(module.OnInitialize, "bagOpening")
+local openForInteraction = bagOpening.openForInteraction
+for _, choice in ipairs({
+  { "MERCHANT_SHOW", "vendor" }, { "BANKFRAME_OPENED", "bank" },
+  { "GUILDBANKFRAME_OPENED", "bank" }, { "AUCTION_HOUSE_SHOW", "auction" }, { "MAIL_SHOW", "mail" },
 }) do
-  bagFrame.shown = true
-  if interaction.open == "MERCHANT_SHOW" then
-    module:MERCHANT_SHOW()
-  else
-    module:OnBagInteractionOpen(interaction.open)
-  end
-  for _, name in ipairs({ "OpenBackpack", "OpenBag", "ToggleBackpack", "ToggleBag", "CloseBackpack" }) do
-    hooks[name]()
-    assert(bagFrame.shown, interaction.open .. ": " .. name .. " must keep the bag open before the interaction frame is shown")
-  end
-  if interaction.close == "MERCHANT_CLOSED" then
-    module:MERCHANT_CLOSED()
-  else
-    module:OnBagInteractionClosed(interaction.close)
-  end
-  hooks.CloseBackpack()
-  assert(not bagFrame.shown, interaction.close .. " must release the close guard")
+  bagFrame.shown = false
+  openForInteraction(choice[1])
+  assert(not bagFrame.shown, choice[1] .. " must respect the disabled choice")
+  profile.interactions[choice[2]] = true
+  openForInteraction(choice[1])
+  assert(bagFrame.shown and suppressed, choice[1] .. " must open when selected")
+  profile.interactions[choice[2]] = false
 end
-for _, name in ipairs({ "MailFrame", "MerchantFrame", "AuctionHouseFrame", "AuctionFrame", "BankFrame", "GuildBankFrame" }) do
-  _G[name] = { IsShown = function() return true end }
-  bagFrame.shown = true
-  hooks.ToggleBackpack()
-  hooks.CloseBackpack()
-  assert(bagFrame.shown, name .. " must protect the bag before the addon receives the open event")
-  _G[name] = nil
+profile.interactions.all = true
+bagFrame.shown = false
+openForInteraction("MAIL_SHOW")
+assert(bagFrame.shown, "All interactions must override the individual choices")
+bagFrame.shown = false
+module:OnOtherBagInteractionOpen("TRADE_SHOW")
+assert(bagFrame.shown, "All interactions must include trade")
+bagFrame.shown = false
+module:OnOtherBagInteractionOpen("PLAYER_INTERACTION_MANAGER_FRAME_SHOW")
+assert(bagFrame.shown, "All interactions must include other Blizzard interaction windows")
+profile.interactions.all = false
+bagFrame.shown = false
+module:OnOtherBagInteractionOpen("TRADE_SHOW")
+assert(not bagFrame.shown, "Trade must stay native when All interactions is disabled")
+local nativeOpen
+OpenAllBags = function() end
+function hooksecurefunc(name, callback)
+  assert(name == "OpenAllBags")
+  nativeOpen = callback
 end
+bagOpening.hookInteractionBagOpen()
+bagFrame.shown = false
+nativeOpen({})
+assert(not bagFrame.shown, "Unselected interactions must keep their native bags")
+profile.interactions.all = true
+nativeOpen({})
+assert(bagFrame.shown, "All interactions must include other interaction-owned bag opens")
+bagFrame.shown = false
+nativeOpen(nil)
+assert(not bagFrame.shown, "An ordinary all-bags keybinding must not count as an interaction")
+profile.interactions.all = false
+MerchantFrame = {}
+profile.interactions.vendor = true
+bagFrame.shown = false
+nativeOpen(MerchantFrame)
+assert(bagFrame.shown, "An individually selected interaction must suppress its native bags")
+profile.interactions.vendor = false
+MerchantFrame = nil
+
+local cursor, modified, quickMode
+function GetCursorInfo() return cursor end
+function IsModifiedClick() return modified end
+function KeybindFrames_InQuickKeybindMode() return quickMode end
+local families = { [0] = 0, [1] = 0, [2] = 1, [3] = 4, [5] = 0 }
+C_Container.GetContainerNumFreeSlots = function(id) return 1, families[id] end
+--- Supply a native bag button with observable hooks.
+---@param id number Bag identifier.
+---@return table button Mocked button.
+local function nativeButton(id)
+  local button = { hooks = {} }
+  function button:HookScript(script, callback) self.hooks[script] = callback end
+  function button:GetBagID() return id end
+  return button
+end
+MainMenuBarBackpackButton = nativeButton(0)
+CharacterReagentBag0Slot = nativeButton(5)
+CharacterBag0Slot, CharacterBag1Slot, CharacterBag2Slot = nativeButton(1), nativeButton(2), nativeButton(3)
+bagOpening.hookBagButtons()
+--- Simulate a physical left click on a native bag button.
+---@param button table Native button.
+local function click(button)
+  button.hooks.OnMouseDown(button, "LeftButton")
+  button.hooks.OnClick(button, "LeftButton")
+end
+for _, button in ipairs({ MainMenuBarBackpackButton, CharacterReagentBag0Slot, CharacterBag1Slot, CharacterBag2Slot }) do
+  bagFrame.shown = false
+  click(button)
+  assert(bagFrame.shown and suppressed, "Selected bag clicks must open the list")
+  click(button)
+  assert(not bagFrame.shown, "Selected bag clicks must toggle the list closed")
+end
+for _, choice in ipairs({
+  { "backpack", MainMenuBarBackpackButton }, { "reagent", CharacterReagentBag0Slot },
+  { "specialty", CharacterBag1Slot }, { "specialty", CharacterBag2Slot },
+}) do
+  profile.clicks[choice[1]] = false
+  bagFrame.shown, suppressed = false, true
+  click(choice[2])
+  assert(not bagFrame.shown and not suppressed, choice[1] .. " must respect its disabled choice")
+  profile.clicks[choice[1]] = true
+end
+bagFrame.shown, suppressed = false, true
+click(CharacterBag0Slot)
+assert(not bagFrame.shown and not suppressed, "Ordinary bags must remain native when All is disabled")
+profile.clicks.all = true
+click(CharacterBag0Slot)
+assert(bagFrame.shown, "All bag clicks must include ordinary bags")
+for _, condition in ipairs({ "cursor", "modified", "quickMode" }) do
+  cursor, modified, quickMode = condition == "cursor" and "item" or nil, condition == "modified", condition == "quickMode"
+  bagFrame.shown = false
+  click(MainMenuBarBackpackButton)
+  assert(not bagFrame.shown, condition .. " must not trigger the list")
+end
+cursor, modified, quickMode = nil, false, false
+
+local updateBindings = upvalue(module.UpdateListViewBindings, "updateListViewBindings")
+local bindingButton = { GetName = function() return "BagBinding" end }
+upvalue(updateBindings, "bagKeyBindingButton", bindingButton)
+local overrides, clears, combat = {}, 0, false
+function InCombatLockdown() return combat end
+function GetBindingKey(action)
+  if action == "TOGGLEBACKPACK" then return "B", "SHIFT-B" end
+  if action == "OPENALLBAGS" then return "F12" end
+end
+function ClearOverrideBindings() overrides, clears = {}, clears + 1 end
+function SetOverrideBindingClick(_, _, key) overrides[key] = true end
+module:UpdateListViewBindings()
+assert(overrides.B and overrides["SHIFT-B"] and not overrides.F12)
+module:UpdateListViewBindings()
+assert(clears == 1, "Unchanged bindings must not cause an UPDATE_BINDINGS loop")
+profile.bagBindings.backpack, profile.bagBindings.allBags = false, true
+combat = true
+module:UpdateListViewBindings()
+assert(overrides.B and not overrides.F12, "Binding updates must wait for combat to end")
+combat = false
+module:UpdateListViewBindings()
+assert(not overrides.B and overrides.F12, "Overrides must update independently after combat")
+local active = true
+function module:IsEnabled() return active end
+active, combat = false, true
+module:UpdateListViewBindings()
+assert(overrides.F12, "Disabling in combat must defer protected cleanup")
+combat = false
+module:UpdateListViewBindings()
+assert(not overrides.F12, "The combat-end update must clear disabled-module overrides")
 print("Listview bag interaction visibility tests passed")

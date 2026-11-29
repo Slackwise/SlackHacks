@@ -103,6 +103,38 @@ assert(loadfile("Options.lua"))()
 local getOptions = upvalue(SlackHacks.registerOptions, "getOptions")
 local bagOptions = getOptions().args.inventory.args.listviewBag.args
 do
+  local defaults = SlackHacks.dbDefaults.profile.listviewBag
+  for _, group in ipairs({ "interactions", "clicks", "bagBindings" }) do
+    profile[group] = {}
+    for key, value in pairs(defaults[group]) do
+      assert(value == true, group .. "." .. key .. " must default on")
+      profile[group][key] = value
+    end
+  end
+  assert(bagOptions.showListviewBag == nil, "The old master option must be removed")
+  for _, group in ipairs({ "interactions", "clicks" }) do
+    local options = bagOptions[group].args
+    assert(options.all.get() and not options.all.disabled())
+    for key, option in pairs(options) do
+      if key ~= "all" then assert(option.disabled(), key .. " must be disabled while All is enabled") end
+    end
+    options.all.set(nil, false)
+    for key, option in pairs(options) do
+      if key ~= "all" then assert(not option.disabled() and option.get(), key .. " must retain its choice") end
+    end
+    options.all.set(nil, true)
+  end
+  local updates = 0
+  local original = module.UpdateListViewBindings
+  module.UpdateListViewBindings = function() updates = updates + 1 end
+  bagOptions.bagBindings.args.backpack.set(nil, false)
+  bagOptions.bagBindings.args.allBags.set(nil, false)
+  assert(updates == 2 and not profile.bagBindings.backpack and not profile.bagBindings.allBags)
+  module.UpdateListViewBindings = original
+  assert(bagOptions.bagBindings.args.listviewKey1.type == "keybinding"
+    and bagOptions.bagBindings.args.listviewKey2.type == "keybinding")
+end
+do
   local classify = upvalue(upvalue(module.OnMailSendSuccess, "collectRecipientMailItems"), "itemCategory")
   local saved = profile.essentialItems
   profile.essentialItems = { [211527] = false, [20815] = false, arrows = true, soulShards = true }
@@ -656,40 +688,40 @@ for _, tag in ipairs({ "MENU_CONTAINER_FRAME", "MENU_CONTAINER_FRAME_COMBINED" }
   }
   nativeMenus[tag](nil, root)
   assert(label == "Switch to Listview Bag")
-  profile.enabled, profile.showListviewBag, active, switched, popup = true, false, true, false, nil
+  profile.enabled, active, switched, popup = true, true, false, nil
   actions[label]()
-  assert(switched and profile.showListviewBag and not popup,
+  assert(switched and not popup,
     "An enabled Listview Bag must switch views without an enable confirmation")
   profile.enabled = false
-  profile.showListviewBag, active, switched, popup = false, false, false, nil
+  active, switched, popup = false, false, nil
   label = nil
   nativeMenus[tag](nil, root)
   assert(label == "Switch to Listview Bag", "Blizzard's menu must remain available without replacement bags")
   actions[label]()
   assert(popup.kind == "SLACKHACKS_ENABLE_LISTVIEW_BAG"
     and StaticPopupDialogs[popup.kind].button2 == NO
-    and not profile.enabled and not profile.showListviewBag and not active and not switched,
+    and not profile.enabled and not active and not switched,
     "Declining an enable offer must leave the module and Blizzard bag view unchanged")
   local callsBefore = enableCalls
   StaticPopupDialogs[popup.kind].OnAccept(nil, popup.data)
-  assert(profile.enabled and profile.showListviewBag and active and switched and enableCalls == callsBefore + 1,
+  assert(profile.enabled and active and switched and enableCalls == callsBefore + 1,
     "Accepting must enable Listview Bag and open its view")
-  profile.enabled, profile.showListviewBag, switched, popup = false, false, false, nil
+  profile.enabled, switched, popup = false, false, nil
   actions[label]()
   assert(popup and not profile.enabled and not switched,
     "A disabled saved setting must require confirmation even if the module is still active")
   StaticPopupDialogs[popup.kind].OnAccept(nil, popup.data)
-  assert(profile.enabled and profile.showListviewBag and switched and enableCalls == callsBefore + 1,
+  assert(profile.enabled and switched and enableCalls == callsBefore + 1,
     "Confirming an already active module must show its view without restarting it")
-  profile.enabled, profile.showListviewBag, active = false, false, false
+  profile.enabled, active = false, false
   actions[label]()
   local offer, oldProfile, noticeCount = popup.data, SlackHacks.db.profile, #notices
-  SlackHacks.db.profile = { listviewBag = { enabled = false, showListviewBag = false } }
+  SlackHacks.db.profile = { listviewBag = { enabled = false } }
   StaticPopupDialogs[popup.kind].OnAccept(nil, offer)
   assert(not SlackHacks.db.profile.listviewBag.enabled and enableCalls == callsBefore + 1
     and #notices == noticeCount + 1, "A stale offer must not enable replacement bags in a new profile")
   SlackHacks.db.profile = oldProfile
-  oldProfile.listviewBag = { enabled = false, showListviewBag = false }
+  oldProfile.listviewBag = { enabled = false }
   noticeCount = #notices
   StaticPopupDialogs[popup.kind].OnAccept(nil, offer)
   assert(not oldProfile.listviewBag.enabled and enableCalls == callsBefore + 1
@@ -700,7 +732,7 @@ for _, tag in ipairs({ "MENU_CONTAINER_FRAME", "MENU_CONTAINER_FRAME_COMBINED" }
   function StaticPopup_Show() return nil end
   noticeCount = #notices
   actions[label]()
-  assert(not profile.enabled and not profile.showListviewBag and enableCalls == callsBefore + 1
+  assert(not profile.enabled and enableCalls == callsBefore + 1
     and #notices == noticeCount + 1, "A missing confirmation must report failure without enabling or switching bags")
   StaticPopup_Show = showPopup
   profile.enabled, active = true, true
@@ -799,21 +831,26 @@ assert(savedBag.essentialItems[6948] == false and savedBag.essentialItems.arrows
 SlackHacks.db = oldDB
 
 -- Exercise the production startup block before AceDB fills defaults, including already-current v18 saves.
+SlackHacks.LibStub = nil
 local startupFile = assert(io.open("Init.lua"))
 local startupSource = startupFile:read("*a")
 startupFile:close()
 local startupStart = assert(startupSource:find("function Self:OnInitialize()", 1, true))
 local startupEnd = assert(startupSource:find("  -- One-time nudge", startupStart, true))
-local initializeSavedSettings = assert(loadstring(startupSource:sub(startupStart, startupEnd - 1) .. "\nend"))
+local migrationStart = assert(startupSource:find("local function migrateListviewBagOpeningProfile(profile)", 1, true))
+local migrationEnd = assert(startupSource:find("--- Preserve each existing profile", migrationStart, true))
+local initializeSavedSettings = assert(loadstring(startupSource:sub(migrationStart, migrationEnd - 1)
+  .. startupSource:sub(startupStart, startupEnd - 1) .. "\nend"))
 setfenv(initializeSavedSettings, SlackHacks)
 initializeSavedSettings()
 local oldSaved = _G.SlackHacksDB
 _G.SlackHacksDB = {
   global = { configVersion = 18 },
   profiles = {
-    Default = { inventory = { inventoryLogEnabled = true, autoRepair = true } },
+    Default = { inventory = { inventoryLogEnabled = true, autoRepair = true }, listviewBag = { enabled = true } },
     Explicit = { inventory = { inventoryLogEnabled = true },
-      inventoryLog = { enabled = false, entriesToKeep = 17, actionsToLog = { Sold = false } } },
+      inventoryLog = { enabled = false, entriesToKeep = 17, actionsToLog = { Sold = false } },
+      listviewBag = { enabled = true, showListviewBag = true } },
     Other = { inventory = { inventoryLogEnabled = true } },
   },
 }
@@ -821,7 +858,16 @@ SlackHacks:OnInitialize()
 assert(SlackHacks.InventoryLog:IsLoggingEnabled() and SlackHacks.db.profile.inventory.autoRepair
   and SlackHacks.db.profile.inventory.inventoryLogEnabled == nil,
   "Materialized AceDB defaults must not erase a saved v18 opt-in")
+local migratedBag = SlackHacks.db.profile.listviewBag
+assert(not migratedBag.interactions.all and not migratedBag.interactions.vendor and not migratedBag.clicks.all
+  and not migratedBag.clicks.backpack and not migratedBag.bagBindings.backpack,
+  "An implicit legacy false must survive real AceDB default materialization")
 SlackHacks.db:SetProfile("Explicit")
+assert(not SlackHacks.db.profile.listviewBag.interactions.all and SlackHacks.db.profile.listviewBag.interactions.vendor
+  and SlackHacks.db.profile.listviewBag.interactions.bank and SlackHacks.db.profile.listviewBag.clicks.all
+  and SlackHacks.db.profile.listviewBag.bagBindings.backpack
+  and SlackHacks.db.profile.listviewBag.showListviewBag == nil,
+  "An enabled legacy replacement must retain its opening behavior")
 assert(not SlackHacks.InventoryLog:IsLoggingEnabled() and SlackHacks.InventoryLog:GetSettings().entriesToKeep == 17
   and SlackHacks.InventoryLog:GetSettings().actionsToLog.Sold == false
   and SlackHacks.InventoryLog:GetSettings().actionsToLog.Looted == true
@@ -832,5 +878,13 @@ assert(SlackHacks.InventoryLog:IsLoggingEnabled(), "Inactive profiles must also 
 dbFrame.scripts.OnEvent(dbFrame, "PLAYER_LOGOUT")
 SlackHacks:OnInitialize()
 assert(SlackHacks.InventoryLog:IsLoggingEnabled(), "Migrated opt-in must persist across logout/reload")
+_G.SlackHacksDB.global.listviewBagOpeningVersion = 19
+_G.SlackHacksDB.global.configVersion = nil
+_G.SlackHacksDB.profiles.Default.listviewBag = { enabled = true }
+SlackHacks:OnInitialize()
+SlackHacks.db:SetProfile("Default")
+assert(SlackHacks.db.profile.listviewBag.interactions.all and SlackHacks.db.profile.listviewBag.clicks.all
+  and SlackHacks.db.profile.listviewBag.bagBindings.backpack,
+  "A stripped default config version must not rerun an already-completed migration")
 SlackHacks.db, _G.SlackHacksDB = oldDB, oldSaved
 print("Listview bag vendor options tests passed")

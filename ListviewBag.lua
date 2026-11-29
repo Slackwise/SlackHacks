@@ -4736,8 +4736,16 @@ local function openDefaultBagsTemporarily()
   if not success then error(message, 0) end
 end
 
+--- Switch the menu's replacement mode by updating the opening preferences together.
+---@param show boolean Whether to enable replacement opening.
 local function setShowListviewBag(show)
-  settings().showListviewBag = show
+  local bag = settings()
+  bag.interactions.all, bag.clicks.all = show, show
+  bag.bagBindings.backpack, bag.bagBindings.allBags = show, show
+  if not show then
+    for _, key in ipairs({ "vendor", "bank", "auction", "mail" }) do bag.interactions[key] = false end
+    for _, key in ipairs({ "backpack", "reagent", "specialty" }) do bag.clicks[key] = false end
+  end
   if show then
     hideDefaultBags()
     module:UpdateListViewBindings()
@@ -4761,8 +4769,9 @@ function module:RequestShowListviewBag()
   --- Enable the module and show the replacement view without changing unrelated settings.
   local function switch()
     local config = settings()
-    config.enabled, config.showListviewBag = true, true
-    if module:IsEnabled() then setShowListviewBag(true) else module:Enable() end
+    config.enabled = true
+    if not module:IsEnabled() then module:Enable() end
+    setShowListviewBag(true)
     local registry = LibStub("AceConfigRegistry-3.0", true)
     if registry then registry:NotifyChange("SlackHacks") end
   end
@@ -4887,51 +4896,57 @@ local function openBagSettingsMenu(anchor)
   end
 end
 
+-- Keep related opening state together because this module is close to Lua's local-variable limit.
+local bagOpening = { hookedButtons = {} }
+--- Refresh native key overrides, deferring protected changes during combat.
 local function updateListViewBindings()
   if not bagKeyBindingButton or InCombatLockdown() then return end
+  local enabled = isModuleEnabled()
+  local bindings = settings().bagBindings
+  local backpack1, backpack2 = GetBindingKey("TOGGLEBACKPACK")
+  local all1, all2 = GetBindingKey("OPENALLBAGS")
+  -- Override updates can themselves fire UPDATE_BINDINGS; compare saved keys before rebuilding.
+  local signature = table.concat({ tostring(enabled), tostring(bindings.backpack), tostring(bindings.allBags),
+    backpack1 or "", backpack2 or "", all1 or "", all2 or "" }, "\031")
+  if signature == bagOpening.bindingSignature then return end
+  bagOpening.bindingSignature = signature
   ClearOverrideBindings(bagKeyBindingButton)
-  if not isModuleEnabled() or not settings().showListviewBag then return end
-  for _, command in ipairs({ "TOGGLEBACKPACK", "OPENALLBAGS" }) do
-    for _, key in ipairs({ GetBindingKey(command) }) do
-      if key then
-        SetOverrideBindingClick(bagKeyBindingButton, true, key, bagKeyBindingButton:GetName())
-      end
+  if not enabled then return end
+  for _, key in pairs({ bindings.backpack and backpack1, bindings.backpack and backpack2,
+    bindings.allBags and all1, bindings.allBags and all2 }) do
+    if key then
+      SetOverrideBindingClick(bagKeyBindingButton, true, key, bagKeyBindingButton:GetName())
     end
   end
 end
 
-local lastNativeBagToggle = 0
---- Return whether an interaction window currently needs access to bag contents.
----@return boolean interacting Whether an item-interaction window is open.
-local function isBagInteractionOpen()
-  return merchantOpen or mailOpen or auctionOpen or bankOpen or guildBankOpen
-    or (MerchantFrame and MerchantFrame:IsShown())
-    or (MailFrame and MailFrame:IsShown())
-    or (AuctionHouseFrame and AuctionHouseFrame:IsShown())
-    or (AuctionFrame and AuctionFrame:IsShown())
-    or (BankFrame and BankFrame:IsShown())
-    or (GuildBankFrame and GuildBankFrame:IsShown())
-    or false
+bagOpening.interactionOptions = {
+  MERCHANT_SHOW = "vendor", BANKFRAME_OPENED = "bank", GUILDBANKFRAME_OPENED = "bank",
+  AUCTION_HOUSE_SHOW = "auction", MAIL_SHOW = "mail",
+}
+
+--- Check whether a particular interaction opens the list view.
+---@param event string Interaction event.
+---@return boolean enabled Whether the interaction is selected.
+function bagOpening.interactionEnabled(event)
+  local choice = bagOpening.interactionOptions[event]
+  local options = settings().interactions
+  return options.all or choice ~= nil and options[choice] or false
 end
 
---- Toggle the list view for a native bag toggle, keeping interaction-driven requests open.
-local function toggleListViewFromNativeBagAction()
-  if openingDefaultBags then return end
-  if not frame or not isModuleEnabled() or not settings().showListviewBag then return end
-  if isBagInteractionOpen() then
-    hideDefaultBags()
-    frame:Show()
+--- Toggle the list view independently of the native bag binding overrides.
+function module:ToggleListviewBag()
+  if not isModuleEnabled() then
+    prn("Enable Listview Bag before opening it.")
     return
   end
-  local now = GetTime()
-  if now - lastNativeBagToggle < 0.01 then return end
-  lastNativeBagToggle = now
-  hideDefaultBags()
-  if frame:IsShown() then
-    frame:Hide()
-  else
-    frame:Show()
-  end
+  if frame:IsShown() then frame:Hide() else hideDefaultBags(); frame:Show() end
+end
+
+--- Open the list view for a selected interaction.
+---@param event string Interaction event.
+function bagOpening.openForInteraction(event)
+  if bagOpening.interactionEnabled(event) then hideDefaultBags(); frame:Show() end
 end
 
 local bagMenuHooksInstalled = false
@@ -4951,28 +4966,63 @@ local function installBagMenuOptions()
   end
 end
 
-local hookedBagToggleFuncs = {}
---- Hook native open, toggle, and close requests without treating an open request as a toggle.
-local function hookDefaultBagToggles()
-  for _, funcName in ipairs({ "ToggleBackpack", "ToggleBag" }) do
-    if _G[funcName] and not hookedBagToggleFuncs[funcName] then
-      hookedBagToggleFuncs[funcName] = true
-      hooksecurefunc(funcName, toggleListViewFromNativeBagAction)
+--- Handle Blizzard's interaction-owned all-bags opens, including interactions without individual controls.
+function bagOpening.hookInteractionBagOpen()
+  if bagOpening.interactionHookInstalled or not _G.OpenAllBags then return end
+  bagOpening.interactionHookInstalled = true
+  --- Distinguish frame-owned interaction opens from an ordinary all-bags shortcut.
+  ---@param owner table|nil Frame requesting the bags.
+  hooksecurefunc("OpenAllBags", function(owner)
+    if not owner or openingDefaultBags or not isModuleEnabled() then return end
+    local event
+    if owner == MerchantFrame then event = "MERCHANT_SHOW"
+    elseif owner == BankFrame or owner == GuildBankFrame then event = "BANKFRAME_OPENED"
+    elseif owner == MailFrame then event = "MAIL_SHOW"
+    elseif owner == AuctionHouseFrame or owner == AuctionFrame then event = "AUCTION_HOUSE_SHOW" end
+    if settings().interactions.all or event and bagOpening.interactionEnabled(event) then
+      hideDefaultBags()
+      frame:Show()
     end
-  end
-  for _, funcName in ipairs({ "OpenBackpack", "OpenBag" }) do
-    if _G[funcName] and not hookedBagToggleFuncs[funcName] then
-      hookedBagToggleFuncs[funcName] = true
-      hooksecurefunc(funcName, function() module:OnNativeBagOpen() end)
+  end)
+end
+
+--- Hook physical bag clicks, not the same native functions invoked by unoverridden keybindings.
+function bagOpening.hookBagButtons()
+  local buttons = { "MainMenuBarBackpackButton", "CharacterReagentBag0Slot" }
+  for index = 0, 3 do buttons[#buttons + 1] = "CharacterBag" .. index .. "Slot" end
+  for _, name in ipairs(buttons) do
+    local button = _G[name]
+    if button and not bagOpening.hookedButtons[button] then
+      bagOpening.hookedButtons[button] = true
+      local validClick = false
+      --- Ignore item placement, modified clicks, and keybind-mode clicks.
+      ---@param _ table Bag button.
+      ---@param mouseButton string Mouse button.
+      button:HookScript("OnMouseDown", function(_, mouseButton)
+        validClick = mouseButton == "LeftButton" and not GetCursorInfo()
+          and not IsModifiedClick() and not (KeybindFrames_InQuickKeybindMode and KeybindFrames_InQuickKeybindMode())
+      end)
+      --- Follow the preference for the clicked bag without intercepting other bags.
+      ---@param self table Bag button.
+      ---@param mouseButton string Mouse button.
+      button:HookScript("OnClick", function(self, mouseButton)
+        if mouseButton ~= "LeftButton" or not validClick then return end
+        validClick = false
+        if not isModuleEnabled() then return end
+        local bagID = self.GetBagID and self:GetBagID()
+        if bagID == nil then
+          if name == "MainMenuBarBackpackButton" then bagID = 0
+          elseif name == "CharacterReagentBag0Slot" then bagID = REAGENT_BAG_ID
+          else bagID = 4 - tonumber(name:match("CharacterBag(%d)Slot")) end
+        end
+        local options = settings().clicks
+        local _, family = C_Container.GetContainerNumFreeSlots(bagID)
+        local selected = options.all or bagID == 0 and options.backpack
+          or bagID == REAGENT_BAG_ID and options.reagent
+          or bagID ~= 0 and bagID ~= REAGENT_BAG_ID and family and family % 8 ~= 0 and options.specialty
+        if selected then module:ToggleListviewBag() else showDefaultBags() end
+      end)
     end
-  end
-  if _G.CloseBackpack and not hookedBagToggleFuncs.CloseBackpack then
-    hookedBagToggleFuncs.CloseBackpack = true
-    hooksecurefunc("CloseBackpack", function()
-      if frame and isModuleEnabled() and settings().showListviewBag and not isBagInteractionOpen() then
-        frame:Hide()
-      end
-    end)
   end
 end
 
@@ -5119,11 +5169,13 @@ local function buildFrame()
   bagKeyBindingButton:SetSize(1, 1)
   bagKeyBindingButton:SetPoint("TOPLEFT", UIParent, "TOPLEFT", -10, 10)
   bagKeyBindingButton:SetAlpha(0)
+  -- This frame survives module disable, so deferred combat-time cleanup still runs.
+  bagKeyBindingButton:RegisterEvent("PLAYER_REGEN_ENABLED")
+  --- Apply deferred override changes after combat.
+  bagKeyBindingButton:SetScript("OnEvent", function() module:UpdateListViewBindings() end)
+  --- Toggle the list for overridden native shortcuts.
   bagKeyBindingButton:SetScript("OnClick", function()
-    if isModuleEnabled() and settings().showListviewBag then
-      hideDefaultBags()
-      if frame:IsShown() then frame:Hide() else frame:Show() end
-    end
+    if isModuleEnabled() then module:ToggleListviewBag() end
   end)
 
   searchBox = CreateFrame("EditBox", "SlackHacksListviewBagSearchBox", content, "BagSearchBoxTemplate")
@@ -5402,7 +5454,8 @@ end
 --=====================================================================
 
 function module:OnInitialize()
-  hookDefaultBagToggles()
+  bagOpening.hookBagButtons()
+  bagOpening.hookInteractionBagOpen()
   installBagMenuOptions()
   if not isModuleEnabled() then
     self:SetEnabledState(false)
@@ -5415,6 +5468,8 @@ function module:OnEnable()
     return
   end
   installBagMenuOptions()
+  bagOpening.hookBagButtons()
+  bagOpening.hookInteractionBagOpen()
   buildFrame()
   merchantOpen = MerchantFrame and MerchantFrame:IsShown() or false
   mailOpen = MailFrame and MailFrame:IsShown() or false
@@ -5441,7 +5496,7 @@ function module:OnEnable()
   end
   updateMerchantJunkButton()
   self:RegisterEvent("BAG_OPEN", "OnNativeBagOpen")
-  self:RegisterEvent("PLAYER_REGEN_ENABLED", "UpdateListViewBindings")
+  self:RegisterEvent("UPDATE_BINDINGS", "UpdateListViewBindings")
   self:RegisterEvent("BAG_UPDATE_DELAYED", "OnBagUpdateDelayed")
   self:RegisterEvent("INVENTORY_SEARCH_UPDATE", "Refresh")
   self:RegisterEvent("GET_ITEM_INFO_RECEIVED", "OnBagUpdateDelayed")
@@ -5466,10 +5521,16 @@ function module:OnEnable()
   self:RegisterEvent("BANKFRAME_CLOSED", "OnBagInteractionClosed")
   self:RegisterEvent("GUILDBANKFRAME_OPENED", "OnBagInteractionOpen")
   self:RegisterEvent("GUILDBANKFRAME_CLOSED", "OnBagInteractionClosed")
-  EventRegistry:RegisterCallback("TokenFrame.OnTokenWatchChanged", self.RefreshFooter, self)
-  if settings().showListviewBag then
-    setShowListviewBag(true)
+  self:RegisterEvent("TRADE_SHOW", "OnOtherBagInteractionOpen")
+  if Enum.PlayerInteractionType then
+    self:RegisterEvent("PLAYER_INTERACTION_MANAGER_FRAME_SHOW", "OnOtherBagInteractionOpen")
   end
+  EventRegistry:RegisterCallback("TokenFrame.OnTokenWatchChanged", self.RefreshFooter, self)
+  self:UpdateListViewBindings()
+  if merchantOpen then bagOpening.openForInteraction("MERCHANT_SHOW") end
+  if mailOpen then bagOpening.openForInteraction("MAIL_SHOW") end
+  if auctionOpen then bagOpening.openForInteraction("AUCTION_HOUSE_SHOW") end
+  if bankOpen or guildBankOpen then bagOpening.openForInteraction("BANKFRAME_OPENED") end
 end
 
 function module:OnDisable()
@@ -5501,10 +5562,7 @@ function module:MERCHANT_SHOW()
   merchantOpen = true
   returnBlockedCursorItem()
   hookMerchantJunkButton()
-  if settings().showListviewBag then
-    hideDefaultBags()
-    frame:Show()
-  end
+  bagOpening.openForInteraction("MERCHANT_SHOW")
   if settings().autoSellMarkedItems then
     sellMarkedTrashItems(true)
   end
@@ -5515,6 +5573,12 @@ end
 function module:MERCHANT_CLOSED()
   merchantOpen = false
   renderRows()
+end
+
+--- Open for other supported interactions only when All interactions is selected.
+---@param event string Interaction-open event.
+function module:OnOtherBagInteractionOpen(event)
+  if isModuleEnabled() then bagOpening.openForInteraction(event) end
 end
 
 --- Keep the list view open and refresh guards when an item-interaction window opens.
@@ -5542,7 +5606,7 @@ function module:OnBagInteractionOpen(event)
   end
   if event == "GUILDBANKFRAME_OPENED" then guildBankOpen = true end
   returnBlockedCursorItem()
-  self:OnNativeBagOpen()
+  bagOpening.openForInteraction(event)
   renderRows()
 end
 
@@ -5580,6 +5644,7 @@ end
 ---@param _ string Event name.
 ---@param addonName string Loaded addon.
 function module:OnMailAddonLoaded(_, addonName)
+  if addonName == "Blizzard_MainMenuBarBagButtons" then bagOpening.hookBagButtons() end
   if addonName == "Auctionator" then
     if Self.ListviewBagAuction and Self.ListviewBagAuction.HasAuctionator() then Self.ListviewBagAuction.Cancel() end
     updateViewControls()
@@ -5687,13 +5752,11 @@ function module:OnMailInfoUpdate()
   end
 end
 
---- Show the list view for a native open request without toggling an already-open window closed.
+--- Restore native bags for native opens; interaction-owned opens are handled separately.
 function module:OnNativeBagOpen()
   if openingDefaultBags then return end
-  if isModuleEnabled() and settings().showListviewBag then
-    hideDefaultBags()
-    frame:Show()
-  end
+  if not isModuleEnabled() then return end
+  showDefaultBags()
 end
 
 function module:UpdateListViewBindings()

@@ -1,6 +1,7 @@
 -- Run with Lua 5.1 from the addon root: lua tests/listview_bag_merchant.lua
 
-local profile = { enabled = true, protectedItems = {}, trashItems = {} }
+local profile = { enabled = true, protectedItems = {}, trashItems = {},
+  interactions = { all = false, vendor = false } }
 SlackHacks = setmetatable({ db = { profile = { listviewBag = profile } } }, { __index = _G })
 SlackHacks.Self = SlackHacks
 Enum = { ItemClass = {}, ItemQuality = { Common = 1 } }

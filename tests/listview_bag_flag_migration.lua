@@ -228,4 +228,29 @@ do
   assert(development.listviewBag.protectedItems.new,
     "An already-v19 development save must be cleared exactly once.")
 end
+-- Preserve the former replacement choice in every profile, including already-v19 development saves.
+do
+  local on = { listviewBag = { enabled = true, showListviewBag = true, protectedItems = { keep = true } } }
+  local off = { listviewBag = { enabled = true, showListviewBag = false } }
+  local implicitOff = { listviewBag = { enabled = true } }
+  addon.db = { global = { configVersion = 19, listviewBagFlagResetVersion = 19 },
+    profiles = { On = on, Off = off }, profile = implicitOff }
+  addon.migrateConfig()
+  assert(not on.listviewBag.interactions.all and on.listviewBag.interactions.vendor
+    and on.listviewBag.interactions.bank and on.listviewBag.interactions.auction and on.listviewBag.interactions.mail
+    and on.listviewBag.clicks.all
+    and on.listviewBag.bagBindings.backpack and on.listviewBag.bagBindings.allBags
+    and on.listviewBag.showListviewBag == nil and on.listviewBag.protectedItems.keep)
+  for _, profile in ipairs({ off, implicitOff }) do
+    local bag = profile.listviewBag
+    assert(not bag.interactions.all and not bag.interactions.vendor and not bag.interactions.bank
+      and not bag.interactions.auction and not bag.interactions.mail and not bag.clicks.all
+      and not bag.clicks.backpack and not bag.clicks.reagent and not bag.clicks.specialty
+      and not bag.bagBindings.backpack and not bag.bagBindings.allBags)
+  end
+  on.listviewBag.clicks.all = false
+  addon.migrateConfig()
+  assert(not on.listviewBag.clicks.all and on.listviewBag.protectedItems.keep,
+    "Already-migrated choices and flags must not be reset.")
+end
 print("Listview bag flag migration tests passed")

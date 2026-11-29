@@ -1,6 +1,7 @@
 -- Run with Lua 5.1 from the addon root: lua tests/listview_bag_status.lua
 
-local profile = { enabled = true, protectedItems = {}, trashItems = {} }
+local profile = { enabled = true, protectedItems = {}, trashItems = {},
+  interactions = { all = false, vendor = false, bank = false, auction = false, mail = false } }
 SlackHacks = setmetatable({ db = { profile = { listviewBag = profile } } }, { __index = _G })
 SlackHacks.Self = SlackHacks
 Enum = { ItemClass = {}, ItemQuality = { Common = 1 } }
@@ -883,8 +884,13 @@ upvalue(module.OnEnable, "installBagMenuOptions", function() end)
 local realBuildFrame = upvalue(module.OnEnable, "buildFrame", function() end)
 upvalue(module.OnEnable, "hookMerchantJunkButton", function() end)
 upvalue(module.OnEnable, "updateMerchantJunkButton", function() end)
+local previousUpdateBindings = module.UpdateListViewBindings
+module.UpdateListViewBindings = function() end
+Enum.PlayerInteractionType = {}
 module:OnEnable()
 assert(registeredEvents.CURSOR_CHANGED == "OnCursorChanged", "Enable must register the supported cursor event")
+assert(registeredEvents.PLAYER_INTERACTION_MANAGER_FRAME_SHOW == "OnOtherBagInteractionOpen"
+  and registeredEvents.TRADE_SHOW == "OnOtherBagInteractionOpen", "All interactions must include Blizzard windows and trades")
 assert(registeredEvents.UNIT_INVENTORY_CHANGED == "OnSupplyInventoryChanged"
   and registeredEvents.UPDATE_INVENTORY_DURABILITY == "RefreshFooter",
   "Equipped ammunition and thrown durability must refresh")
@@ -904,8 +910,6 @@ assert(not upvalue(module.OnEnable, "auctionOpen") and not upvalue(module.OnBagI
 AuctionHouseFrame = openAuctionHouseFrame
 module:OnEnable()
 local previousShowDefaultBags = upvalue(module.OnDisable, "showDefaultBags", function() end)
-local previousUpdateBindings = module.UpdateListViewBindings
-module.UpdateListViewBindings = function() end
 EventRegistry.UnregisterCallback = function() end
 module:OnDisable()
 assert(not upvalue(module.OnDisable, "auctionOpen") and not upvalue(module.OnDisable, "temporaryView"),

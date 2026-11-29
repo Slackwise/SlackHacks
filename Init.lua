@@ -142,6 +142,36 @@ function icon(size)
   return "\124T" .. SLACKHACKS_ICON .. ":" .. (size or 16) .. "\124t"
 end
 
+--- Migrate one saved profile before AceDB materializes the new defaults.
+---@param profile table|nil Saved profile.
+local function migrateListviewBagOpeningProfile(profile)
+  local bag = type(profile) == "table" and rawget(profile, "listviewBag")
+  if type(bag) ~= "table" then return end
+  local oldSetting = rawget(bag, "showListviewBag")
+  -- Disabled/new profiles should receive the new defaults, not an implicit legacy false.
+  if oldSetting == nil and (rawget(bag, "enabled") ~= true
+      or rawget(bag, "interactions") or rawget(bag, "clicks") or rawget(bag, "bagBindings")) then return end
+  local old = oldSetting == true
+  if rawget(bag, "interactions") == nil then
+    -- The old switch opened for these interactions, not every Blizzard interaction window.
+    bag.interactions = { all = false, vendor = old, bank = old, auction = old, mail = old }
+  end
+  if rawget(bag, "clicks") == nil then bag.clicks = { all = old, backpack = old, reagent = old, specialty = old } end
+  if rawget(bag, "bagBindings") == nil then bag.bagBindings = { backpack = old, allBags = old } end
+  bag.showListviewBag = nil
+end
+
+--- Preserve each existing profile's replacement-bag choice in the new opening controls.
+local function migrateListviewBagOpening()
+  local migrated = {}
+  for _, profile in pairs(Self.db.profiles or {}) do
+    migrateListviewBagOpeningProfile(profile)
+    migrated[profile] = true
+  end
+  if Self.db.profile and not migrated[Self.db.profile] then migrateListviewBagOpeningProfile(Self.db.profile) end
+  Self.db.global.listviewBagOpeningVersion = 19
+end
+
 -- Maps a target config version to the function that migrates from (target - 1) to it.
 -- CONFIG_VERSION_RELEASES records the addon release that first ships each one; the "Config vN, addon vX"
 -- comments below mirror it.
@@ -805,6 +835,7 @@ CONFIG_MIGRATIONS = {
         .. "Reflag items, including protected items, before using Auto-Sell Junk.")
     end
     Self.db.global.listviewBagFlagResetVersion = 19
+    migrateListviewBagOpening()
   end,
 }
 
@@ -898,7 +929,8 @@ end
 function migrateConfig()
   local version = Self.db.global.configVersion or 0
   local pendingFlagReset = version == 19 and Self.db.global.listviewBagFlagResetVersion ~= 19
-  if version == CONFIG_VERSION and not pendingFlagReset then
+  local pendingBagOpening = version == 19 and Self.db.global.listviewBagOpeningVersion ~= 19
+  if version == CONFIG_VERSION and not pendingFlagReset and not pendingBagOpening then
     return
   end
   if version > CONFIG_VERSION then
@@ -910,6 +942,10 @@ function migrateConfig()
     -- Development builds already marked v19 current before this one-time flag reset was added.
     if pendingFlagReset then
       CONFIG_MIGRATIONS[19]()
+      if version == CONFIG_VERSION then return end
+    end
+    if pendingBagOpening and not pendingFlagReset then
+      migrateListviewBagOpening()
       if version == CONFIG_VERSION then return end
     end
     while version < CONFIG_VERSION do
@@ -969,8 +1005,14 @@ function Self:OnInitialize()
   -- true = share one "Default" profile across all characters instead of a per-character profile
   local ok, err = pcall(function()
     -- Convert legacy opt-in before AceDB materializes enabled=false, so saved choices remain distinguishable.
-    for _, profile in pairs(_G.SlackHacksDB and _G.SlackHacksDB.profiles or {}) do
+    local saved = _G.SlackHacksDB
+    local global = saved and saved.global
+    local version = global and global.configVersion or 0
+    for _, profile in pairs(saved and saved.profiles or {}) do
       Self.InventoryLog:MigrateProfileSettings(profile)
+      if version <= 19 and (not global or global.listviewBagOpeningVersion ~= 19) then
+        migrateListviewBagOpeningProfile(profile)
+      end
     end
     Self.db = LibStub("AceDB-3.0"):New("SlackHacksDB", dbDefaults, true)
   end)
