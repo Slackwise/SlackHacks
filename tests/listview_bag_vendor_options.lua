@@ -72,14 +72,11 @@ C_Item = {
 
 local key = statusKey("Marked Item", 3, 10, nil)
 local exactKey = junkVariantKey(link, 3, 10, nil)
-local legacy = { name = "Marked Item", quality = 3, itemLevel = 10 }
-profile.trashItems[key] = legacy
+local legacy = { name = "Marked Item", quality = 3, itemLevel = 10, link = link, icon = 123 }
+profile.trashItems[exactKey] = legacy
 local groups = collectGroups()
 assert(groups[1].statusInfo.link == link and groups[1].statusInfo.icon == 123)
-assert(not legacy.link and profile.trashItems[key] == legacy and not profile.trashItems[exactKey],
-  "Seeing an item must not arbitrarily narrow a linkless legacy mark to one variant.")
-legacy.link, legacy.icon = link, 123
-profile.trashItems[key], profile.trashItems[exactKey] = nil, legacy
+assert(profile.trashItems[exactKey] == legacy)
 
 local refreshes = 0
 --- Record a bag refresh after editing marked items.
