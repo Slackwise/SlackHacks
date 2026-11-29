@@ -22,6 +22,7 @@ end
 --- Supply the bag module.
 ---@return table module
 function SlackHacks:NewModule() return { IsEnabled = function() return true end } end
+assert(loadfile("InventoryLog.lua"))()
 --- Include the modern reagent bag.
 ---@return boolean modern
 function SlackHacks.isRetailOrForever() return true end
@@ -263,7 +264,7 @@ updateStatusButton(button, getStatus("item"))
 assert(button.text.shown and button.text.text == "..." and not button.icon.shown)
 button.scripts.OnEnter(button)
 assert(GameTooltip.text == "Click to Flag:" and #GameTooltip.lines == 1
-  and GameTooltip.lines[1] == "Left-click to choose flag.\nRight-click to quick-flag as Junk this once.")
+  and GameTooltip.lines[1] == "Left-click to choose flag.\nRight-click to toggle Junk (Once) flag.")
 
 local menuTitle
 MenuUtil = {
@@ -307,14 +308,40 @@ assert(button.icon.shown and button.icon.atlas == "bags-junkcoin" and not button
 button.scripts.OnClick(button, "RightButton")
 assert(getStatus("item", 1, row.statusInfo.link, 10, nil).id == "vendor",
   "Right-click must not remove a remembered Junk mark.")
+button.scripts.OnEnter(button)
+assert(GameTooltip.lines[1] == "Left-click to choose flag.\nRight-click cannot change this flag.",
+  "Remembered Junk must not advertise a one-time toggle")
 entries[1].selectStatus()
 assert(not getStatus("item", 1, row.statusInfo.link, 10, nil), "The menu must clear a Junk mark.")
+local savedQueue = { { recipient = 1, remaining = 3 } }
+profile.mailAssignments.item, profile.mailQueues.item = 1, savedQueue
 button.scripts.OnClick(button, "RightButton")
 assert(getStatus("item", 1, row.statusInfo.link, 10, nil).id == "vendor"
   and profile.trashItemsOnce[junkKey] == row.statusInfo,
   "Right-click must create a one-time Junk mark.")
+assert(profile.mailAssignments.item == 1 and profile.mailQueues.item == savedQueue,
+  "Enabling Junk (Once) must not clear saved mail assignments or queues")
+button.scripts.OnEnter(button)
+assert(GameTooltip.text == "Flagged for: Junk (Once)"
+  and GameTooltip.lines[1] == "Left-click to choose flag.\nRight-click to toggle Junk (Once) flag.")
+button.scripts.OnClick(button, "RightButton")
+assert(not getStatus("item", 1, row.statusInfo.link, 10, nil)
+  and not profile.trashItemsOnce[junkKey] and not profile.trashItems[junkKey],
+  "A second right-click must clear the one-time Junk flag")
+assert(profile.mailAssignments.item == 1 and profile.mailQueues.item == savedQueue,
+  "Removing Junk (Once) must not clear saved mail assignments or queues")
+profile.mailAssignments.item, profile.mailQueues.item = nil, nil
+button.scripts.OnClick(button, "RightButton")
+assert(profile.trashItemsOnce[junkKey] == row.statusInfo and not profile.trashItems[junkKey],
+  "Right-click must be able to enable the one-time Junk flag again")
 assert(not getStatus("item", 1, "|Hitem:1:99:0:0|h[Item]|h", 10, nil),
   "A Junk mark must not match another item-link variation.")
+profile.trashItems[junkKey], profile.trashItems.item = row.statusInfo, row.statusInfo
+button.scripts.OnClick(button, "RightButton")
+assert(not profile.trashItemsOnce[junkKey]
+  and profile.trashItems[junkKey] == row.statusInfo and profile.trashItems.item == row.statusInfo,
+  "Removing an overlapping Junk (Once) mark must preserve both variant and legacy remembered Junk marks")
+profile.trashItems[junkKey], profile.trashItems.item = nil, nil
 chooseFlag(2, "once")
 assert(profile.trashItemsOnce[junkKey] == row.statusInfo and not profile.trashItems[junkKey],
   "The Junk submenu's Once choice must store a temporary mark.")
@@ -340,8 +367,10 @@ for _, case in ipairs({
   button.scripts.OnEnter(button)
   assert(GameTooltip.lines[#GameTooltip.lines] == "Left-click to choose flag.\nRight-click cannot change this flag.")
   profile.trashItems.item = row.statusInfo
+  profile.trashItemsOnce[junkKey] = row.statusInfo
   button.scripts.OnClick(button, "RightButton")
-  assert(profile[case.field].item == row.statusInfo and profile.trashItems.item == row.statusInfo,
+  assert(profile[case.field].item == row.statusInfo and profile.trashItems.item == row.statusInfo
+    and profile.trashItemsOnce[junkKey] == row.statusInfo,
     "Right-click must preserve overlapping non-junk marks")
 end
 chooseFlag(2, "always")
@@ -619,28 +648,27 @@ assert(openedPicker > 0 and profile.mailAssignments.other == 1)
 legacy[2].func()
 assert(not getStatus("other"))
 
--- Build the actual window as on reload, including its status header atlas.
+-- Build the actual window as on reload, including its flag header icon.
 local buildFrame = upvalue(module.OnEnable, "buildFrame")
 local createFooter = upvalue(buildFrame, "createFooter", function() end)
 UISpecialFrames, ITEM_SEARCHBAR_LIST, tinsert = {}, {}, table.insert
 --- Supply the player name for the window title.
 ---@return string name
 function UnitName() return "Player" end
-local headerAtlas
---- Validate the atlas argument passed while building the status header.
+--- Validate atlas arguments used by the window.
 ---@param atlas string Atlas name.
 ---@return string markup
 function CreateAtlasMarkup(atlas)
   assert(type(atlas) == "string", "The status header must have a valid atlas name")
-  headerAtlas = atlas
   return atlas
 end
 buildFrame()
-assert(headerAtlas == "ui-castingbar-shield", "Reload must construct the status header")
 
 -- The pinned flag header sorts grouped items in both directions and reports its direction.
 local content = upvalue(buildFrame, "content")
 local statusHeader = content.statusHeaderButton
+assert(statusHeader.text == "Flag-2",
+  "The sortable flag header must use Blizzard's filled flag variant.")
 local headerFrame = upvalue(buildFrame, "headerFrame")
 local layoutHeaders = upvalue(renderRows, "layoutHeaders")
 local scrollChild = upvalue(upvalue(layoutHeaders, "computeLayout"), "scrollChild")
@@ -1077,6 +1105,17 @@ assert(profile.mailQueues.single[1].remaining == 1 and not profile.mailAssignmen
   "Once must immediately enqueue one non-stackable item without a quantity prompt")
 
 pickerStackSize = 20
+local openAmount = upvalue(openPicker, "openMailAmountPrompt")
+local inventoryQuantity, extraQuantity = 30, 3
+local originalQuantityGroups = upvalue(openAmount, "collectGroups", function(includeAllItems)
+  assert(includeAllItems, "The quantity default must include stacks hidden by display filters.")
+  return {
+    { hyperlink = row.statusInfo.link, count = inventoryQuantity },
+    { hyperlink = row.statusInfo.link, count = extraQuantity },
+    { hyperlink = row.statusInfo.link, count = 99, soulbound = true },
+    { hyperlink = "different-variant", count = 7 },
+  }
+end)
 profile.trashItems.stack = row.statusInfo
 openPicker(button, "stack", row.statusInfo, nil, nil, "once")
 recipientRow = pickerRow(scroll.elements[1])
@@ -1092,8 +1131,8 @@ assert(amountLabels[1].text == "Queue Mail Item"
 assert(amountLabels[2].font == "GameFontHighlightSmall" and amountLabels[2].textColor[1] == 0.65
   and amountLabels[3].font == "GameFontNormalLarge",
   "The recipient nickname must be larger and visually distinct from the muted Send to label.")
-assert(amountPrompt.amount:GetText() == "1" and amountPrompt.amount.focused and amountPrompt.amount.highlighted,
-  "The quantity must default to one and be focused and selected for immediate editing.")
+assert(amountPrompt.amount:GetText() == "33" and amountPrompt.amount.focused and amountPrompt.amount.highlighted,
+  "The quantity must total all matching mail-eligible stacks and be focused and selected.")
 assert(amountPrompt.item.text.text:find(":24:24|t " .. row.statusInfo.link, 1, true)
   and amountPrompt.points.TOPLEFT[1] == picker.points.TOPLEFT[1]
   and amountPrompt.points.TOPLEFT[2] == picker.points.TOPLEFT[2]
@@ -1108,9 +1147,17 @@ amountButtons[1].scripts.OnClick()
 assert(amountPrompt.shown and not profile.mailItems.stack, "Invalid amounts must not change the flag")
 amountPrompt:Hide()
 assert(profile.trashItems.stack and not profile.mailItems.stack, "Canceling must preserve the previous flag")
+inventoryQuantity, extraQuantity = 0, 0
 openPicker(button, "stack", row.statusInfo, nil, nil, "once")
 recipientRow = pickerRow(scroll.elements[1])
 recipientRow.scripts.OnClick()
+assert(picker.shown and not amountPrompt.shown and profile.trashItems.stack,
+  "If no matching mail-eligible items remain, the picker must preserve the flag and not open a quantity prompt.")
+inventoryQuantity, extraQuantity = 14, 3
+openPicker(button, "stack", row.statusInfo, nil, nil, "once")
+recipientRow = pickerRow(scroll.elements[1])
+recipientRow.scripts.OnClick()
+assert(amountPrompt.amount:GetText() == "17", "Reopening the prompt must recount the current inventory.")
 amountPrompt.amount:SetText("25")
 amountPrompt.amount.scripts.OnEnterPressed()
 assert(profile.mailItems.stack and not profile.mailAssignments.stack
@@ -1274,6 +1321,7 @@ newRecipient.scripts.OnClick()
 assert(popup.shown, "Retail's new-recipient button must open the popup")
 
 -- Exercise sending, batching, draft replacement, and native send-tab lifecycle.
+upvalue(openAmount, "collectGroups", originalQuantityGroups)
 local timers, globalHooks, bagSlots, reagentBagSlots, attachments = {}, {}, {}, {}, {}
 local visibilityDelay, delayNextAttachment = {}, true
 C_Timer = { After = function(_, callback) timers[#timers + 1] = callback end }
@@ -1921,6 +1969,7 @@ recipientRow = pickerRow(scroll.elements[1])
 recipientRow.scripts.OnClick()
 drainMailTimers()
 assert(attachments[1].stackCount == 10 and SendMailMailButton.enabled)
+bagSlots[2] = { itemID = 1, itemName = "Sword", hyperlink = "sword-link", quality = 1, stackCount = 5 }
 pickerStackSize = 20
 openPicker(button, swordKey, { name = "Sword", quality = 1, itemLevel = 10, link = "sword-link" },
   nil, nil, "once")
@@ -2264,7 +2313,7 @@ assert(footer.slotCount.text == "|cffffffff30 / 81|r",
   "An equipped reagent bag with free space must count as one free slot")
 assert(footer.slotCount.points.LEFT[1] == footer and footer.slotCount.points.LEFT[2] == "LEFT"
   and footer.slotCount.points.LEFT[3] == 4 and footer.slotCount.points.LEFT[4] == 0
-  and footer.slotIcon.texture == "Interface\\Buttons\\Button-Backpack-Up"
+  and footer.slotIcon.normalTexture == "Interface\\Icons\\INV_Scroll_03"
   and footer.slotIcon.width == 16 and footer.slotIcon.height == 16
   and footer.slotIcon.points.LEFT[1] == footer.slotCount and footer.slotIcon.points.LEFT[2] == "RIGHT"
   and footer.slotIcon.points.LEFT[3] == 2

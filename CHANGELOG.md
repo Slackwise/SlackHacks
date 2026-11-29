@@ -1,5 +1,23 @@
 # SlackHacks Changelog
 
+## v38
+
+### Friends List
+- Hide unavailable realm information in WoW Forever friend tooltips.
+
+### Inventory
+
+#### InventoryLog
+- Added an Inventory Log!
+- Records all trades, sales, auctions, mailing, looting, quest rewards.
+
+#### ListviewBag
+- Quick Sell matches the lowest live Auction House price, undercuts equipment by one copper, and reports each confirmed posting's quantity, item, and price in chat. Final posting prices at or below vendor value plus one copper are skipped with a red price comparison; items without a matching buyout also remain in your bags.
+- Right-click toggles Junk (Once) on or off without changing remembered Junk or other flags.
+- Renamed "Default View" to "General View" and expanded the width to fit the text.
+- Listview Bag and Inventory Log filters include Uncheck All beneath Show All to deselect all visible filters without changing item flags or recording preferences.
+
+
 ## v37
 
 ### ListviewBag

@@ -18,6 +18,7 @@ C_AddOns = { LoadAddOn = function() end }
 --- Supply the addon module required to load the bag implementation.
 ---@return table module
 function SlackHacks:NewModule() return { IsEnabled = function() return true end } end
+assert(loadfile("InventoryLog.lua"))()
 
 --- Select the mocked client type.
 ---@return boolean retailClient
@@ -227,6 +228,8 @@ local function entry(text, section)
 end
 openModernFilters(filtersButton)
 assert(menuEntries[1].text == "Show All" and menuEntries[1].response == MenuResponse.Refresh)
+assert(menuEntries[2].text == "Uncheck All" and menuEntries[2].response == MenuResponse.Refresh,
+  "Bag Uncheck All must appear directly below Show All and refresh the native menu")
 assert(not entry("Reagent Bag") and entry("Unflagged", "Flags").checked())
 assert(entry("Junk", "Flags").checked() and entry("Junk", "Categories").checked())
 assert(entry("Unbound", "Binding").checked() and entry("Soulbound", "Binding").checked()
@@ -259,6 +262,17 @@ end
 assert(filtersButton.label == "Filters (17)", "Count every visible unchecked filter")
 entry("Show All").select()
 assert(filtersButton.label == "Filters (None)", "Show All must clear the filter count")
+local beforeUncheckAll = refreshes
+entry("Uncheck All").select()
+for _, value in ipairs(menuEntries) do
+  if value.checked then assert(not value.checked(), "Bag Uncheck All must deselect every visible checkbox") end
+end
+assert(filtersButton.label == "Filters (17)" and refreshes == beforeUncheckAll + 1
+  and profile.showReagentBagContents == false and not next(profile.protectedItems) and not next(profile.trashItems),
+  "Bulk deselection must refresh the bag without changing item flags or unrelated settings")
+entry("Show All").select()
+assert(filtersButton.label == "Filters (None)" and entry("Unflagged", "Flags").checked(),
+  "Show All must restore bag filters after bulk deselection")
 local updateFiltersLabel = upvalue(createFooter, "updateFiltersLabel")
 local originalProfile = SlackHacks.db.profile.listviewBag
 SlackHacks.db.profile.listviewBag = { flagFilters = { mail = false }, categoryFilters = {}, showReagentBagContents = false }
@@ -271,9 +285,9 @@ assert(filtersButton.label == "Filters (None)")
 local viewsButton = frames.SlackHacksListviewBagViewsButton
 local gearButton = frames.SlackHacksListviewBagGearFiltersButton
 assert(viewsButton.anchor[2] == filtersButton and gearButton.anchor[2] == viewsButton)
-assert(viewsButton.label == "Default View" and not gearButton.shown)
+assert(viewsButton.label == "General View" and not gearButton.shown)
 openModernFilters(viewsButton)
-assert(entry("Default View").checked() and entry("Selling View") and entry("Gear View"))
+assert(entry("General View").checked() and entry("Selling View") and entry("Gear View"))
 local activeColumns = upvalue(upvalue(renderRows, "layoutHeaders"), "computeLayout")
 activeColumns = upvalue(activeColumns, "activeColumns")
 profile.columnOrder = { "quantity", "name", "ilvl", "armorType", "armorSlot", "bind" }
@@ -484,8 +498,8 @@ do
     and legacyGear[6].menuList[1].checked())
 end
 openModernFilters(viewsButton)
-entry("Default View").select()
-assert(not gearButton.shown and viewsButton.label == "Default View")
+entry("General View").select()
+assert(not gearButton.shown and viewsButton.label == "General View")
 profile.view = nil
 ITEM_MOD_AGILITY_SHORT = nil
 INVTYPE_HEAD = nil
@@ -535,7 +549,7 @@ assert(profile.view == "gear" and viewsButton.label == "Selling View" and scans 
   and auctionRefresh.shown and auctionRefresh.enabled and quickSell.shown and quickSell.enabled,
   "Opening the auction house must lock Selling View without starting a scan")
 openModernFilters(viewsButton)
-assert(entry("Default View").enabled == false and entry("Gear View").enabled == false
+assert(entry("General View").enabled == false and entry("Gear View").enabled == false
   and entry("Selling View").enabled == true, "Other views must be disabled while the auction house is open")
 entry("Gear View").select()
 entry("Selling View").select()
@@ -576,7 +590,7 @@ selectView("gear")
 SlackHacks.ListviewBag:OnBagInteractionOpen("AUCTION_HOUSE_SHOW")
 assert(viewsButton.label == "Selling View", "The view lock must reject selection changes during the visit")
 SlackHacks.ListviewBag:OnBagInteractionClosed("AUCTION_HOUSE_CLOSED")
-assert(profile.view == "default" and viewsButton.label == "Default View",
+assert(profile.view == "default" and viewsButton.label == "General View",
   "A manually selected view must remain saved after the auction house closes")
 
 C_AuctionHouse = nil
@@ -686,7 +700,9 @@ filtersButton = frames.SlackHacksListviewBagFiltersButton
 assert(filtersButton.template == "UIDropDownMenuTemplate" and filtersButton.label == "Filters (None)")
 local legacyButton = _G[filtersButton:GetName() .. "Button"]
 legacyButton.scripts.OnClick(legacyButton)
-assert(legacy[1].text == "Show All")
+assert(legacy[1].text == "Show All" and legacy[2].text == "Uncheck All"
+  and legacy[2].notCheckable and legacy[2].keepShownOnClick,
+  "Legacy bag filters must offer Uncheck All directly below Show All")
 categoryLabels = {}
 local inCategories = false
 for _, value in ipairs(legacy) do
@@ -708,6 +724,16 @@ end
 assert(table.concat(categoryLabels, ",") == expectedCategories, "Legacy menu must use the requested category order")
 legacy[1].func()
 assert(profile.flagFilters.unflagged and filtersButton.label == "Filters (None)")
+local unavailableWarbound = profile.bindingFilters.warbound
+legacy[2].func()
+for _, value in ipairs(legacy) do
+  if value.checked then assert(not value.checked(), "Legacy Uncheck All must deselect every visible checkbox") end
+end
+assert(filtersButton.label == "Filters (16)" and profile.bindingFilters.warbound == unavailableWarbound,
+  "Legacy bulk deselection must update the filter count without modifying unavailable bindings")
+legacy[1].func()
+assert(profile.flagFilters.unflagged and filtersButton.label == "Filters (None)",
+  "Legacy Show All must restore the bag after Uncheck All")
 forever = false
 
 -- Each item matches one checked category and its checked flag.
@@ -764,6 +790,16 @@ local cases = {
 }
 local categoryNames = { "equipment", "consumables", "special", "reagents", "professionGoods", "junk", "quest", "other" }
 local classify = upvalue(matchesFilters, "itemCategory")
+local tinder = makeItem(4471, 7, "", 1)
+assert(classify(tinder) == "special"
+  and SlackHacks.ListviewBag:GetInventoryLogCategory(tinder) == "professionGoods",
+  "Flint and Tinder must be an Essential by default without changing its Inventory Log category")
+profile.essentialItems[4471] = false
+assert(classify(tinder) == "professionGoods",
+  "A saved opt-out for Flint and Tinder must retain its normal category")
+profile.essentialItems[4471] = true
+assert(classify(tinder) == "special", "A saved opt-in for Flint and Tinder must remain enabled")
+profile.essentialItems[4471] = nil
 for _, item in ipairs(SlackHacks.ListviewBag.ESSENTIAL_ITEMS) do
   assert(classify(makeItem(item.id, 15, "", 1)) == "special",
     item.name .. " must remain an Essential by default")
@@ -776,7 +812,15 @@ local shard = makeItem(6265, 7, "", 1, true)
 assert(classify(shard) == "reagents", "Soul Shards must not be Essentials by default")
 profile.essentialItems.soulShards = true
 assert(classify(shard) == "special", "Opted-in Soul Shards must be Essentials")
+assert(SlackHacks.ListviewBag:GetInventoryLogCategory(shard) == "reagents",
+  "Opted-in Soul Shards must still use their normal Inventory Log category")
 profile.essentialItems.soulShards = false
+local arrow = makeItem(39, 6, "", 1)
+arrow.subclassID = 2
+forever, profile.essentialItems.arrows = true, true
+assert(classify(arrow) == "special" and SlackHacks.ListviewBag:GetInventoryLogCategory(arrow) == "consumables",
+  "Opted-in Forever arrows must remain consumables in Inventory Log while remaining Essentials in the bag")
+forever, profile.essentialItems.arrows = false, false
 for _, case in ipairs(cases) do
   for _, selected in ipairs(categoryNames) do
     for _, name in ipairs(categoryNames) do

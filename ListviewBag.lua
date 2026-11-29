@@ -40,11 +40,11 @@ local COLUMN_DEFS = {
   auction =   { label = "Auction", width = 105 },
   armorType = { label = "Type",  width = 70 },
   armorSlot = { label = "Slot",  width = 70 },
-  bind =      { label = "|TInterface\\AddOns\\SlackHacks\\Assets\\bind-icons-texture:18:18:0:0:128:64:6:26:7:28|t", width = 24 },
+  bind =      { label = "|TInterface\\AddOns\\SlackHacks\\Assets\\bind-icons-texture:18:18:0:0:128:64:38:58:7:28|t", width = 24 },
 }
 local DEFAULT_COLUMN_ORDER = { "quantity", "name", "ilvl", "armorType", "armorSlot", "bind" }
 local VIEWS = {
-  { id = "default", name = "Default View" },
+  { id = "default", name = "General View" },
   { id = "selling", name = "Selling View" },
   { id = "gear", name = "Gear View" },
 }
@@ -101,6 +101,10 @@ local ITEM_CATEGORIES = {
   { id = "special", name = "Essentials" },
   { id = "other", name = "Other" },
 }
+local INVENTORY_LOG_CATEGORIES = {}
+for _, category in ipairs(ITEM_CATEGORIES) do
+  if category.id ~= "special" then INVENTORY_LOG_CATEGORIES[#INVENTORY_LOG_CATEGORIES + 1] = category end
+end
 local BINDING_FILTERS = {
   { id = "unbound", name = "Unbound" },
   { id = "soulbound", name = "Soulbound" },
@@ -141,9 +145,9 @@ module.ESSENTIAL_ITEMS = {
   { id = 2901, name = "Mining Pick" },
   { id = 7005, name = "Skinning Knife" },
   { id = 5956, name = "Blacksmith Hammer" },
+  { id = 4471, name = "Flint and Tinder" },
   { id = 6219, name = "Arclight Spanner" },
   { id = 10498, name = "Gyromatic Micro-Adjustor" },
-  { id = 4471, name = "Flint and Tinder" },
   { id = 6256, name = "Fishing Pole" },
   { id = 20815, name = "Jeweler's Toolset" },
   { id = 20824, name = "Simple Grinder" },
@@ -238,6 +242,12 @@ local function bagIDs()
     ids[#ids + 1] = REAGENT_BAG_ID
   end
   return ids
+end
+
+--- Share the actual player containers with independent inventory observers.
+---@return table containers Backpack, equipped bags, and the supported reagent bag.
+function module:GetInventoryBagIDs()
+  return bagIDs()
 end
 
 --- Find distinct inventory items whose names contain the entered text.
@@ -1158,17 +1168,21 @@ end
 --- Classify an item for the bag filters and mail summaries.
 ---@param group table Collected item and its metadata.
 ---@param bag table|nil Current bag settings, if already available.
+---@param ignoreEssentials boolean|nil Use normal item categories without Listview Bag overrides.
 ---@return string category Item category identifier.
-local function itemCategory(group, bag)
+local function itemCategory(group, bag, ignoreEssentials)
   -- The game does not expose its sorter classification. Resolve overlapping item properties
   -- in priority order, independently of which filters are enabled.
-  bag = bag or settings()
-  if bag.customEssentialItems[group.itemID]
-    or (ESSENTIAL_ITEM_IDS[group.itemID] and bag.essentialItems[group.itemID] ~= false)
-    or (group.itemID == SOUL_SHARD_ITEM_ID and bag.essentialItems.soulShards)
-    or (group.classID == PROJECTILE_CLASS_ID and group.subclassID == ARROW_SUBCLASS_ID and bag.essentialItems.arrows) then
-    return "special"
-  elseif (FOREVER_EDIBLE_RAW_FISH_IDS[group.itemID]
+  if not ignoreEssentials then
+    bag = bag or settings()
+    if bag.customEssentialItems[group.itemID]
+      or (ESSENTIAL_ITEM_IDS[group.itemID] and bag.essentialItems[group.itemID] ~= false)
+      or (group.itemID == SOUL_SHARD_ITEM_ID and bag.essentialItems.soulShards)
+      or (group.classID == PROJECTILE_CLASS_ID and group.subclassID == ARROW_SUBCLASS_ID and bag.essentialItems.arrows) then
+      return "special"
+    end
+  end
+  if (FOREVER_EDIBLE_RAW_FISH_IDS[group.itemID]
     or (group.classID == PROJECTILE_CLASS_ID and group.subclassID == ARROW_SUBCLASS_ID)) and isForever() then
     return "consumables"
   elseif group.classID == 12 or group.bindType == 4 then
@@ -1185,6 +1199,38 @@ local function itemCategory(group, bag)
     return "professionGoods"
   end
   return "other"
+end
+
+--- Capture ledger metadata using native item categories without Listview Bag Essentials overrides.
+---@param bagID number|nil Container identifier; nil for equipped or cached items.
+---@param slot number|nil Container slot.
+---@param info table Container item information or a cached hyperlink.
+---@return table item Serializable metadata for a ledger entry.
+function module:GetInventoryLogMetadata(bagID, slot, info)
+  local name, _, quality, _, _, _, _, stackSize, equipLoc, icon, sellPrice, classID, subclassID,
+    bindType, _, _, isCraftingReagent = C_Item.GetItemInfo(info.hyperlink)
+  local accountBound, bound = false, info.isBound
+  if bagID ~= nil then
+    local label
+    label, bindType, accountBound, bound = getBindInfo(bagID, slot, info.hyperlink)
+    bound = bound or label == "Soulbound"
+  end
+  local item = { link = info.hyperlink, name = name,
+    itemID = info.itemID or tonumber(info.hyperlink:match("item:(%d+)")),
+    quality = info.quality or quality, stackSize = stackSize, equipLoc = equipLoc, icon = info.iconFileID or icon,
+    sellPrice = sellPrice, classID = classID, subclassID = subclassID, bindType = bindType,
+    isCraftingReagent = isCraftingReagent }
+  item.binding = accountBound and isRetail() and "warbound"
+    or (bound or accountBound) and "soulbound" or "unbound"
+  if name then item.category = itemCategory(item, nil, true) end
+  return item
+end
+
+--- Classify cached ledger metadata independently of Listview Bag Essentials preferences.
+---@param item table Cached static item metadata.
+---@return string category Current item category identifier.
+function module:GetInventoryLogCategory(item)
+  return itemCategory(item, nil, true)
 end
 
 --- Check an item against the selected flag, binding, and item-category filters.
@@ -1347,22 +1393,27 @@ local function validateStatusContext(context, selected)
   return true
 end
 
---- Replace an item's status while retaining the metadata used by vendor matching.
+--- Set an item's status while retaining metadata and optionally limiting writes to Junk (Once).
 ---@param key string Item status key.
 ---@param statusInfo table Item metadata to save.
 ---@param selected table|nil Status definition, or nil to clear.
 ---@param context table|nil Captured row and bag slots.
 ---@param flagMode string|nil "once" for temporary flags; otherwise remember the flag.
+---@param onlyJunkOnce boolean|nil Update only the exact variant's one-time Junk flag.
 ---@return string|nil key Saved key, or nil if validation failed.
-local function setItemStatus(key, statusInfo, selected, context, flagMode)
+local function setItemStatus(key, statusInfo, selected, context, flagMode, onlyJunkOnce)
   if not isModuleEnabled() then return end
+  if onlyJunkOnce and selected and selected ~= ITEM_STATUSES[1] then
+    prn("Right-click can only toggle the Junk (Once) flag.")
+    return
+  end
   if selected and (statusInfo.quality == nil or (statusInfo.quality == 0 and selected ~= PROTECT_STATUS)) then
     prn(statusInfo.quality == 0 and "Grey items can only be protected." or "Item quality is not yet available.")
     return
   end
   local variantKey = junk.variantKey(statusInfo.link, statusInfo.quality,
     statusInfo.itemLevel, statusInfo.upgradeTrack)
-  if selected and (selected == ITEM_STATUSES[1] or flagMode == "once") and not variantKey then
+  if (onlyJunkOnce or selected and (selected == ITEM_STATUSES[1] or flagMode == "once")) and not variantKey then
     prn("The item's exact variation is not available; try flagging it again when its link is loaded.")
     return
   end
@@ -1376,6 +1427,19 @@ local function setItemStatus(key, statusInfo, selected, context, flagMode)
   if context and effectiveStatusKey(context.baseKey, context.eligible, listviewSettings, context.soulbound) ~= key then
     prn("The item's flag changed; select it again.")
     return
+  end
+  --- Refresh the affected bag, merchant, mail, and settings controls after either kind of flag write.
+  local function refresh()
+    if refreshMailSendButton then refreshMailSendButton() end
+    renderRows()
+    updateMerchantJunkButton()
+    local registry = LibStub("AceConfigRegistry-3.0", true)
+    if registry then registry:NotifyChange("SlackHacks") end
+  end
+  if onlyJunkOnce then
+    listviewSettings.trashItemsOnce[variantKey] = selected and statusInfo or nil
+    refresh()
+    return key
   end
   if context and context.eligible == false then
     key = ineligibleStatusKey(context.baseKey, context.soulbound)
@@ -1418,11 +1482,7 @@ local function setItemStatus(key, statusInfo, selected, context, flagMode)
   elseif selected then
     listviewSettings[selected.field][key] = statusInfo
   end
-  if refreshMailSendButton then refreshMailSendButton() end
-  renderRows()
-  updateMerchantJunkButton()
-  local registry = LibStub("AceConfigRegistry-3.0", true)
-  if registry then registry:NotifyChange("SlackHacks") end
+  refresh()
   return key
 end
 
@@ -2033,6 +2093,16 @@ end
 ---@param picker table Recipient picker.
 ---@param choice table Recipient and original flag state.
 local function openMailAmountPrompt(picker, choice)
+  local quantity = 0
+  for _, group in ipairs(collectGroups(true)) do
+    if group.hyperlink == choice.statusInfo.link and not group.soulbound then
+      quantity = quantity + group.count
+    end
+  end
+  if quantity == 0 then
+    prn("This item is no longer available for mailing in your bags; select the item again.")
+    return
+  end
   if not mailAmountPrompt then
     local prompt = CreateFrame("Frame", "SlackHacksMailAmountPrompt", frame, "SimplePanelTemplate")
     prompt:SetSize(350, 300)
@@ -2136,7 +2206,7 @@ local function openMailAmountPrompt(picker, choice)
   local itemIcon = choice.statusInfo.icon
     or select(10, C_Item.GetItemInfo(choice.statusInfo.link)) or "Interface\\Icons\\INV_Misc_QuestionMark"
   mailAmountPrompt.item.text:SetText("|T" .. itemIcon .. ":24:24|t " .. choice.statusInfo.link)
-  mailAmountPrompt.amount:SetText("1")
+  mailAmountPrompt.amount:SetText(tostring(quantity))
   picker:Hide()
   mailAmountPrompt:Show()
   mailAmountPrompt.amount:SetFocus()
@@ -2839,6 +2909,9 @@ local function createRow(index)
   row.statusBtn.text:SetAllPoints()
   row.statusBtn.text:SetJustifyH("CENTER")
   row.statusBtn.text:SetText("...")
+  --- Choose flags with left-click or toggle a one-time Junk flag with right-click.
+  ---@param self table Native flag button.
+  ---@param button string Clicked mouse button.
   row.statusBtn:SetScript("OnClick", function(self, button)
     if not isModuleEnabled() then return end
     if row.statusInfo.quality == nil then
@@ -2853,9 +2926,13 @@ local function createRow(index)
       local status = getItemStatus(row.statusKey, row.statusInfo.quality, row.statusInfo.link,
         row.statusInfo.itemLevel, row.statusInfo.upgradeTrack)
       if status == ITEM_STATUSES[1] then
-        prn("This item is already marked as Junk.")
+        if junk.flagMode(status, row.statusKey, row.statusInfo) == "once" then
+          setItemStatus(row.statusKey, row.statusInfo, nil, row.statusContext, "once", true)
+        else
+          prn("This item is already marked as Junk.")
+        end
       elseif not status then
-        setItemStatus(row.statusKey, row.statusInfo, ITEM_STATUSES[1], row.statusContext, "once")
+        setItemStatus(row.statusKey, row.statusInfo, ITEM_STATUSES[1], row.statusContext, "once", true)
       else
         prn("Use the flag menu to change this item's " .. status.name .. " flag.")
       end
@@ -2863,6 +2940,8 @@ local function createRow(index)
       openItemStatusMenu(self, row.statusKey, row.statusInfo, row.statusContext)
     end
   end)
+  --- Explain the current flag and the available mouse actions.
+  ---@param self table Native flag button.
   row.statusBtn:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     local status = getItemStatus(row.statusKey, row.statusInfo.quality, row.statusInfo.link,
@@ -2898,8 +2977,8 @@ local function createRow(index)
         end
       end
       local rightClick = row.statusInfo.quality == 0 and "Grey items can only be protected."
-        or status and status ~= ITEM_STATUSES[1] and "Right-click cannot change this flag."
-        or "Right-click to quick-flag as Junk this once."
+        or status and (status ~= ITEM_STATUSES[1] or mode ~= "once") and "Right-click cannot change this flag."
+        or "Right-click to toggle Junk (Once) flag."
       local instructionColor = status and status.id == "mail" and 0.6 or 1
       GameTooltip:AddLine("Left-click to choose flag.\n" .. rightClick,
         instructionColor, instructionColor, instructionColor, true)
@@ -3310,25 +3389,37 @@ local function sizeCurrencyFrame(currencyFrame)
 end
 
 --- Update the dropdown label to count filters that restrict the displayed items.
-local function updateFiltersLabel()
-  local bag = settings()
+---@param button table|nil Target dropdown; defaults to the bag's dropdown.
+---@param log table|nil Inventory Log module when updating its separate filters.
+local function updateFiltersLabel(button, log)
+  local data = log and Self.db.char.inventoryLog
+  local bag = data and { flagFilters = data.actions, bindingFilters = data.bindings, categoryFilters = data.categories }
+    or settings()
+  button = button or footer.filtersButton
   local count = 0
-  if bag.flagFilters.unflagged == false then count = count + 1 end
-  for _, status in ipairs(ITEM_STATUSES) do
+  if not log and bag.flagFilters.unflagged == false then count = count + 1 end
+  for _, status in ipairs(log and log.ACTIONS or ITEM_STATUSES) do
     if bag.flagFilters[status.id] == false then count = count + 1 end
   end
   for _, binding in ipairs(BINDING_FILTERS) do
     if (not binding.retailOnly or isRetail()) and bag.bindingFilters[binding.id] == false then count = count + 1 end
   end
-  for _, category in ipairs(ITEM_CATEGORIES) do
+  for _, category in ipairs(log and INVENTORY_LOG_CATEGORIES or ITEM_CATEGORIES) do
     if bag.categoryFilters[category.id] == false then count = count + 1 end
   end
   local label = ("Filters (%s)"):format(count == 0 and "None" or count)
-  if footer.filtersButton.legacy then
-    UIDropDownMenu_SetText(footer.filtersButton, label)
+  if button.legacy then
+    UIDropDownMenu_SetText(button, label)
   else
-    footer.filtersButton:OverrideText(label)
+    button:OverrideText(label)
   end
+end
+
+--- Reuse the bag's filtered-count label for the ledger dropdown.
+---@param button table Ledger filter dropdown.
+---@param log table Inventory Log module.
+function module:UpdateInventoryLogFiltersLabel(button, log)
+  updateFiltersLabel(button, log)
 end
 
 --- Choose a white-to-red color based on the proportion of remaining warning-range slots.
@@ -3780,34 +3871,54 @@ end
 --- Populate the native filters dropdown or open its legacy menu.
 ---@param anchor table Filters dropdown.
 ---@param root table|nil Modern menu description, absent for the legacy menu.
-local function openFiltersMenu(anchor, root)
-  local bag = settings()
-  --- Enable every visible filter without changing other bag settings.
-  local function checkAll()
-    bag.flagFilters.unflagged = true
-    for _, status in ipairs(ITEM_STATUSES) do bag.flagFilters[status.id] = true end
+---@param log table|nil Ledger owner; defaults to the Listview Bag.
+local function openFiltersMenu(anchor, root, log)
+  local data = log and Self.db.char.inventoryLog
+  local bag = data and { flagFilters = data.actions, bindingFilters = data.bindings, categoryFilters = data.categories }
+    or settings()
+  local statuses = log and log.ACTIONS or ITEM_STATUSES
+  --- Refresh the owning view without sharing its filter state with the other window.
+  local function refresh()
+    if log then log:Refresh() else updateFiltersLabel(); renderRows() end
+  end
+  --- Set every visible filter without changing recording preferences or other settings.
+  ---@param checked boolean Whether to select every visible filter.
+  local function setAll(checked)
+    if not log then bag.flagFilters.unflagged = checked end
+    for _, status in ipairs(statuses) do bag.flagFilters[status.id] = checked end
     for _, binding in ipairs(BINDING_FILTERS) do
-      if not binding.retailOnly or isRetail() then bag.bindingFilters[binding.id] = true end
+      if not binding.retailOnly or isRetail() then bag.bindingFilters[binding.id] = checked end
     end
-    for _, category in ipairs(ITEM_CATEGORIES) do bag.categoryFilters[category.id] = true end
-    updateFiltersLabel()
-    renderRows()
+    for _, category in ipairs(log and INVENTORY_LOG_CATEGORIES or ITEM_CATEGORIES) do
+      bag.categoryFilters[category.id] = checked
+    end
+    refresh()
+  end
+  --- Enable every visible filter.
+  local function checkAll()
+    setAll(true)
+  end
+  --- Uncheck every visible filter.
+  local function uncheckAll()
+    setAll(false)
   end
   --- Toggle a filter and refresh the displayed rows.
   ---@param filters table Saved filter values.
   ---@param key string Filter key.
   local function toggle(filters, key)
     filters[key] = filters[key] == false
-    updateFiltersLabel()
-    renderRows()
+    refresh()
   end
   if root then
     local checkAllButton = root:CreateButton("Show All", checkAll)
     checkAllButton:SetResponse(MenuResponse.Refresh)
-    root:CreateTitle("Flags")
-    root:CreateCheckbox("Unflagged", function() return bag.flagFilters.unflagged ~= false end,
-      function() toggle(bag.flagFilters, "unflagged") end)
-    for _, entry in ipairs(ITEM_STATUSES) do
+    root:CreateButton("Uncheck All", uncheckAll):SetResponse(MenuResponse.Refresh)
+    root:CreateTitle(log and "Actions" or "Flags")
+    if not log then
+      root:CreateCheckbox("Unflagged", function() return bag.flagFilters.unflagged ~= false end,
+        function() toggle(bag.flagFilters, "unflagged") end)
+    end
+    for _, entry in ipairs(statuses) do
       local status = entry
       root:CreateCheckbox(status.name, function() return bag.flagFilters[status.id] ~= false end,
         function() toggle(bag.flagFilters, status.id) end)
@@ -3823,7 +3934,7 @@ local function openFiltersMenu(anchor, root)
     end
     root:CreateDivider()
     root:CreateTitle("Categories")
-    for _, entry in ipairs(ITEM_CATEGORIES) do
+    for _, entry in ipairs(log and INVENTORY_LOG_CATEGORIES or ITEM_CATEGORIES) do
       local category = entry
       root:CreateCheckbox(category.name, function() return bag.categoryFilters[category.id] ~= false end,
         function() toggle(bag.categoryFilters, category.id) end)
@@ -3831,12 +3942,15 @@ local function openFiltersMenu(anchor, root)
   else
     local menu = {
       { text = "Show All", notCheckable = true, keepShownOnClick = true, func = checkAll },
+      { text = "Uncheck All", notCheckable = true, keepShownOnClick = true, func = uncheckAll },
     }
-    menu[#menu + 1] = { text = "Flags", isTitle = true, notCheckable = true }
-    menu[#menu + 1] = { text = "Unflagged", isNotRadio = true, keepShownOnClick = true,
-      checked = function() return bag.flagFilters.unflagged ~= false end,
-      func = function() toggle(bag.flagFilters, "unflagged") end }
-    for _, entry in ipairs(ITEM_STATUSES) do
+    menu[#menu + 1] = { text = log and "Actions" or "Flags", isTitle = true, notCheckable = true }
+    if not log then
+      menu[#menu + 1] = { text = "Unflagged", isNotRadio = true, keepShownOnClick = true,
+        checked = function() return bag.flagFilters.unflagged ~= false end,
+        func = function() toggle(bag.flagFilters, "unflagged") end }
+    end
+    for _, entry in ipairs(statuses) do
       local status = entry
       menu[#menu + 1] = { text = status.name, isNotRadio = true, keepShownOnClick = true,
         checked = function() return bag.flagFilters[status.id] ~= false end,
@@ -3852,17 +3966,27 @@ local function openFiltersMenu(anchor, root)
       end
     end
     menu[#menu + 1] = { text = "Categories", isTitle = true, notCheckable = true }
-    for _, entry in ipairs(ITEM_CATEGORIES) do
+    for _, entry in ipairs(log and INVENTORY_LOG_CATEGORIES or ITEM_CATEGORIES) do
       local category = entry
       menu[#menu + 1] = { text = category.name, isNotRadio = true, keepShownOnClick = true,
         checked = function() return bag.categoryFilters[category.id] ~= false end,
         func = function() toggle(bag.categoryFilters, category.id) end }
     end
-    if not module.filtersMenu then
-      module.filtersMenu = CreateFrame("Frame", "SlackHacksListviewBagFiltersMenu", UIParent, "UIDropDownMenuTemplate")
+    local owner = log or module
+    if not owner.filtersMenu then
+      owner.filtersMenu = CreateFrame("Frame", log and "SlackHacksInventoryLogFiltersMenu"
+        or "SlackHacksListviewBagFiltersMenu", UIParent, "UIDropDownMenuTemplate")
     end
-    EasyMenu(menu, module.filtersMenu, "cursor", 0, 0, "MENU")
+    EasyMenu(menu, owner.filtersMenu, "cursor", 0, 0, "MENU")
   end
+end
+
+--- Reuse the bag's filter presentation for the ledger without sharing saved selections.
+---@param anchor table Filter dropdown.
+---@param root table|nil Modern menu root.
+---@param log table Inventory Log module.
+function module:OpenInventoryLogFilters(anchor, root, log)
+  openFiltersMenu(anchor, root, log)
 end
 
 --- Update view controls and the space available to the search box.
@@ -4060,8 +4184,8 @@ local function createFooter()
   footer.slotCount = footer:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
   footer.slotCount:SetPoint("LEFT", footer, "LEFT", 4, 0)
   footer.slotFont, footer.slotFontSize, footer.slotFontFlags = footer.slotCount:GetFont()
-  footer.slotIcon = footer:CreateTexture(nil, "ARTWORK")
-  footer.slotIcon:SetTexture("Interface\\Buttons\\Button-Backpack-Up")
+  footer.slotIcon = CreateFrame("Button", nil, footer)
+  Self.InventoryLog:ConfigureButton(footer.slotIcon)
 
   footer.slotHover = CreateFrame("Frame", nil, footer)
   footer.slotHover:SetPoint("LEFT", footer.slotCount, "LEFT")
@@ -4069,6 +4193,8 @@ local function createFooter()
   footer.slotHover:EnableMouse(true)
   footer.slotHover:SetScript("OnEnter", showSlotTooltip)
   footer.slotHover:SetScript("OnLeave", GameTooltip_Hide)
+  -- Capacity hover includes the icon's space; put the ledger button above that mouse region.
+  footer.slotIcon:SetFrameLevel(footer.slotHover:GetFrameLevel() + 1)
 
   footer.balances = CreateFrame("Frame", nil, footer)
   footer.balances:SetSize(168, 20)
@@ -4101,7 +4227,7 @@ local function createFooter()
 
   if MenuUtil and MenuUtil.CreateContextMenu then
     footer.viewsButton = CreateFrame("DropdownButton", "SlackHacksListviewBagViewsButton", content, "WowStyle1DropdownTemplate")
-    footer.viewsButton:SetWidth(110)
+    footer.viewsButton:SetWidth(115)
     footer.viewsButton:SetupMenu(openViewsMenu)
     footer.gearFiltersButton = CreateFrame("DropdownButton", "SlackHacksListviewBagGearFiltersButton", content, "WowStyle1DropdownTemplate")
     footer.gearFiltersButton:SetWidth(110)
@@ -4110,7 +4236,7 @@ local function createFooter()
   else
     footer.viewsButton = CreateFrame("Frame", "SlackHacksListviewBagViewsButton", content, "UIDropDownMenuTemplate")
     footer.viewsButton.legacy = true
-    UIDropDownMenu_SetWidth(footer.viewsButton, 110)
+    UIDropDownMenu_SetWidth(footer.viewsButton, 115)
     _G[footer.viewsButton:GetName() .. "Button"]:SetScript("OnClick", function() openViewsMenu(footer.viewsButton) end)
     footer.gearFiltersButton = CreateFrame("Frame", "SlackHacksListviewBagGearFiltersButton", content, "UIDropDownMenuTemplate")
     footer.gearFiltersButton.legacy = true
@@ -4274,6 +4400,52 @@ function module:SetShowListviewBag(show)
   setShowListviewBag(show)
 end
 
+--- Switch to replacement bags, asking before enabling a disabled Listview Bag module.
+function module:RequestShowListviewBag()
+  --- Enable the module and show the replacement view without changing unrelated settings.
+  local function switch()
+    local config = settings()
+    config.enabled, config.showListviewBag = true, true
+    if module:IsEnabled() then setShowListviewBag(true) else module:Enable() end
+    local registry = LibStub("AceConfigRegistry-3.0", true)
+    if registry then registry:NotifyChange("SlackHacks") end
+  end
+  if isModuleEnabled() then switch(); return end
+  local id = "SLACKHACKS_ENABLE_LISTVIEW_BAG"
+  StaticPopupDialogs[id] = {
+    text = "Listview Bag is disabled. Enable the module and switch to Listview Bag?",
+    button1 = YES,
+    button2 = NO,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+    --- Apply only to the profile and bag settings for which confirmation was requested.
+    ---@param _ table Confirmation dialog.
+    ---@param data table Captured profile and settings.
+    OnAccept = function(_, data)
+      if db.profile ~= data.profile or settings() ~= data.settings then
+        prn("The profile changed; Listview Bag was not enabled or opened.")
+        return
+      end
+      switch()
+    end,
+  }
+  if not StaticPopup_Show(id, nil, nil, { profile = db.profile, settings = settings() }) then
+    prn("The Listview Bag enable confirmation could not be shown; the bag view was not changed.")
+  end
+end
+
+--- Set automatic bank depositing and deposit immediately if the bank is open.
+---@param enabled boolean Whether to automatically deposit Bank-flagged items.
+function module:SetAutoDepositBankItems(enabled)
+  settings().autoDepositBankItems = enabled
+  if enabled and BankFrame and BankFrame:IsShown() then
+    self:DepositBankFlaggedItems()
+  end
+  local registry = LibStub("AceConfigRegistry-3.0", true)
+  if registry then registry:NotifyChange("SlackHacks") end
+end
+
 --- Set automatic junk selling and offer to disable Blizzard's separate grey-item option.
 ---@param enabled boolean Whether to automatically sell unprotected junk.
 function module:SetAutoSellJunk(enabled)
@@ -4307,8 +4479,8 @@ function module:SetAutoSellJunk(enabled)
   if registry then registry:NotifyChange("SlackHacks") end
 end
 
---- Open settings for the list-view bag from its portrait.
----@param anchor table Portrait button.
+--- Open the shared list-view bag settings menu from its portrait or cog.
+---@param anchor table Portrait or cog button.
 local function openBagSettingsMenu(anchor)
   if not isModuleEnabled() then return end
   GameTooltip:Hide()
@@ -4323,6 +4495,13 @@ local function openBagSettingsMenu(anchor)
   local function toggleAutoSell()
     if isModuleEnabled() then module:SetAutoSellJunk(not settings().autoSellMarkedItems) end
   end
+  --- Report whether automatic bank depositing is enabled.
+  ---@return boolean enabled Whether automatic bank depositing is enabled.
+  local function autoDeposit() return settings().autoDepositBankItems end
+  --- Toggle automatic depositing of Bank-flagged items.
+  local function toggleAutoDeposit()
+    if isModuleEnabled() then module:SetAutoDepositBankItems(not settings().autoDepositBankItems) end
+  end
   --- Open the Listview Bag options.
   local function openBagOptions()
     if isModuleEnabled() then openOptions("inventory", "listviewBag") end
@@ -4330,15 +4509,20 @@ local function openBagSettingsMenu(anchor)
   if MenuUtil and MenuUtil.CreateContextMenu then
     MenuUtil.CreateContextMenu(anchor, function(_, root)
       root:CreateButton("Switch back to default bags", switchToDefault)
+      root:CreateCheckbox("Auto-Deposit Bank Items", autoDeposit, toggleAutoDeposit)
       root:CreateCheckbox("Auto-Sell Junk", autoSell, toggleAutoSell)
+      Self.InventoryLog:AddMenu(root)
       root:CreateButton("Open Settings", openBagOptions)
     end)
   else
     local menu = {
       { text = "Switch back to default bags", notCheckable = true, func = switchToDefault },
     }
+    menu[#menu + 1] = { text = "Auto-Deposit Bank Items", isNotRadio = true, keepShownOnClick = true,
+      checked = autoDeposit, func = toggleAutoDeposit }
     menu[#menu + 1] = { text = "Auto-Sell Junk", isNotRadio = true, keepShownOnClick = true,
       checked = autoSell, func = toggleAutoSell }
+    Self.InventoryLog:AddMenu(nil, menu)
     menu[#menu + 1] = { text = "Open Settings", notCheckable = true, func = openBagOptions }
     if not module.bagSettingsMenu then
       module.bagSettingsMenu = CreateFrame("Frame", "SlackHacksListviewBagSettingsMenu", UIParent, "UIDropDownMenuTemplate")
@@ -4396,21 +4580,17 @@ end
 
 local bagMenuHooksInstalled = false
 local function installBagMenuOptions()
-  if bagMenuHooksInstalled or not isModuleEnabled() or not Menu or not Menu.ModifyMenu then return end
+  if bagMenuHooksInstalled or not Menu or not Menu.ModifyMenu then return end
   bagMenuHooksInstalled = true
   for _, menuTag in ipairs({ "MENU_CONTAINER_FRAME", "MENU_CONTAINER_FRAME_COMBINED" }) do
     Menu.ModifyMenu(menuTag, function(_, rootDescription)
-      if not isModuleEnabled() then return end
       rootDescription:CreateDivider()
-      rootDescription:CreateButton("Switch to SlackHacks' Listview Bag", function()
-        settings().enabled = true
-        settings().showListviewBag = true
-        if module:IsEnabled() then
-          setShowListviewBag(true)
-        else
-          module:Enable()
-        end
+      rootDescription:CreateTitle("|cffffd100SlackHacks|r")
+      --- Ask before enabling replacement bags from Blizzard's menu.
+      rootDescription:CreateButton("Switch to Listview Bag", function()
+        module:RequestShowListviewBag()
       end)
+      Self.InventoryLog:AddMenu(rootDescription)
     end)
   end
 end
@@ -4609,7 +4789,7 @@ local function buildFrame()
   content.statusHeaderButton = CreateFrame("Button", nil, headerFrame, "ColumnDisplayButtonNoScriptsTemplate")
   content.statusHeaderButton:SetSize(24, 24)
   content.statusHeaderButton:SetPoint("BOTTOM", headerFrame, "BOTTOMRIGHT", -30, 1)
-  content.statusHeaderButton:SetText(CreateAtlasMarkup(PROTECT_ICON_ATLAS, 14, 14))
+  content.statusHeaderButton:SetText(CreateAtlasMarkup("Flag-2", 14, 14))
   content.statusHeaderButton.sortIcon = content.statusHeaderButton:CreateTexture(nil, "OVERLAY")
   content.statusHeaderButton.sortIcon:SetTexture(SORT_ARROW_TEXTURE)
   content.statusHeaderButton.sortIcon:SetSize(8, 8)
@@ -4957,8 +5137,10 @@ function module:OnDisable()
   if merchantOpen and merchantJunkHooked then MerchantFrame_Update() end
 end
 
+--- Open the merchant view and announce vendor context before automatically selling junk.
 function module:MERCHANT_SHOW()
   if not isModuleEnabled() then return end
+  if Self.InventoryLog then Self.InventoryLog:OnInteraction("MERCHANT_SHOW") end
   merchantOpen = true
   returnBlockedCursorItem()
   hookMerchantJunkButton()

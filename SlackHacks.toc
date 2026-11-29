@@ -6,7 +6,7 @@
 ## AddonCompartmentFuncOnEnter: SlackHacks_OnAddonCompartmentEnter
 ## AddonCompartmentFuncOnLeave: SlackHacks_OnAddonCompartmentLeave
 ## Author: Slack — Moon Guard
-## Version: 37
+## Version: 38
 ## X-Website: https://github.com/Slackwise/SlackHacks
 ## X-Feedback: https://github.com/Slackwise
 ## SavedVariables: SlackHacksDB
@@ -29,6 +29,7 @@ IconNames.lua
 IconNamePopup.lua
 ListviewBagGear.lua
 ListviewBagAuction.lua
+InventoryLog.lua
 ListviewBag.lua
 Minimap.lua
 Windows.lua

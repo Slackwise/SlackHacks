@@ -57,6 +57,7 @@ end
 ---@return table frame Mock frame.
 function CreateFrame(frameType, name, parent, template)
   local frame = widget()
+  frame.shown = true
   frame.frameType, frame.name, frame.parent, frame.template = frameType, name, parent, template
   if template == "SimplePanelTemplate" then frame.Inset, frame.Bg = widget(), widget() end
   if template == "ObjectiveTrackerProgressBarTemplate" then
@@ -93,6 +94,7 @@ C_AuctionHouse = {
     searches = searches + 1
     hooks.SendSearchQuery()
   end,
+  SendSellSearchQuery = function() end,
   RequestMoreCommoditySearchResults = function()
     more = more + 1
     hooks.RequestMoreCommoditySearchResults()
@@ -339,13 +341,17 @@ assert(foreverWindow.bar.value == 0 and foreverWindow.bar.maximum == 1 and forev
 foreverWindow.CloseButton.scripts.OnClick()
 assert(ticker.cancelled and not foreverWindow.shown)
 
--- Quick Sell uses Blizzard's default vendor-multiplier price and serializes auction requests.
+-- Quick Sell waits for live native pricing, rejects vendor-priced listings, and posts only from clicks.
 local inventory = {
   [1] = { itemID = 100, hyperlink = "item:100", stackCount = 5, isBound = false },
-  [2] = { itemID = 200, hyperlink = "item:200", stackCount = 1, isBound = false },
+  [2] = { itemID = 200, hyperlink = "item:200", stackCount = 3, isBound = false },
 }
 local commodityPosts, itemPosts, confirmations, deposits = {}, {}, 0, 0
 local throttleReady = false
+local marketPrice, vendorValue, bestEntry = 50000, 1000, { buyoutAmount = 230000, quantity = 4 }
+local lowerCommodityPrice, equipment, copperSupported = nil, true, true
+COPPER_PER_SILVER = 100
+local priceFull, saleQueries, salePages, nativeSelections = false, {}, 0, 0
 C_Container = {
   GetContainerNumSlots = function(bagID) return bagID == 0 and 2 or 0 end,
   GetContainerItemInfo = function(bagID, slot) return bagID == 0 and inventory[slot] or nil end,
@@ -356,24 +362,139 @@ ItemLocation = {
   end,
 }
 C_Item = {
+  --- Supply vendor metadata, including an explicitly unavailable value.
+  ---@param link string Item link.
   GetItemInfo = function(link)
-    local vendorPrice = link == "item:100" and 1000 or 100
+    local vendorPrice = 100
+    if link == "item:100" then vendorPrice = vendorValue end
     return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, vendorPrice
   end,
+  --- Supply metadata used by the native equipment-price selector.
+  ---@return number level Current equipment level.
+  GetCurrentItemLevel = function() return 25 end,
+  --- Supply the native equipment quality.
+  ---@return number quality Item quality.
+  GetItemQuality = function() return 3 end,
 }
-Enum.ItemCommodityStatus = { Item = 1, Commodity = 2 }
-Constants = { AuctionConstants = { DEFAULT_AUCTION_PRICE_MULTIPLIER = 3 } }
-COPPER_PER_SILVER = 100
+Enum = { ItemCommodityStatus = { Item = 1, Commodity = 2 } }
+AuctionHouseSearchContext = { SellCommodities = 1, SellItems = 2 }
+AuctionHouseFrame = {
+  --- Supply the same sorting configuration used by the native sell view.
+  ---@param _ table Auction House frame.
+  ---@param context number Native search context.
+  ---@return table sorts Sort configuration.
+  GetSortsForContext = function(_, context) return { { sortOrder = context, reverseSort = false } } end,
+}
+AuctionHouseUtil = {
+  --- Model native equipment sell keys, which include comparable item levels in one search.
+  ---@param itemKey table Exact bag item's key.
+  ---@return table itemKey Native sell item key.
+  ConvertItemSellItemKey = function(itemKey)
+    if equipment then itemKey.itemLevel, itemKey.itemSuffix = 0, 0 end
+    return itemKey
+  end,
+}
+AuctionHouseItemSellFrameMixin = {
+  --- Supply Blizzard's selected listing without reimplementing its variant-selection algorithm.
+  ---@param self table Native selection context.
+  ---@return table|nil entry Selected native listing.
+  GetBestEntry = function(self)
+    assert(self.itemLocation.slot == 2 and self.listDisplayedItemKey.itemID == 200
+      and self.listDisplayedItemKey.itemLevel == (equipment and 0 or 25)
+      and self.listDisplayedItemKey.itemSuffix == (equipment and 0 or 7),
+      "Item pricing must use the native selector with the exact bag location and native sell key")
+    nativeSelections = nativeSelections + 1
+    return bestEntry
+  end,
+}
+--- Format the selected price in the progress window.
+---@param amount number Copper amount.
+---@return string text Price.
+function GetMoneyString(amount) return tostring(amount) end
+RED_FONT_COLOR = {
+  --- Model native red chat formatting.
+  ---@param _ table Native color object.
+  ---@param text string Text to color.
+  ---@return string text Red-formatted text.
+  WrapTextInColorCode = function(_, text) return "|cffff0000" .. text .. "|r" end,
+}
 GetCVar = function(name) assert(name == "auctionHouseDurationDropdown"); return "2" end
 GetMoney = function() return 100000 end
 C_AuctionHouse = {
+  --- Report whether this client accepts copper-priced auctions.
+  ---@return boolean supported Whether copper values are supported.
+  SupportsCopperValues = function() return copperSupported end,
   IsThrottledMessageSystemReady = function() return throttleReady end,
   IsSellItemValid = function() return true end,
   GetItemCommodityStatus = function(location) return location.slot == 1 and 2 or 1 end,
-  GetAvailablePostCount = function(location) return location.slot == 1 and 5 or 1 end,
+  GetAvailablePostCount = function(location) return inventory[location.slot].stackCount end,
   CalculateCommodityDeposit = function(_, _, quantity) deposits = deposits + 1; return quantity end,
   CalculateItemDeposit = function(_, _, quantity) deposits = deposits + 1; return quantity end,
   ShouldAutoPopulatePrice = function() return true end,
+  --- Supply an exact item key before native equipment-key conversion.
+  ---@param location table Bag location.
+  ---@return table itemKey Exact auction item key.
+  GetItemKeyFromItem = function(location)
+    return { itemID = inventory[location.slot].itemID, itemLevel = 25, itemSuffix = 7, battlePetSpeciesID = 0 }
+  end,
+  --- Supply native item type information.
+  ---@param itemKey table Auction item key.
+  ---@return table info Native item type information.
+  GetItemKeyInfo = function(itemKey) return { isEquipment = itemKey.itemID == 200 and equipment } end,
+  --- Record a fresh commodity price query and exercise the secure-search guard.
+  ---@param itemKey table Auction item key.
+  ---@param sorts table Native sort configuration.
+  ---@param separate boolean Whether to separate owned auctions.
+  SendSearchQuery = function(itemKey, sorts, separate)
+    assert((itemKey.itemID == 100 and sorts[1].sortOrder == AuctionHouseSearchContext.SellCommodities
+      or itemKey.itemID == 200 and not equipment and sorts[1].sortOrder == AuctionHouseSearchContext.SellItems)
+      and separate == false)
+    saleQueries[#saleQueries + 1] = itemKey.itemID
+    hooks.SendSearchQuery()
+  end,
+  --- Record a native equipment search across comparable item levels.
+  ---@param itemKey table Native sell item key.
+  ---@param sorts table Native sort configuration.
+  ---@param separate boolean Whether to separate owned auctions.
+  SendSellSearchQuery = function(itemKey, sorts, separate)
+    assert(itemKey.itemID == 200 and itemKey.itemLevel == 0 and itemKey.itemSuffix == 0
+      and sorts[1].sortOrder == AuctionHouseSearchContext.SellItems and separate == false)
+    saleQueries[#saleQueries + 1] = itemKey.itemID
+    hooks.SendSellSearchQuery()
+  end,
+  --- Report whether every commodity page has arrived.
+  ---@return boolean full Whether commodity results are complete.
+  HasFullCommoditySearchResults = function() return priceFull end,
+  --- Report whether every equipment page has arrived.
+  ---@return boolean full Whether equipment results are complete.
+  HasFullItemSearchResults = function() return priceFull end,
+  --- Supply the loaded commodity count, including an optional cheaper later result.
+  ---@return number count Loaded commodity listings.
+  GetNumCommoditySearchResults = function()
+    return lowerCommodityPrice and 2 or marketPrice and 1 or 0
+  end,
+  --- Supply live listings, including a cheaper price outside the first result.
+  ---@param itemID number Commodity item ID.
+  ---@param index number Listing index.
+  ---@return table|nil result Live commodity listing.
+  GetCommoditySearchResultInfo = function(itemID, index)
+    assert(itemID == 100 and (index == 1 or index == 2))
+    local price = index == 2 and lowerCommodityPrice or marketPrice
+    return price and { unitPrice = price, quantity = 20 } or nil
+  end,
+  --- Supply the item-list APIs required by the native selection implementation.
+  ---@return number count Loaded item listings.
+  GetNumItemSearchResults = function() return bestEntry and 1 or 0 end,
+  --- Supply the native item listing.
+  ---@return table|nil result Live item listing.
+  GetItemSearchResultInfo = function() return bestEntry end,
+  --- Request an additional commodity page without treating partial data as an empty market.
+  RequestMoreCommoditySearchResults = function()
+    salePages = salePages + 1
+    hooks.RequestMoreCommoditySearchResults()
+  end,
+  --- Request another equipment page.
+  RequestMoreItemSearchResults = function() salePages = salePages + 1 end,
   PostCommodity = function(location, duration, quantity, price)
     commodityPosts[#commodityPosts + 1] = { location = location, duration = duration, quantity = quantity, price = price }
     inventory[location.slot] = nil
@@ -392,9 +513,11 @@ C_AuctionHouse = {
 local quickSellRefreshes = 0
 local quickSellItems = {
   { itemID = 100, link = "item:100", bagID = 0, slot = 1, count = 5 },
-  { itemID = 200, link = "item:200", bagID = 0, slot = 2, count = 1 },
+  { itemID = 200, link = "item:200", bagID = 0, slot = 2, count = 3 },
 }
+local firstPostFrame = #frames
 foreverAuction.QuickSell(quickSellItems, function() quickSellRefreshes = quickSellRefreshes + 1 end)
+local postListener = frames[firstPostFrame + 1]
 local postWindow
 for _, frame in ipairs(frames) do
   if frame.name == "SlackHacksAuctionPostProgress" then postWindow = frame end
@@ -402,10 +525,10 @@ end
 assert(postWindow and postWindow.template == "SimplePanelTemplate"
   and postWindow.title.text == "Posting Auction Items"
   and postWindow.barFrame.template == "ObjectiveTrackerProgressBarTemplate"
-  and postWindow.cancel.template == "SharedButtonSmallTemplate"
+  and not postWindow.cancel.shown
   and postWindow.post.template == "SharedButtonSmallTemplate" and postWindow.post.text == "Post Next"
   and postWindow.text.text == "0 / 2 items",
-  "Quick Sell must use a separate native-style progress window with Post Next and Cancel")
+  "Quick Sell must show Post Next without a separate Cancel button")
 assert(#commodityPosts == 0 and #itemPosts == 0 and timers[1] and timers[1].delay == 0.1
   and not postWindow.post.enabled,
   "Quick Sell must wait progressively while Blizzard's auction throttle is not ready")
@@ -419,42 +542,67 @@ local function runNextTimer()
   timer.callback()
 end
 runNextTimer()
-assert(#commodityPosts == 0 and postWindow.post.enabled and postWindow.note.text == "Next: item:100",
-  "Timers must only enable Post Next; posting requires a hardware event")
+assert(#commodityPosts == 0 and #saleQueries == 1 and not postWindow.post.enabled,
+  "The first click must query live prices, not immediately post a vendor-based fallback")
+postListener.scripts.OnEvent(postListener, "COMMODITY_SEARCH_RESULTS_UPDATED", 999)
+assert(not postWindow.post.enabled, "Unrelated result events must not enable a post")
+postListener.scripts.OnEvent(postListener, "COMMODITY_SEARCH_RESULTS_UPDATED", 100)
+hooks.RequestMoreCommoditySearchResults(100)
+assert(postWindow.shown, "Native pagination for this same commodity must not cancel Quick Sell")
+runNextTimer()
+assert(salePages == 1 and not postWindow.post.enabled,
+  "Partial results must request more pages without posting or skipping the item")
+priceFull = true
+postListener.scripts.OnEvent(postListener, "COMMODITY_SEARCH_RESULTS_UPDATED", 100)
+assert(#commodityPosts == 0 and postWindow.post.enabled and postWindow.note.text:find("50000", 1, true),
+  "Completed live pricing must display the chosen price and wait for another hardware click")
+local beforePostMessages = #warnings
 postWindow.post.scripts.OnClick()
 assert(#commodityPosts == 1 and commodityPosts[1].quantity == 5
-  and commodityPosts[1].price == 3100 and commodityPosts[1].duration == 2 and not postWindow.post.enabled,
-  "Commodity auctions must use their full stack and Blizzard's rounded default price")
+  and commodityPosts[1].price == 50000 and commodityPosts[1].duration == 2 and not postWindow.post.enabled,
+  "Commodity auctions must use the live native per-item price, not the much lower vendor multiplier")
+assert(#warnings == beforePostMessages, "A submitted post must not print success before confirmation")
 postWindow.post.scripts.OnClick()
 assert(#commodityPosts == 1 and #itemPosts == 0, "Post Next must be ignored while a post is being verified")
 runNextTimer()
+runNextTimer()
 assert(postWindow.bar.value == 1 and postWindow.text.text == "1 / 2 items",
   "Quick Sell progress must advance after inventory confirms a post")
-runNextTimer()
-assert(postWindow.post.enabled and #itemPosts == 0, "The next item must wait for another click")
+assert(warnings[#warnings] == "Quick Sell posted 5 x item:100 for 50000 each (250000 total).",
+  "Each confirmed commodity post must report its quantity, item link, unit price, and total")
+assert(not postWindow.post.enabled and #itemPosts == 0 and saleQueries[2] == 200,
+  "The next item must receive its own live price before a posting click")
+local sellKey = { itemID = 200, itemLevel = 0, itemSuffix = 0, battlePetSpeciesID = 0 }
+postListener.scripts.OnEvent(postListener, "ITEM_SEARCH_RESULTS_UPDATED", sellKey)
+assert(postWindow.post.enabled and nativeSelections == 1, "Equipment pricing must use Blizzard's native selector")
 foreverAuction.QuickSell(quickSellItems, function() quickSellRefreshes = quickSellRefreshes + 1 end)
-assert(#itemPosts == 1 and itemPosts[1].quantity == 1 and itemPosts[1].bid == nil
-  and itemPosts[1].price == 400 and confirmations == 1,
-  "Clicking Quick Sell again must post the next item and confirm the pending post")
+assert(#itemPosts == 1 and itemPosts[1].quantity == 3 and itemPosts[1].bid == nil
+  and itemPosts[1].price == 229999 and confirmations == 1,
+  "Equipment auctions must undercut the native selected buyout by one copper, without dividing by quantity")
+runNextTimer()
 runNextTimer()
 assert(postWindow.bar.value == 2 and postWindow.text.text == "2 / 2 items"
   and not postWindow.shown and quickSellRefreshes == 1
   and warnings[#warnings]:find("posted 2 item stacks", 1, true),
   "Quick Sell must close and refresh after every post is verified")
+assert(warnings[#warnings - 1] == "Quick Sell posted 3 x item:200 for 229999 each (689997 total).",
+  "Item auctions must report the submitted per-item price and the correct multi-item total")
 
 -- Cancelling stops the remaining queue but reports that an already-sent request may complete.
 inventory = {
   [1] = { itemID = 100, hyperlink = "item:100", stackCount = 5, isBound = false },
-  [2] = { itemID = 200, hyperlink = "item:200", stackCount = 1, isBound = false },
+  [2] = { itemID = 200, hyperlink = "item:200", stackCount = 3, isBound = false },
 }
 local postCountBeforeCancel = #commodityPosts + #itemPosts
 foreverAuction.QuickSell(quickSellItems, function() quickSellRefreshes = quickSellRefreshes + 1 end)
-postWindow.cancel.scripts.OnClick()
+postListener.scripts.OnEvent(postListener, "COMMODITY_SEARCH_RESULTS_UPDATED", 100)
+postWindow.post.scripts.OnClick()
+postWindow.CloseButton.scripts.OnClick()
 local postedBeforeLateTimer = #commodityPosts + #itemPosts
 assert(not postWindow.shown and postedBeforeLateTimer == postCountBeforeCancel + 1
   and warnings[#warnings]:find("active auction request may still complete", 1, true),
-  "Quick Sell must post the first item within its click, and Cancel must stop the remaining queue")
-runNextTimer()
+  "Quick Sell must post only from the prepared-price click, and closing must stop the remaining queue")
+while #timers > 0 do runNextTimer() end
 assert(#commodityPosts + #itemPosts == postedBeforeLateTimer and #timers == 0,
   "A cancelled Quick Sell must ignore pending timer callbacks")
 
@@ -466,7 +614,10 @@ C_AuctionHouse.PostCommodity = function(location, duration, quantity, price)
   return false
 end
 local failureStartedAt = now
+local beforeFailureMessages = #warnings
 foreverAuction.QuickSell({ quickSellItems[1] }, function() quickSellRefreshes = quickSellRefreshes + 1 end)
+postListener.scripts.OnEvent(postListener, "COMMODITY_SEARCH_RESULTS_UPDATED", 100)
+postWindow.post.scripts.OnClick()
 local verificationChecks = 0
 while #timers > 0 and verificationChecks < 20 do
   runNextTimer()
@@ -476,7 +627,192 @@ assert(not postWindow.shown and quickSellRefreshes == 3
   and warnings[#warnings]:find("did not remove the posted item", 1, true)
   and now - failureStartedAt >= 3 and now - failureStartedAt <= 3.1,
   "Quick Sell must stop and report failure after a bounded progressive inventory check")
+for index = beforeFailureMessages + 1, #warnings do
+  assert(not warnings[index]:match("^Quick Sell posted %d+ x "),
+    "Failed post requests must not print a per-item success message")
+end
 C_AuctionHouse.PostCommodity = originalPostCommodity
+
+-- Prices one copper above vendor or lower, and empty markets, must leave inventory untouched.
+for _, price in ipairs({ 1001, 1000, 999, 0 }) do
+  inventory = { [1] = { itemID = 100, hyperlink = "item:100", stackCount = 5, isBound = false } }
+  marketPrice = price ~= 0 and price or nil
+  local before = #commodityPosts + #itemPosts
+  foreverAuction.QuickSell({ quickSellItems[1] }, function() end)
+  postListener.scripts.OnEvent(postListener, "COMMODITY_SEARCH_RESULTS_UPDATED", 100)
+  postWindow.post.scripts.OnClick()
+  assert(#commodityPosts + #itemPosts == before and inventory[1] and not postWindow.shown
+    and warnings[#warnings]:find("skipped 1", 1, true),
+    "Prices at or below vendor plus one copper, and empty markets, must be skipped without consuming the item")
+  local message = warnings[#warnings - 1]
+  if price ~= 0 then
+    assert(message == "|cffff0000Quick Sell skipped 5 x |ritem:100|cffff0000: posting price "
+      .. price .. " each does not exceed vendor value 1000 each by more than 1 copper.|r",
+      "Vendor-value skips must show quantity, item, and both prices with red text around the item link")
+  else
+    assert(message == "Quick Sell skipped 5 x item:100: no matching buyout listing.",
+      "An empty market must not be incorrectly described as a vendor-price skip")
+  end
+  while #timers > 0 do runNextTimer() end
+end
+
+-- A final price two copper above vendor value is eligible.
+inventory = { [1] = { itemID = 100, hyperlink = "item:100", stackCount = 5, isBound = false } }
+marketPrice = 1002
+local beforeAboveVendor = #commodityPosts
+foreverAuction.QuickSell({ quickSellItems[1] }, function() end)
+postListener.scripts.OnEvent(postListener, "COMMODITY_SEARCH_RESULTS_UPDATED", 100)
+postWindow.post.scripts.OnClick()
+while #timers > 0 do runNextTimer() end
+assert(#commodityPosts == beforeAboveVendor + 1 and commodityPosts[#commodityPosts].price == 1002,
+  "A final price two copper above vendor value must remain eligible")
+
+-- Skipping a low-value stack must still allow the next eligible item to be posted.
+inventory = {
+  [1] = { itemID = 100, hyperlink = "item:100", stackCount = 5, isBound = false },
+  [2] = { itemID = 200, hyperlink = "item:200", stackCount = 3, isBound = false },
+}
+marketPrice = 1000
+foreverAuction.QuickSell(quickSellItems, function() end)
+postListener.scripts.OnEvent(postListener, "COMMODITY_SEARCH_RESULTS_UPDATED", 100)
+postListener.scripts.OnEvent(postListener, "ITEM_SEARCH_RESULTS_UPDATED", sellKey)
+local beforeNext = #itemPosts
+postWindow.post.scripts.OnClick()
+while #timers > 0 do runNextTimer() end
+assert(#itemPosts == beforeNext + 1 and inventory[1] and not inventory[2]
+  and warnings[#warnings]:find("skipped 1", 1, true),
+  "Skipped items must remain in bags while later items use their own live above-vendor price")
+
+-- Bid-only listings or no native matching variant must never trigger a fallback.
+for _, selected in ipairs({ { buyoutAmount = 102 }, { buyoutAmount = 101 }, { buyoutAmount = 100 },
+  { buyoutAmount = 99 }, { bidAmount = 100000 }, false }) do
+  inventory = { [2] = { itemID = 200, hyperlink = "item:200", stackCount = 3, isBound = false } }
+  bestEntry = selected or nil
+  local before = #itemPosts
+  foreverAuction.QuickSell({ quickSellItems[2] }, function() end)
+  postListener.scripts.OnEvent(postListener, "ITEM_SEARCH_RESULTS_UPDATED", sellKey)
+  assert(#itemPosts == before and inventory[2] and not postWindow.shown,
+    "Items without a native matching buyout above vendor value must not be posted at a fallback price")
+  if selected and selected.buyoutAmount and selected.buyoutAmount >= 101 then
+    assert(warnings[#warnings - 1]
+      == "|cffff0000Quick Sell skipped 3 x |ritem:200|cffff0000: posting price "
+        .. (selected.buyoutAmount - 1)
+        .. " each does not exceed vendor value 100 each by more than 1 copper.|r",
+      "Equipment must compare the final undercut price, not the market buyout, against vendor value")
+  end
+  while #timers > 0 do runNextTimer() end
+end
+
+-- An equipment undercut two copper above vendor remains eligible; non-gear matches without undercutting.
+for _, isEquipment in ipairs({ true, false }) do
+  equipment = isEquipment
+  inventory = { [2] = { itemID = 200, hyperlink = "item:200", stackCount = 3, isBound = false } }
+  bestEntry = { buyoutAmount = equipment and 103 or 102, quantity = 4 }
+  local before = #itemPosts
+  foreverAuction.QuickSell({ quickSellItems[2] }, function() end)
+  local key = equipment and sellKey
+    or { itemID = 200, itemLevel = 25, itemSuffix = 7, battlePetSpeciesID = 0 }
+  postListener.scripts.OnEvent(postListener, "ITEM_SEARCH_RESULTS_UPDATED", key)
+  postWindow.post.scripts.OnClick()
+  while #timers > 0 do runNextTimer() end
+  assert(#itemPosts == before + 1 and itemPosts[#itemPosts].price == 102,
+    "Only equipment must be undercut, and a final price two copper above vendor must be posted")
+end
+equipment = true
+
+-- Do not round a one-copper undercut to a different amount when the client rejects copper values.
+copperSupported = false
+inventory = { [2] = { itemID = 200, hyperlink = "item:200", stackCount = 3, isBound = false } }
+bestEntry = { buyoutAmount = 200 }
+local beforeUnsupported = #itemPosts
+foreverAuction.QuickSell({ quickSellItems[2] }, function() end)
+postListener.scripts.OnEvent(postListener, "ITEM_SEARCH_RESULTS_UPDATED", sellKey)
+assert(#itemPosts == beforeUnsupported and inventory[2] and not postWindow.shown
+  and warnings[#warnings - 1]:find("cannot post the exact one-copper equipment undercut", 1, true),
+  "Unsupported copper prices must be reported and skipped, not rounded or submitted")
+while #timers > 0 do runNextTimer() end
+copperSupported = true
+
+-- Check the margin against the lowest commodity listing, not a more expensive first result.
+for _, lowest in ipairs({ 1001, 1002 }) do
+  inventory = { [1] = { itemID = 100, hyperlink = "item:100", stackCount = 5, isBound = false } }
+  marketPrice, lowerCommodityPrice = 50000, lowest
+  local beforeLowest = #commodityPosts
+  foreverAuction.QuickSell({ quickSellItems[1] }, function() end)
+  postListener.scripts.OnEvent(postListener, "COMMODITY_SEARCH_RESULTS_UPDATED", 100)
+  postWindow.post.scripts.OnClick()
+  while #timers > 0 do runNextTimer() end
+  if lowest == 1001 then
+    assert(#commodityPosts == beforeLowest and inventory[1],
+      "A near-vendor minimum must be skipped rather than posting at a more expensive listing")
+  else
+    assert(#commodityPosts == beforeLowest + 1 and commodityPosts[#commodityPosts].price == lowest,
+      "Commodity posting must match an eligible minimum without an equipment undercut")
+  end
+end
+
+-- A malformed later price must not be hidden by a valid earlier listing or rounded into a valid price.
+inventory = { [1] = { itemID = 100, hyperlink = "item:100", stackCount = 5, isBound = false } }
+lowerCommodityPrice = 1001.5
+local beforeInvalid = #commodityPosts
+foreverAuction.QuickSell({ quickSellItems[1] }, function() end)
+postListener.scripts.OnEvent(postListener, "COMMODITY_SEARCH_RESULTS_UPDATED", 100)
+assert(#commodityPosts == beforeInvalid and inventory[1] and not postWindow.shown
+  and warnings[#warnings]:find("invalid listing price", 1, true),
+  "Malformed live listing prices must stop explicitly without posting or rounding")
+while #timers > 0 do runNextTimer() end
+lowerCommodityPrice = nil
+bestEntry, marketPrice = { buyoutAmount = 230000, quantity = 4 }, 50000
+
+-- Missing vendor metadata and a changed vendor threshold must both fail closed.
+inventory = { [1] = { itemID = 100, hyperlink = "item:100", stackCount = 5, isBound = false } }
+vendorValue = nil
+local beforeUnsafe = #commodityPosts
+foreverAuction.QuickSell({ quickSellItems[1] }, function() end)
+postListener.scripts.OnEvent(postListener, "COMMODITY_SEARCH_RESULTS_UPDATED", 100)
+assert(#commodityPosts == beforeUnsafe and not postWindow.shown
+  and warnings[#warnings]:find("vendor value is unavailable", 1, true))
+while #timers > 0 do runNextTimer() end
+for _, margin in ipairs({ 0, 1 }) do
+  vendorValue = 1000
+  foreverAuction.QuickSell({ quickSellItems[1] }, function() end)
+  postListener.scripts.OnEvent(postListener, "COMMODITY_SEARCH_RESULTS_UPDATED", 100)
+  vendorValue = marketPrice - margin
+  postWindow.post.scripts.OnClick()
+  assert(#commodityPosts == beforeUnsafe and inventory[1] and not postWindow.shown,
+    "A final price at or below vendor plus one copper at the posting click must not be posted")
+  assert(warnings[#warnings - 1]:match("^|cffff0000Quick Sell skipped")
+    and warnings[#warnings - 1]:find("vendor value " .. vendorValue .. " each", 1, true),
+    "A near-vendor skip detected at the posting click must also explain the reason in red")
+  while #timers > 0 do runNextTimer() end
+end
+vendorValue = 1000
+
+-- An already-completed final page may not emit a further result event.
+priceFull = false
+foreverAuction.QuickSell({ quickSellItems[1] }, function() end)
+postListener.scripts.OnEvent(postListener, "COMMODITY_SEARCH_RESULTS_UPDATED", 100)
+priceFull = true
+runNextTimer()
+assert(postWindow.post.enabled and #commodityPosts == beforeUnsafe,
+  "A completed final page must prepare the live price without posting from a timer")
+postWindow.CloseButton.scripts.OnClick()
+while #timers > 0 do runNextTimer() end
+
+-- Stale cached results without a fresh response must time out, never become a fallback sale.
+foreverAuction.QuickSell({ quickSellItems[1] }, function() end)
+while #timers > 0 do runNextTimer() end
+assert(#commodityPosts == beforeUnsafe and not postWindow.shown
+  and warnings[#warnings]:find("live auction pricing could not be completed", 1, true))
+
+-- Competing searches must invalidate even a ready quote.
+foreverAuction.QuickSell({ quickSellItems[1] }, function() end)
+postListener.scripts.OnEvent(postListener, "COMMODITY_SEARCH_RESULTS_UPDATED", 100)
+hooks.SendSearchQuery()
+postWindow.post.scripts.OnClick()
+assert(#commodityPosts == beforeUnsafe and not postWindow.shown
+  and warnings[#warnings]:find("another auction search", 1, true))
+while #timers > 0 do runNextTimer() end
 
 local shouldAutoPopulate = C_AuctionHouse.ShouldAutoPopulatePrice
 C_AuctionHouse.ShouldAutoPopulatePrice = function() return false end
