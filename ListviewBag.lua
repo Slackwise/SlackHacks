@@ -319,6 +319,7 @@ local function settings()
   module:MigrateLegacyMailAmounts(listviewSettings)
   listviewSettings.mailQueues = listviewSettings.mailQueues or {}
   listviewSettings.auctionIneligibleOverrides = listviewSettings.auctionIneligibleOverrides or {}
+  listviewSettings.variantOverrides = listviewSettings.variantOverrides or {}
   listviewSettings.essentialItems = listviewSettings.essentialItems or {}
   listviewSettings.customEssentialItems = listviewSettings.customEssentialItems or {}
   local columnOrder = listviewSettings and listviewSettings.columnOrder
@@ -393,14 +394,17 @@ local function isModuleEnabled()
   return settings().enabled and module:IsEnabled()
 end
 
---- Build the shared status key used by non-Junk flags.
+--- Build a status key for an exact physical item variant.
 ---@param itemName string|nil Item name.
 ---@param quality number|nil Item quality.
 ---@param itemLevel number|nil Item level.
 ---@param upgradeTrack string|nil Item upgrade track.
----@return string key Shared item status key.
-local function itemStatusKey(itemName, quality, itemLevel, upgradeTrack)
-  return table.concat({ itemName or "", quality or 0, itemLevel or 0, upgradeTrack or "" }, "\031")
+---@param link string|nil Item hyperlink.
+---@return string key Exact variant key, or the legacy key if the link is unavailable.
+local function itemStatusKey(itemName, quality, itemLevel, upgradeTrack, link)
+  local key = table.concat({ itemName or "", quality or 0, itemLevel or 0, upgradeTrack or "" }, "\031")
+  local identity = junk.identity(link)
+  return identity and (key .. "\031variant\031" .. identity) or key
 end
 
 --- Extract the item's modifier payload without its localized display name.
@@ -408,7 +412,8 @@ end
 ---@return string|nil identity Stable link identity.
 junk.identity = function(link)
   if type(link) ~= "string" or link == "" then return nil end
-  return link:match("|Hitem:([^|]+)|h") or link
+  local identity = Self.InventoryLog:GetItemIdentity(link)
+  return identity:match("^item:(.*)$") or identity
 end
 
 --- Build a stable Junk key that distinguishes hyperlink modifiers and item metadata.
@@ -450,8 +455,119 @@ function module:MigrateLegacyJunkFlags(listviewSettings)
   for _, migration in ipairs(migrations) do
     if listviewSettings.trashItems[migration.newKey] == nil then
       listviewSettings.trashItems[migration.newKey] = migration.entry
+      listviewSettings.trashItems[migration.oldKey] = nil
+    else
+      prn("A saved Junk variant conflicts with another entry; both were retained for review.")
     end
-    listviewSettings.trashItems[migration.oldKey] = nil
+  end
+end
+
+--- Convert linked saved flags and mail queues to variant-specific keys without discarding conflicts.
+---@param bag table Saved profile's Listview Bag settings.
+function module:MigrateItemVariantFlags(bag)
+  if type(bag) ~= "table" then return end
+  bag.variantOverrides = rawget(bag, "variantOverrides") or {}
+  local moves = {}
+  for _, status in ipairs(ITEM_STATUSES) do
+    for _, field in ipairs(status.onceField and { status.field, status.onceField } or { status.field }) do
+      local entries = rawget(bag, field)
+      if type(entries) == "table" then
+        for key, entry in pairs(entries) do
+          if type(key) == "string" and type(entry) == "table" and entry.link then
+            local newKey, base
+            if status.id == "vendor" then
+              local q, level, track = key:match("^item\031[^\031]*\031(%d+)\031(%d+)\031([^\031]*)")
+              if not q then q, level, track = key:match("^[^\031]*\031(%d+)\031(%d+)\031([^\031]*)") end
+              local quality, itemLevel = entry.quality or tonumber(q), entry.itemLevel or tonumber(level)
+              if quality ~= nil and itemLevel ~= nil then
+                newKey = junk.variantKey(entry.link, quality, itemLevel, entry.upgradeTrack or track)
+              end
+            elseif not key:find("\031variant\031", 1, true) then
+              local legacy, suffix = key:match("^(.-\031%d+\031%d+\031[^\031]*)(.*)$")
+              local identity = junk.identity(entry.link)
+              if legacy and identity then
+                base = legacy .. "\031variant\031" .. identity
+                newKey = base .. suffix
+              end
+            end
+            if newKey and newKey ~= key then
+              moves[#moves + 1] = { field = field, key = key, newKey = newKey, base = base, entry = entry }
+            end
+          end
+        end
+      end
+    end
+  end
+  for _, move in ipairs(moves) do
+    local entries = bag[move.field]
+    local conflict = entries[move.newKey] ~= nil
+    if move.field == "mailItems" then
+      for _, field in ipairs({ "mailAssignments", "mailQueues" }) do
+        local values = rawget(bag, field)
+        if type(values) == "table" and values[move.key] ~= nil and values[move.newKey] ~= nil then
+          conflict = true
+        end
+      end
+    end
+    local overrides = rawget(bag, "auctionIneligibleOverrides")
+    if type(overrides) == "table" and overrides[move.key] ~= nil and overrides[move.newKey] ~= nil then
+      conflict = true
+    end
+    if move.base then
+      bag.variantOverrides[move.base] = true
+      local protected = rawget(bag, "protectedItems")
+      local shared = type(protected) == "table" and protected[move.key]
+      if shared ~= nil and (type(shared) ~= "table" or not shared.link)
+        and protected[move.newKey] == nil then
+        -- A legacy overlapping Protect mark must not be bypassed by migrating another flag.
+        protected[move.newKey] = shared
+      end
+    end
+    if conflict then
+      prn("A saved item-flag variant conflicts with another entry; both were retained for review.")
+    else
+      entries[move.newKey], entries[move.key] = move.entry, nil
+      if move.field == "mailItems" then
+        for _, field in ipairs({ "mailAssignments", "mailQueues" }) do
+          local values = rawget(bag, field)
+          if type(values) == "table" and values[move.key] ~= nil then
+            values[move.newKey], values[move.key] = values[move.key], nil
+          end
+        end
+      end
+      if type(overrides) == "table" and overrides[move.key] ~= nil then
+        overrides[move.newKey], overrides[move.key] = overrides[move.key], nil
+      end
+    end
+  end
+end
+
+--- Find the legacy shared key represented by a variant-specific status key.
+---@param key string Item status key.
+---@return string|nil legacy Shared key, if the key includes a variant.
+junk.legacyStatusKey = function(key)
+  local position = key and key:find("\031variant\031", 1, true)
+  return position and key:sub(1, position - 1) or nil
+end
+
+--- Check whether a legacy shared flag can still apply to this variant.
+---@param bag table Profile bag settings.
+---@param key string Exact variant key.
+---@return string|nil legacy Applicable shared key.
+junk.sharedStatusKey = function(bag, key)
+  local legacy = junk.legacyStatusKey(key)
+  if not legacy or bag.variantOverrides and bag.variantOverrides[key] then return nil end
+  local identity = key:match("\031variant\031([^\031]+)")
+  for _, suffix in ipairs({ "", "\031auction-ineligible", "\031auction-ineligible\031soulbound" }) do
+    for _, status in ipairs(ITEM_STATUSES) do
+      for _, field in ipairs(status.onceField and { status.field, status.onceField } or { status.field }) do
+        local entries = bag[field]
+        local entry = entries and entries[legacy .. suffix]
+        if entry ~= nil and (type(entry) ~= "table" or not entry.link or junk.identity(entry.link) == identity) then
+          return legacy
+        end
+      end
+    end
   end
 end
 
@@ -470,6 +586,7 @@ end
 ---@param soulbound boolean Whether the copy is character-bound.
 ---@return string key Effective item status key.
 local function effectiveStatusKey(key, eligible, bag, soulbound)
+  key = junk.sharedStatusKey(bag, key) or key
   local variant = ineligibleStatusKey(key, soulbound)
   if eligible == nil and bag.auctionIneligibleOverrides[variant] then
     -- Neither saved flag can safely be attributed to an unvalidated copy.
@@ -709,7 +826,8 @@ local function collectGroups(includeAllItems)
         if module.Refresh then module:Refresh() end
       end)
     end
-    group.statusBaseKey = itemStatusKey(group.itemName, group.quality, group.itemLevel, group.upgradeTrack)
+    group.statusBaseKey = itemStatusKey(group.itemName, group.quality, group.itemLevel, group.upgradeTrack,
+      group.hyperlink)
     group.statusKey = effectiveStatusKey(group.statusBaseKey, group.auctionEligible, settings(), group.soulbound)
     group.statusContext = {
       baseKey = group.statusBaseKey, eligible = group.auctionEligible, entries = group.entries,
@@ -728,21 +846,6 @@ local function collectGroups(includeAllItems)
       link = group.hyperlink,
       icon = group.icon,
     }
-    -- Older saved entries lack links; recover the exact variant when it is seen in a bag.
-    local savedTrash = settings().trashItems[group.statusKey]
-    if type(savedTrash) == "table" and not savedTrash.link and group.hyperlink then
-      savedTrash.link = group.hyperlink
-      savedTrash.icon = group.icon
-      savedTrash.quality = savedTrash.quality or group.quality
-      savedTrash.itemLevel = savedTrash.itemLevel or group.itemLevel
-      savedTrash.upgradeTrack = savedTrash.upgradeTrack or group.upgradeTrack
-      local variantKey = junk.variantKey(group.hyperlink, group.quality, group.itemLevel,
-        group.upgradeTrack)
-      if variantKey then
-        settings().trashItems[variantKey] = savedTrash
-        settings().trashItems[group.statusKey] = nil
-      end
-    end
   end
 
   table.sort(order, function(a, b)
@@ -1527,8 +1630,9 @@ local function validateStatusContext(context, selected)
     prn("The item or profile changed; select it again.")
     return false
   end
-  if context.eligible == nil
-    and context.bag.auctionIneligibleOverrides[ineligibleStatusKey(context.baseKey, context.soulbound)] then
+  local sharedKey = junk.sharedStatusKey(context.bag, context.baseKey)
+  if context.eligible == nil and (context.bag.auctionIneligibleOverrides[ineligibleStatusKey(context.baseKey, context.soulbound)]
+    or sharedKey and context.bag.auctionIneligibleOverrides[ineligibleStatusKey(sharedKey, context.soulbound)]) then
     prn("Auction eligibility is not yet available; select the item again when it can be checked.")
     return false
   end
@@ -1590,13 +1694,12 @@ local function setItemStatus(key, statusInfo, selected, context, flagMode, onlyJ
   end
   local variantKey = junk.variantKey(statusInfo.link, statusInfo.quality,
     statusInfo.itemLevel, statusInfo.upgradeTrack)
-  if (onlyJunkOnce or selected and (selected == ITEM_STATUSES[1] or flagMode == "once")) and not variantKey then
+  if (context or onlyJunkOnce or selected) and not variantKey then
     prn("The item's exact variation is not available; try flagging it again when its link is loaded.")
     return
   end
-  if selected == PROTECT_STATUS and statusInfo.quality == 0
-    and (not statusInfo.name or statusInfo.itemLevel == nil) then
-    prn("Item information is not yet available; try protecting it again.")
+  if selected and (not statusInfo.name or statusInfo.itemLevel == nil) then
+    prn("Item information is not yet available; try flagging it again.")
     return
   end
   if not validateStatusContext(context, selected) then return end
@@ -1617,6 +1720,11 @@ local function setItemStatus(key, statusInfo, selected, context, flagMode, onlyJ
     listviewSettings.trashItemsOnce[variantKey] = selected and statusInfo or nil
     refresh()
     return key
+  end
+  if context and junk.legacyStatusKey(context.baseKey) then
+    -- A specific choice must override a linkless legacy flag without altering other variants.
+    listviewSettings.variantOverrides[context.baseKey] = true
+    key = effectiveStatusKey(context.baseKey, context.eligible, listviewSettings, context.soulbound)
   end
   if context and context.eligible == false then
     key = ineligibleStatusKey(context.baseKey, context.soulbound)
@@ -1816,7 +1924,7 @@ local function collectRecipientMailItems(bag)
         if name and classID ~= nil and quality and quality ~= 0 then
           local track = getUpgradeTrack(bagID, slot)
           local baseKey = itemStatusKey(name, quality,
-            C_Item.GetDetailedItemLevelInfo(info.hyperlink) or level, track)
+            C_Item.GetDetailedItemLevelInfo(info.hyperlink) or level, track, info.hyperlink)
           local _, _, accountBound = getBindInfo(bagID, slot, info.hyperlink)
           local eligible = auctionFlagEligibility(bagID, slot, info, accountBound)
           local key = effectiveStatusKey(baseKey, eligible, bag, info.isBound and not accountBound)
@@ -2234,7 +2342,9 @@ local function applyMailChoice(picker, choice, amount)
     bag.mailAssignments[variant] = bag.mailAssignments[key]
     bag.mailQueues[variant], bag.mailQueues[key] = bag.mailQueues[key], nil
     key = variant
-  elseif status ~= ITEM_STATUSES[5] then
+  elseif status ~= ITEM_STATUSES[5]
+    or choice.context and junk.legacyStatusKey(choice.context.baseKey)
+      and not key:find("\031variant\031", 1, true) then
     key = setItemStatus(key, choice.statusInfo, ITEM_STATUSES[5], choice.context)
     if not key then return end
   end
@@ -5217,12 +5327,14 @@ local function forEachSellableTrashSlot(callback, includeGrey)
         -- An incomplete status key cannot reliably match a saved protection flag.
         if itemName and itemQuality ~= nil and level ~= nil then
           local upgradeTrack = getUpgradeTrack(bagID, slot)
-          local baseKey = itemStatusKey(itemName, itemQuality, level, upgradeTrack)
+          local baseKey = itemStatusKey(itemName, itemQuality, level, upgradeTrack, info.hyperlink)
           local _, _, accountBound = getBindInfo(bagID, slot, info.hyperlink)
           local eligible = auctionFlagEligibility(bagID, slot, info, accountBound)
           local bag = settings()
           local soulbound = info.isBound and not accountBound
-          if eligible == nil and bag.auctionIneligibleOverrides[ineligibleStatusKey(baseKey, soulbound)] then
+          local sharedKey = junk.sharedStatusKey(bag, baseKey)
+          if eligible == nil and (bag.auctionIneligibleOverrides[ineligibleStatusKey(baseKey, soulbound)]
+            or sharedKey and bag.auctionIneligibleOverrides[ineligibleStatusKey(sharedKey, soulbound)]) then
             unavailable = unavailable + 1
           else
             local key = effectiveStatusKey(baseKey, eligible, bag, soulbound)
@@ -5264,12 +5376,14 @@ junk.countVariantInBags = function(variantKey)
         if itemName and quality ~= nil and level ~= nil then
           local track = getUpgradeTrack(bagID, slot)
           if junk.variantKey(info.hyperlink, quality, level, track) == variantKey then
-            local baseKey = itemStatusKey(itemName, quality, level, track)
+            local baseKey = itemStatusKey(itemName, quality, level, track, info.hyperlink)
             local _, _, accountBound = getBindInfo(bagID, slot, info.hyperlink)
             local soulbound = info.isBound and not accountBound
             local eligible = auctionFlagEligibility(bagID, slot, info, accountBound)
             local bag = settings()
-            if eligible == nil and bag.auctionIneligibleOverrides[ineligibleStatusKey(baseKey, soulbound)] then
+            local sharedKey = junk.sharedStatusKey(bag, baseKey)
+            if eligible == nil and (bag.auctionIneligibleOverrides[ineligibleStatusKey(baseKey, soulbound)]
+              or sharedKey and bag.auctionIneligibleOverrides[ineligibleStatusKey(sharedKey, soulbound)]) then
               complete = false
             else
               local key = effectiveStatusKey(baseKey, eligible, bag, soulbound)

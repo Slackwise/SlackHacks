@@ -19,7 +19,7 @@ addonName, addonTable = ...
 
 SLACKHACKS_ICON = "Interface\\AddOns\\SlackHacks\\Assets\\SlackHacks.png"
 
-CONFIG_VERSION = 18
+CONFIG_VERSION = 19
 
 -- The addon release (`## Version` in SlackHacks.toc) that first ships each config version, so any addon at or
 -- above that release requires the matching CONFIG_MIGRATIONS entry. Development bookkeeping only; nothing reads
@@ -43,6 +43,7 @@ CONFIG_VERSION_RELEASES = {
   [16] = 34,
   [17] = 35,
   [18] = 38,
+  [19] = 39,
 }
 
 function getAddonVersion()
@@ -774,6 +775,22 @@ CONFIG_MIGRATIONS = {
     for _, character in pairs(Self.db.sv and Self.db.sv.char or {}) do migrateCharacter(character) end
     migrateCharacter(Self.db.char)
   end,
+  -- Config v19, ships in addon v39.
+  --- Preserve linked flags and their mail queues while separating item variants.
+  [19] = function()
+    --- Migrate one saved profile without materializing unrelated defaults.
+    ---@param profile table|nil Saved profile.
+    local function migrateProfile(profile)
+      local bag = type(profile) == "table" and rawget(profile, "listviewBag")
+      if type(bag) == "table" then Self.ListviewBag:MigrateItemVariantFlags(bag) end
+    end
+    local migrated = {}
+    for _, profile in pairs(Self.db.profiles or {}) do
+      migrateProfile(profile)
+      migrated[profile] = true
+    end
+    if Self.db.profile and not migrated[Self.db.profile] then migrateProfile(Self.db.profile) end
+  end,
 }
 
 -- Version 1 predates this migration system entirely (no data shape changed getting to it), so it's the
@@ -924,7 +941,10 @@ end
 --- Initialize saved settings, options, and native integrations.
 function Self:OnInitialize()
   -- A missing module is a load failure, not corrupt saved data; never reset settings for it.
-  assert(Self.InventoryLog, "Inventory Log failed to load; saved settings were not reset.")
+  assert(Self.InventoryLog and type(Self.InventoryLog.GetItemIdentity) == "function",
+    "Inventory Log failed to load; saved settings were not reset.")
+  assert(Self.ListviewBag and type(Self.ListviewBag.MigrateItemVariantFlags) == "function",
+    "Listview Bag failed to load; saved settings were not reset.")
   -- true = share one "Default" profile across all characters instead of a per-character profile
   local ok, err = pcall(function()
     -- Convert legacy opt-in before AceDB materializes enabled=false, so saved choices remain distinguishable.

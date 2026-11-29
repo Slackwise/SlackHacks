@@ -45,6 +45,7 @@ end
 ---@return nil registry
 function LibStub() return nil end
 
+assert(loadfile("InventoryLog.lua"))()
 assert(loadfile("ListviewBag.lua"))()
 
 local module = SlackHacks.ListviewBag
@@ -103,7 +104,7 @@ local now = 0
 GetTime = function() return now end
 C_Timer = { After = function(delay, callback) now = now + delay; callback() end }
 
-local key = statusKey("Bank Item", 3, 10, nil)
+local key = statusKey("Bank Item", 3, 10, nil, bankLink)
 local groups = collectGroups(true)
 assert(#groups == 2 and groups[1].statusKey == key,
   "Banked item metadata must resolve to the saved flag key")
@@ -113,6 +114,35 @@ assert(#deposits == 1 and deposits[1].bagID == 0 and deposits[1].slot == 1
   and deposits[1].bankType == Enum.BankType.Character and slots[2] ~= nil
   and profile.bankItems[key] == nil,
   "Only flagged items should deposit, and the flag clears after the item leaves the bags")
+
+do
+  local a = "|Hitem:105:0:0:0:0:0:0:0:70:64:0:1:101|h[Bank Item]|h"
+  local b = "|Hitem:105:0:0:0:0:0:0:0:70:64:0:1:102|h[Bank Item]|h"
+  local variantKey = statusKey("Bank Item", 3, 10, nil, a)
+  local getInfo = C_Item.GetItemInfo
+  C_Item.GetItemInfo = function(link)
+    if link == a or link == b then
+      return "Bank Item", link, 3, 10, nil, nil, nil, 20, "", nil, 1, 7
+    end
+    return getInfo(link)
+  end
+  slots[1] = { itemID = 105, itemName = "Bank Item", hyperlink = a, quality = 3 }
+  slots[2] = { itemID = 105, itemName = "Bank Item", hyperlink = b, quality = 3 }
+  local collectMail = upvalue(module.OnMailSendSuccess, "collectRecipientMailItems")
+  profile.mailRecipients = { [1] = { character = "Alt-Realm" } }
+  profile.mailItems[variantKey], profile.mailAssignments[variantKey] = { link = a }, 1
+  local mail = collectMail(profile)[1]
+  assert(#mail == 1 and mail[1].link == a, "Mail must not collect another crafting variant.")
+  profile.mailItems[variantKey], profile.mailAssignments[variantKey] = nil, nil
+  profile.bankItemsOnce[variantKey] = { name = "Bank Item", link = a, quality = 3, itemLevel = 10 }
+  local before = #deposits
+  module:DepositBankFlaggedItems()
+  assert(#deposits == before + 1 and not slots[1] and slots[2] and slots[2].hyperlink == b,
+    "Bank Once must not deposit a different quality or bonus variant.")
+  C_Item.GetItemInfo = getInfo
+  slots[2] = { itemID = 106, itemName = "Keep Item", hyperlink = "keep-link", iconFileID = 1060, quality = 3 }
+  deposits[#deposits] = nil
+end
 
 slots[1] = { itemID = 105, itemName = "Bank Item", hyperlink = bankLink, iconFileID = 1050, quality = 3 }
 profile.bankItemsOnce[key] = { name = "Bank Item", link = bankLink, quality = 3, itemLevel = 10 }
@@ -241,7 +271,7 @@ do
   local oldOpen = upvalue(quickSell, "auctionOpen", true)
   upvalue(quickSell, "frame", { IsShown = function() return true end })
   local queued
-  SlackHacks.ListviewBagAuction = { QuickSell = function(items) queued = items end }
+  SlackHacks.ListviewBagAuction = { QuickSell = function(items) queued = items end, GetQuote = function() end }
   local auctionFlag = { name = "Bank Item", link = bankLink, quality = 3, itemLevel = 10, remaining = 12 }
   profile.auctionItemsOnce[key] = auctionFlag
   quickSell()
@@ -280,8 +310,24 @@ do
   assert(#queued == 2 and queued[1].quantity == 10 and queued[2].quantity == 7
     and not queued[1].onPosted, "Existing one-time flags without quantities must retain their former behavior")
   profile.auctionItemsOnce[key] = nil
-  SlackHacks.ListviewBagAuction = nil
+  local a = "|Hitem:105:0:0:0:0:0:0:0:70:64:0:1:101|h[Bank Item]|h"
+  local b = "|Hitem:105:0:0:0:0:0:0:0:70:64:0:1:102|h[Bank Item]|h"
+  local variantKey = statusKey("Bank Item", 3, 10, nil, a)
+  local getInfo = C_Item.GetItemInfo
+  C_Item.GetItemInfo = function(link)
+    if link == a or link == b then return "Bank Item", link, 3, 10 end
+    return getInfo(link)
+  end
+  slots[1] = { itemID = 105, itemName = "Bank Item", hyperlink = a, quality = 3, stackCount = 5 }
+  slots[2] = { itemID = 105, itemName = "Bank Item", hyperlink = b, quality = 3, stackCount = 5 }
+  slots[3] = nil
+  profile.auctionItemsOnce[variantKey] = { link = a, remaining = 3 }
   upvalue(quickSell, "collectGroups", oldGroups)
+  quickSell()
+  assert(#queued == 1 and queued[1].link == a and queued[1].quantity == 3,
+    "Quick Sell must queue only the flagged quality or bonus variant.")
+  profile.auctionItemsOnce[variantKey], C_Item.GetItemInfo = nil, getInfo
+  SlackHacks.ListviewBagAuction = nil
   upvalue(quickSell, "selectedView", oldView)
   upvalue(quickSell, "filterAuctionEntries", oldFilter)
   upvalue(quickSell, "isAuctionBlocked", oldBlock)

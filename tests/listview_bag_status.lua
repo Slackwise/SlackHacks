@@ -649,6 +649,61 @@ assert(openedPicker > 0 and profile.mailAssignments.other == 1)
 legacy[2].func()
 assert(not getStatus("other"))
 
+-- Flags distinguish physical variants, but not the viewer's level or specialization.
+do
+  local statusKey = upvalue(visitSlots, "itemStatusKey")
+  local effectiveKey = upvalue(setStatus, "effectiveStatusKey")
+  local statuses = upvalue(setStatus, "ITEM_STATUSES")
+  local originalValidate = upvalue(setStatus, "validateStatusContext", function() return true end)
+  local saved = {}
+  for _, field in ipairs({ "trashItems", "trashItemsOnce", "auctionItems", "auctionItemsOnce",
+    "bankItems", "bankItemsOnce", "mailItems", "protectedItems", "variantOverrides",
+    "auctionIneligibleOverrides", "mailAssignments", "mailQueues" }) do
+    saved[field], profile[field] = profile[field], {}
+  end
+  local a = "|Hitem:100:0:0:0:0:0:0:0:70:64:0:1:101|h[Ore]|h"
+  local b = "|Hitem:100:0:0:0:0:0:0:0:70:64:0:1:102|h[Ore]|h"
+  local viewed = "|Hitem:100:0:0:0:0:0:0:0:80:65:0:1:101|h[Ore]|h"
+  local differentID = "|Hitem:101:0:0:0:0:0:0:0:70:64:0:1:101|h[Ore]|h"
+  local keyA, keyB = statusKey("Ore", 1, 10, nil, a), statusKey("Ore", 1, 10, nil, b)
+  assert(keyA == statusKey("Ore", 1, 10, nil, viewed)
+    and keyA ~= keyB and keyA ~= statusKey("Ore", 1, 10, nil, differentID),
+    "Viewer context must not change the key, but item IDs and bonuses must.")
+  local infoA = { name = "Ore", quality = 1, itemLevel = 10, link = a }
+  local infoB = { name = "Ore", quality = 1, itemLevel = 10, link = b }
+  local contextA = { baseKey = keyA, eligible = true, bag = profile, entries = { {} } }
+  local contextB = { baseKey = keyB, eligible = true, bag = profile, entries = { {} } }
+  for _, status in ipairs(statuses) do
+    for _, mode in ipairs(status.onceField and { "once", "always" } or { "always" }) do
+      local key = effectiveKey(keyA, true, profile, false)
+      assert(setStatus(key, infoA, status, contextA, mode))
+      assert(getStatus(effectiveKey(keyA, true, profile, false), 1, a, 10).id == status.id)
+      assert(not getStatus(effectiveKey(keyB, true, profile, false), 1, b, 10),
+        status.id .. " " .. mode .. " must not flag another variant")
+      assert(getStatus(effectiveKey(keyA, true, profile, false), 1, viewed, 10).id == status.id)
+      setStatus(effectiveKey(keyA, true, profile, false), infoA, nil, contextA)
+    end
+  end
+  local legacy = statusKey("Ore", 1, 10, nil)
+  profile.variantOverrides = {}
+  profile.protectedItems[legacy] = { name = "Ore" }
+  assert(effectiveKey(keyA, true, profile, false) == legacy
+    and effectiveKey(keyB, true, profile, false) == legacy)
+  setStatus(legacy, infoA, statuses[1], contextA, "once", true)
+  assert(effectiveKey(keyA, true, profile, false) == legacy and profile.protectedItems[legacy],
+    "Toggling Junk Once must not bypass a legacy Protect flag.")
+  setStatus(legacy, infoB, statuses[2], contextB, "once")
+  assert(profile.auctionItemsOnce[keyB] and profile.protectedItems[legacy]
+    and effectiveKey(keyA, true, profile, false) == legacy
+    and effectiveKey(keyB, true, profile, false) == keyB,
+    "Reassigning one variant must not change a linkless shared flag for other variants.")
+  setStatus(keyB, infoB, nil, contextB)
+  assert(not getStatus(effectiveKey(keyB, true, profile, false), 1, b, 10)
+    and getStatus(effectiveKey(keyA, true, profile, false), 1, a, 10).id == "protect")
+  upvalue(setStatus, "validateStatusContext", originalValidate)
+  for field, value in pairs(saved) do profile[field] = value end
+end
+
 -- Build the actual window as on reload, including its flag header icon.
 local buildFrame = upvalue(module.OnEnable, "buildFrame")
 local createFooter = upvalue(buildFrame, "createFooter", function() end)

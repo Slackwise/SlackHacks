@@ -50,7 +50,7 @@ local renderRows = upvalue(module.MERCHANT_SHOW, "renderRows")
 local buildDisplayRows = upvalue(renderRows, "buildDisplayRows")
 local collectGroups = upvalue(buildDisplayRows, "collectGroups")
 local statusKey = upvalue(collectGroups, "itemStatusKey")
-local junkVariantKey = upvalue(collectGroups, "junk").variantKey
+local junkVariantKey = upvalue(statusKey, "junk").variantKey
 upvalue(collectGroups, "getUpgradeTrack", function() return nil end)
 upvalue(collectGroups, "getBindInfo", function() return "", nil, false, false end)
 
@@ -76,10 +76,10 @@ local legacy = { name = "Marked Item", quality = 3, itemLevel = 10 }
 profile.trashItems[key] = legacy
 local groups = collectGroups()
 assert(groups[1].statusInfo.link == link and groups[1].statusInfo.icon == 123)
-assert(legacy.link == link and legacy.icon == 123, "Matching legacy entries must recover the exact item")
-assert(profile.trashItems[exactKey] == legacy and not profile.trashItems[key],
-  "Recovered Junk marks must be moved to their exact item-variant key.")
-assert(legacy.quality == 3 and legacy.itemLevel == 10, "Recovery must preserve the selling rule")
+assert(not legacy.link and profile.trashItems[key] == legacy and not profile.trashItems[exactKey],
+  "Seeing an item must not arbitrarily narrow a linkless legacy mark to one variant.")
+legacy.link, legacy.icon = link, 123
+profile.trashItems[key], profile.trashItems[exactKey] = nil, legacy
 
 local refreshes = 0
 --- Record a bag refresh after editing marked items.
