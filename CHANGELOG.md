@@ -1,5 +1,10 @@
 # SlackHacks Changelog
 
+## v39
+
+#### General
+- Fixed a startup error when another addon had not loaded AceTimer.
+
 ## v38
 
 ### Friends List
@@ -10,6 +15,7 @@
 #### InventoryLog
 - Added an Inventory Log!
 - Records all trades, sales, auctions, mailing, looting, quest rewards.
+- Fixed a startup error when another addon had not loaded AceTimer.
 
 #### ListviewBag
 - Quick Sell matches the lowest live Auction House price, undercuts equipment by one copper, and reports each confirmed posting's quantity, item, and price in chat. Final posting prices at or below vendor value plus one copper are skipped with a red price comparison; items without a matching buyout also remain in your bags.
