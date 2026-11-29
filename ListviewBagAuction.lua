@@ -7,6 +7,7 @@ local scan
 local scannerFrame
 local progress
 local posting
+local pendingOncePost
 local postProgress
 local postListener
 local sending = false
@@ -630,6 +631,22 @@ prepareNextPost = function(active)
   active.ready = false
   postProgress.post:Disable()
   local item = active.items[active.index]
+  if item.quantity and item.quantity < item.count then
+    if not Self.ListviewBag or not Self.ListviewBag.StageFlaggedStack then
+      finishQuickSell(active, "Quick Sell cannot split the requested stack.")
+      return
+    end
+    postProgress.note:SetText("Splitting " .. item.link .. "...")
+    Self.ListviewBag:StageFlaggedStack(item, function()
+      return posting == active and (not item.canPost or item.canPost())
+    end, function(bagID, slot, reason)
+      if posting ~= active then return end
+      if not bagID then finishQuickSell(active, "Quick Sell stopped: " .. reason); return end
+      item.bagID, item.slot, item.count = bagID, slot, item.quantity
+      prepareNextPost(active)
+    end)
+    return
+  end
   local location, reason = quickSellLocation(item)
   if not location then finishQuickSell(active, "Quick Sell stopped because " .. reason); return end
   local api = C_AuctionHouse
@@ -667,11 +684,19 @@ end
 ---@param started number Time verification began.
 ---@param quantity number Actual quantity submitted for posting.
 ---@param price number Submitted per-item buyout.
-local function verifyPost(active, link, expected, delay, started, quantity, price)
+---@param previous number|nil One-time quantity at submission.
+local function verifyPost(active, link, expected, delay, started, quantity, price, previous)
+  local item = active.items[active.index]
   --- Report success only once the outstanding post is confirmed by inventory removal.
   C_Timer.After(delay, function()
-    if posting ~= active then return end
+    if posting ~= active and not item.onPosted then return end
     if inventoryCount(link) <= expected then
+      if pendingOncePost == item then pendingOncePost = nil end
+      if item.onPosted then item.onPosted(quantity, previous) end
+      if posting ~= active then
+        if active.refresh then active.refresh() end
+        return
+      end
       prn(("Quick Sell posted %d x %s for %s each (%s total)."):format(
         quantity, link, GetMoneyString(price), GetMoneyString(quantity * price)))
       advanceQuickSell(active, false)
@@ -679,11 +704,19 @@ local function verifyPost(active, link, expected, delay, started, quantity, pric
     end
     local elapsed = GetTime() - started
     if elapsed >= 3 then
-      finishQuickSell(active,
-        "Quick Sell stopped because the Auction House did not remove the posted item from your bags.")
+      if pendingOncePost == item then pendingOncePost = nil end
+      if item.onUnconfirmed then item.onUnconfirmed() end
+      local cancelled = posting ~= active
+      if posting == active then
+        finishQuickSell(active,
+          "Quick Sell stopped because the Auction House did not remove the posted item from your bags.")
+      elseif not item.onUnconfirmed then
+        prn("The cancelled auction post could not be confirmed; its remaining quantity was preserved.")
+      end
+      if cancelled and active.refresh then active.refresh() end
       return
     end
-    verifyPost(active, link, expected, math.min(delay + 0.1, 3 - elapsed), started, quantity, price)
+    verifyPost(active, link, expected, math.min(delay + 0.1, 3 - elapsed), started, quantity, price, previous)
   end)
 end
 
@@ -720,7 +753,7 @@ postCurrentItem = function(active)
     return stop("an item's Auction House type changed.")
   end
   local available = api.GetAvailablePostCount(location)
-  local quantity = math.min(item.count, type(available) == "number" and available or item.count)
+  local quantity = math.min(item.quantity or item.count, type(available) == "number" and available or item.count)
   if quantity < 1 then
     return stop("an item has no available auction quantity.")
   end
@@ -734,7 +767,11 @@ postCurrentItem = function(active)
   if before < quantity then
     return stop("an item's inventory quantity changed.")
   end
+  local previous = item.getRemaining and item.getRemaining()
 
+  -- Keep a persistent unresolved marker before submitting, including across reloads.
+  if item.onPending then item.onPending() end
+  if item.onPosted then pendingOncePost = item end
   if commodity then
     if api.PostCommodity(location, duration, quantity, price) then
       api.ConfirmPostCommodity(location, duration, quantity, price)
@@ -745,12 +782,18 @@ postCurrentItem = function(active)
     end
   end
   postProgress.note:SetText("Confirming " .. item.link .. "...")
-  verifyPost(active, item.link, before - quantity, 0.1, GetTime(), quantity, price)
+  verifyPost(active, item.link, before - quantity, 0.1, GetTime(), quantity, price, previous)
 end
 
 --- Post the next queued Quick Sell item from a user click.
 function auction.PostNextQuickSell()
   if posting and posting.ready then postCurrentItem(posting) end
+end
+
+--- Report whether Quick Sell has an active job or an unresolved one-time posting.
+---@return boolean busy Whether another Quick Sell request must wait.
+function auction.IsQuickSellBusy()
+  return posting ~= nil or pendingOncePost ~= nil
 end
 
 --- Cancel Quick Sell without attempting to cancel a request already sent to Blizzard.
@@ -802,6 +845,10 @@ function auction.QuickSell(items, refresh)
     else
       prn("Quick Sell is waiting for the Auction House before the next posting.")
     end
+    return
+  end
+  if pendingOncePost then
+    prn("Quick Sell is waiting for an earlier Auction Once post to be confirmed.")
     return
   end
   auction.Cancel()

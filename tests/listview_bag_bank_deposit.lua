@@ -141,4 +141,152 @@ module:DepositBankFlaggedItems()
 assert(#deposits == 3 and profile.bankItems[key],
   "A Bank flag must remain when the attempted deposit is not reflected in inventory")
 
+profile.bankItems[key] = nil
+local cursor
+GetCursorInfo = function() if cursor then return "item", 105, bankLink end end
+C_Container.GetContainerNumSlots = function(bagID) return bagID == 0 and 3 or 0 end
+C_Container.GetContainerNumFreeSlots = function() return 0, 0 end
+C_Container.SplitContainerItem = function(_, slot, amount)
+  slots[slot].stackCount = slots[slot].stackCount - amount
+  cursor = amount
+end
+C_Container.PickupContainerItem = function(_, slot)
+  slots[slot] = { itemID = 105, itemName = "Bank Item", hyperlink = bankLink,
+    iconFileID = 1050, quality = 3, stackCount = cursor }
+  cursor = nil
+end
+C_Container.UseContainerItem = function(bagID, slot, _, bankType)
+  deposits[#deposits + 1] = { bagID = bagID, slot = slot, bankType = bankType, count = slots[slot].stackCount }
+  slots[slot] = nil
+end
+slots[1] = { itemID = 105, itemName = "Bank Item", hyperlink = bankLink, iconFileID = 1050,
+  quality = 3, stackCount = 10 }
+profile.bankItemsOnce[key] = { name = "Bank Item", link = bankLink, quality = 3, itemLevel = 10, remaining = 3 }
+module:DepositBankFlaggedItems()
+assert(slots[1].stackCount == 7 and not slots[3] and deposits[#deposits].count == 3
+  and not profile.bankItemsOnce[key], "A partial Bank Once quantity must split and deposit only the requested items")
+
+slots[1].stackCount = 7
+local flag = { name = "Bank Item", link = bankLink, quality = 3, itemLevel = 10, remaining = 10 }
+profile.bankItemsOnce[key] = flag
+module:DepositBankFlaggedItems()
+assert(not slots[1] and flag.remaining == 3 and profile.bankItemsOnce[key] == flag,
+  "A quantity exceeding available stacks must retain its unfulfilled remainder")
+
+slots[1] = { itemID = 105, itemName = "Bank Item", hyperlink = bankLink, iconFileID = 1050,
+  quality = 3, stackCount = 10 }
+flag.remaining = 3
+slots[3] = { itemID = 106, itemName = "Keep Item", hyperlink = "keep-link", iconFileID = 1060, quality = 3 }
+local before = #deposits
+module:DepositBankFlaggedItems()
+assert(#deposits == before and slots[1].stackCount == 10 and flag.remaining == 3
+  and messages[#messages]:find("Make room", 1, true),
+  "A partial deposit without a free compatible slot must leave the stack and quantity unchanged")
+
+slots[2] = { itemID = 105, itemName = "Bank Item", hyperlink = bankLink, iconFileID = 1050,
+  quality = 3, stackCount = 7 }
+slots[3] = nil
+flag.remaining = 12
+module:DepositBankFlaggedItems()
+assert(not slots[1] and slots[2].stackCount == 5 and not slots[3] and not profile.bankItemsOnce[key],
+  "A Bank Once amount must span whole and partial stacks without depositing the remainder")
+
+slots[1] = { itemID = 105, itemName = "Bank Item", hyperlink = bankLink, iconFileID = 1050,
+  quality = 3, stackCount = 10 }
+slots[2] = nil
+flag.remaining = "invalid"
+profile.bankItemsOnce[key] = flag
+before = #deposits
+module:DepositBankFlaggedItems()
+assert(#deposits == before and flag.remaining == "invalid" and messages[#messages - 1]:find("invalid quantity", 1, true),
+  "Invalid saved quantities must be reported rather than treated as unlimited")
+
+flag.remaining = 3
+local timers = {}
+local after = C_Timer.After
+local use = C_Container.UseContainerItem
+C_Timer.After = function(delay, callback) timers[#timers + 1] = { delay = delay, callback = callback } end
+C_Container.UseContainerItem = function() end
+module:DepositBankFlaggedItems()
+assert(not flag.uncertain, "Splitting must not mark a deposit as submitted before its staged stack is ready")
+local staged = table.remove(timers, 1)
+now = now + staged.delay
+staged.callback()
+assert(flag.uncertain, "A submitted deposit must remain quarantined across reloads until it is confirmed")
+while #timers > 0 do
+  local timer = table.remove(timers, 1)
+  now = now + timer.delay
+  timer.callback()
+end
+assert(flag.remaining == 3 and flag.uncertain and profile.bankItemsOnce[key] == flag and slots[1].stackCount == 7
+  and slots[2].stackCount == 3 and messages[#messages]:find("could not be confirmed", 1, true),
+  "A failed deposit must preserve its quantity and leave both staged and original stacks in the bags")
+C_Timer.After, C_Container.UseContainerItem = after, use
+before = #deposits
+module:DepositBankFlaggedItems()
+assert(#deposits == before and flag.uncertain,
+  "An unconfirmed deposit must not be retried until the player checks and re-flags it")
+
+do
+  local build = upvalue(module.OnEnable, "buildFrame")
+  local footer = upvalue(build, "createFooter")
+  local quickSell = upvalue(footer, "quickSellAuctionItems")
+  local oldGroups = upvalue(quickSell, "collectGroups", function()
+    return { { statusKey = key, quality = 3, hyperlink = bankLink, itemID = 105, itemName = "Bank Item",
+      entries = { { bagID = 0, slot = 1, count = 10 }, { bagID = 0, slot = 2, count = 7 } } } }
+  end)
+  local oldView = upvalue(quickSell, "selectedView", function() return "selling" end)
+  local oldFilter = upvalue(quickSell, "filterAuctionEntries", function() return true end)
+  local oldBlock = upvalue(quickSell, "isAuctionBlocked", function() return false end)
+  local oldOpen = upvalue(quickSell, "auctionOpen", true)
+  upvalue(quickSell, "frame", { IsShown = function() return true end })
+  local queued
+  SlackHacks.ListviewBagAuction = { QuickSell = function(items) queued = items end }
+  local auctionFlag = { name = "Bank Item", link = bankLink, quality = 3, itemLevel = 10, remaining = 12 }
+  profile.auctionItemsOnce[key] = auctionFlag
+  quickSell()
+  assert(#queued == 2 and queued[1].quantity == 10 and queued[2].quantity == 2
+    and queued[1].canPost() and queued[2].canPost(),
+    "Quick Sell must allocate one shared quantity across stacks without exceeding it")
+  queued[1].onPending()
+  assert(auctionFlag.uncertain and not queued[2].canPost(),
+    "An in-flight post must remain quarantined across reloads until it is confirmed")
+  queued[1].onPosted(10, queued[1].getRemaining())
+  assert(auctionFlag.remaining == 2 and not auctionFlag.uncertain and queued[2].canPost(),
+    "Only confirmed posts may consume an Auction Once quantity")
+  queued[2].onPosted(2, queued[2].getRemaining())
+  assert(not profile.auctionItemsOnce[key], "The Auction Once flag must clear after its quantity is posted")
+  profile.auctionItemsOnce[key] = auctionFlag
+  auctionFlag.remaining = 12
+  quickSell()
+  local replacement = { remaining = 5 }
+  profile.auctionItemsOnce[key] = replacement
+  assert(not queued[1].canPost(), "A replaced flag must stop a pending Quick Sell item")
+  queued[1].onPosted(10, 12)
+  assert(replacement.remaining == 5 and auctionFlag.remaining == 12,
+    "Confirming an old post must not consume a replacement flag")
+  profile.auctionItemsOnce[key] = { remaining = false }
+  quickSell()
+  assert(#queued == 0 and messages[#messages]:find("invalid quantity", 1, true),
+    "An invalid Auction Once quantity must not become an unlimited posting")
+  profile.auctionItemsOnce[key] = auctionFlag
+  quickSell()
+  queued[1].onUnconfirmed()
+  assert(auctionFlag.uncertain and not queued[1].canPost(),
+    "An unconfirmed auction must block retries until the player checks and re-flags it")
+  auctionFlag.uncertain = nil
+  profile.auctionItemsOnce[key] = { name = "Legacy", link = bankLink, quality = 3, itemLevel = 10 }
+  quickSell()
+  assert(#queued == 2 and queued[1].quantity == 10 and queued[2].quantity == 7
+    and not queued[1].onPosted, "Existing one-time flags without quantities must retain their former behavior")
+  profile.auctionItemsOnce[key] = nil
+  SlackHacks.ListviewBagAuction = nil
+  upvalue(quickSell, "collectGroups", oldGroups)
+  upvalue(quickSell, "selectedView", oldView)
+  upvalue(quickSell, "filterAuctionEntries", oldFilter)
+  upvalue(quickSell, "isAuctionBlocked", oldBlock)
+  upvalue(quickSell, "auctionOpen", oldOpen)
+  upvalue(quickSell, "frame", false)
+end
+
 print("Listview bag bank deposit tests passed")

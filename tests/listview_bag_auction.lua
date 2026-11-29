@@ -823,4 +823,54 @@ assert(#commodityPosts + #itemPosts == postCountBeforeNoDefault
   "Quick Sell must not invent a price when native auto-pricing is disabled")
 C_AuctionHouse.ShouldAutoPopulatePrice = shouldAutoPopulate
 
+do
+  local confirmed = 0
+  local originalStatus = C_AuctionHouse.GetItemCommodityStatus
+  C_AuctionHouse.GetItemCommodityStatus = function(location)
+    return inventory[location.slot].itemID == 100 and 2 or 1
+  end
+  SlackHacks.ListviewBag = {
+    --- Stage an exact partial stack before pricing.
+    ---@param item table Requested stack.
+    ---@param valid function Current job check.
+    ---@param done function Staging completion.
+    StageFlaggedStack = function(_, item, valid, done)
+      assert(valid() and item.quantity == 3 and item.count == 5)
+      inventory[1].stackCount = 2
+      inventory[2] = { itemID = 100, hyperlink = item.link, stackCount = 3, isBound = false }
+      done(0, 2)
+    end,
+  }
+  inventory = { [1] = { itemID = 100, hyperlink = "item:100", stackCount = 5, isBound = false } }
+  local item = { itemID = 100, link = "item:100", bagID = 0, slot = 1, count = 5, quantity = 3,
+    canPost = function() return true end, onPosted = function(quantity) confirmed = confirmed + quantity end }
+  foreverAuction.QuickSell({ item }, function() end)
+  postListener.scripts.OnEvent(postListener, "COMMODITY_SEARCH_RESULTS_UPDATED", 100)
+  postWindow.post.scripts.OnClick()
+  assert(confirmed == 0 and commodityPosts[#commodityPosts].quantity == 3 and inventory[1].stackCount == 2,
+    "Quick Sell must post only the staged partial stack without consuming its quantity before confirmation")
+  postWindow.CloseButton.scripts.OnClick()
+  assert(foreverAuction.IsQuickSellBusy(), "An outstanding cancelled post must keep Quick Sell busy")
+  foreverAuction.QuickSell({ item }, function() end)
+  assert(not postWindow.shown and warnings[#warnings]:find("waiting for an earlier Auction Once", 1, true),
+    "A cancelled in-flight post must settle before another Quick Sell can start")
+  while #timers > 0 do runNextTimer() end
+  assert(confirmed == 3, "A confirmed in-flight post must settle its quantity even after cancellation")
+  assert(not foreverAuction.IsQuickSellBusy(), "Confirmed cancelled posts must release the Quick Sell lock")
+  inventory = { [1] = { itemID = 100, hyperlink = "item:100", stackCount = 5, isBound = false } }
+  item.bagID, item.slot, item.count = 0, 1, 5
+  local uncertain = 0
+  item.onUnconfirmed = function() uncertain = uncertain + 1 end
+  local post = C_AuctionHouse.PostCommodity
+  C_AuctionHouse.PostCommodity = function() return false end
+  foreverAuction.QuickSell({ item }, function() end)
+  postListener.scripts.OnEvent(postListener, "COMMODITY_SEARCH_RESULTS_UPDATED", 100)
+  postWindow.post.scripts.OnClick()
+  while #timers > 0 do runNextTimer() end
+  assert(confirmed == 3 and uncertain == 1, "An unconfirmed post must not consume its one-time quantity")
+  C_AuctionHouse.PostCommodity = post
+  C_AuctionHouse.GetItemCommodityStatus = originalStatus
+  SlackHacks.ListviewBag = nil
+end
+
 print("Listview Bag auction tests passed")
