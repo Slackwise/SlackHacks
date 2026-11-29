@@ -2,6 +2,11 @@
 
 ## v40
 
+### Inventory
+
+#### ListviewBag
+- Shaman elemental totems are included in Essentials by default.
+
 ### Info Display
 - Fixed the Friends and Guildie lists not appearing when enabled after a profile reset.
 
