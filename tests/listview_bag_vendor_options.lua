@@ -106,6 +106,12 @@ SlackHacks.db.profile.listviewBag.essentialItems[4471] = nil
 assert(not bagOptions.autoAHMode and SlackHacks.dbDefaults.profile.listviewBag.autoAHMode == nil,
   "Selling View's Auction House behavior must not require a saved mode option")
 local inventoryOptions = getOptions().args.inventory.args
+assert(inventoryOptions.overview.order < inventoryOptions.hideBagsFrame.order
+  and inventoryOptions.hideBagsFrame.order < inventoryOptions.autoSellGreyItems.order
+  and inventoryOptions.hideBagsFrame.order < inventoryOptions.autoRepairGroup.order
+  and inventoryOptions.hideBagsFrame.order < inventoryOptions.inventoryLog.order
+  and inventoryOptions.hideBagsFrame.order < inventoryOptions.listviewBag.order,
+  "Hide Bags Frame must be the first option beneath the Inventory overview.")
 local logGroup = inventoryOptions.inventoryLog
 local logOption = logGroup.args.enabled
 SlackHacks.db.profile.inventory = { inventoryLogEnabled = false }
