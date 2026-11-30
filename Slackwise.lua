@@ -1203,6 +1203,7 @@ BINDINGS = {
         { 
           "MELEE", "inv_misc_questionmark", multilineTrim([[
             #showtooltip
+            /startattack
             /cast Mongoose Bite
             /cast !Raptor Strike
           ]])
@@ -1301,10 +1302,10 @@ BINDINGS = {
       {"Q",             "PET_CONTROL", BT.MACRO},
       {"CTRL-Q",        "PET_MOVE", BT.MACRO},
       {"ALT-CTRL-Q",    "PET_TOGGLE", BT.MACRO},
-      {"E",             "Wing Clip"},
+      {"E",             "MELEE", BT.MACRO},
       {"CTRL-SHIFT-E",  "PET_ASSIST", BT.MACRO},
       {"CTRL-E",        "@TANK", BT.MACRO},
-      {"R",             "MELEE", BT.MACRO},
+      {"R",             "Wing Clip"},
       {"SHIFT-R",       "Disengage"},
       {"CTRL-R",        "Immolation Trap"},
       {"CTRL-SHIFT-R",  "Explosive Trap"},
