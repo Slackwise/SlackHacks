@@ -10,6 +10,7 @@
 #### InventoryLog
 - Added an Inventory Log!
 - Records all trades, sales, auctions, mailing, looting, quest rewards.
+- Quest records use Blizzard's confirmed item-award event instead of reward-dialog snapshots, including on Forever. Stable item-variant matching prevents mail receipts from being missed when hyperlink display context differs.
 
 #### ListviewBag
 - Quick Sell matches the lowest live Auction House price, undercuts equipment by one copper, and reports each confirmed posting's quantity, item, and price in chat. Final posting prices at or below vendor value plus one copper are skipped with a red price comparison; items without a matching buyout also remain in your bags.
