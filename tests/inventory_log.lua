@@ -1329,10 +1329,10 @@ assert(panel.rows[1].quantity:GetWidth() <= 48 / 2
   and panel.rows[1].icon.points.LEFT[1] >= panel.rows[1].quantity:GetWidth() + 6
   and panel.rows[1].item.points.LEFT[1] == panel.columns.labels[2].points.BOTTOMLEFT[1],
   "The compact quantity column must leave a gap before the icon and keep the item heading aligned")
-assert(panel.rows[1].quantity.text == "" and panel.rows[1].item.text == link
+assert(panel.rows[1].quantity.text == "+3007" and panel.rows[1].item.text == link
   and panel.rows[1].action.text == "Created", "Quantity must have its own column without item/action suffixes")
-assert(panel.rows[2].quantity.text == "" and panel.rows[2].action.text == "Sold",
-  "Oversized quantities must be blank rather than clipped to ellipses")
+assert(panel.rows[2].quantity.text == "-3006" and panel.rows[2].action.text == "Sold",
+  "Quantities that fit the expanded column must remain visible")
 assert(panel.rows[1].timestamp.text:match("^%d%d/%d%d %d%d:%d%d[ap]m$")
   and panel.rows[1].points.TOPLEFT[4] == panel.rows[1].points.TOPRIGHT[4],
   "Timestamp shape and row anchors must fit the requested table layout")
@@ -1369,7 +1369,7 @@ assert(panel.rows[1].entry.quantity == 2907, "The viewport must render the scrol
 panel.rows[1].scripts.OnEnter(panel.rows[1])
 assert(GameTooltip.link == link, "Tooltips must use the saved link after the item leaves inventory")
 assert(GameTooltip.lines[1] == "Quantity: +2907",
-  "The full signed quantity must remain readable when the narrow column clips it")
+  "The full signed quantity must also remain readable in the tooltip")
 panel.search:SetText("not present")
 panel.search.scripts.OnTextChanged(panel.search)
 assert(#panel.filtered == 0 and panel.empty.shown)
@@ -1652,10 +1652,11 @@ log:Refresh()
 assert(panel.rows[1].quantity.text == "+1", "A single unit of a stackable item must retain its signed count")
 local quantityLabel = panel.rows[1].quantity
 local measureQuantity = quantityLabel.GetStringWidth
---- Simulate a native font whose signed single-digit count is wider than the former 12-pixel column.
+--- Simulate native glyph widths that exceed the former quantity-column sizes.
 ---@return number width Natural text width.
 function quantityLabel:GetStringWidth()
   if self.text == "+5" then return 13 end
+  if self.text == "+20" then return 21 end
   return measureQuantity(self)
 end
 log:Record({ link = link, stackSize = 20 }, "Purchased", 5, 1)
@@ -1663,6 +1664,11 @@ log:Refresh()
 assert(panel.rows[1].quantity.text == "+5"
   and quantityLabel:GetStringWidth() <= quantityLabel:GetWidth(),
   "A five-unit vendor bundle must display +5 even with wider native font glyphs")
+log:Record({ link = link, stackSize = 20 }, "Looted", 20, 1)
+log:Refresh()
+assert(panel.rows[1].quantity.text == "+20"
+  and quantityLabel:GetStringWidth() <= quantityLabel:GetWidth(),
+  "Signed two-digit quantities must remain visible after borrowing space from Item")
 quantityLabel.GetStringWidth = measureQuantity
 log:Record({ link = link }, "Created", 1, 1)
 data.entries[#data.entries].quantity = nil
@@ -1670,11 +1676,11 @@ log:Refresh()
 assert(panel.rows[1].quantity.text == "", "Unknown quantities must be empty without placeholder ellipses")
 panel.rows[1].scripts.OnEnter(panel.rows[1])
 assert(#GameTooltip.lines == 0, "Unknown quantities must not be invented in the tooltip")
-log:Record({ link = link }, "Looted", 1000, 1)
+log:Record({ link = link }, "Looted", 10000, 1)
 log:Refresh()
 assert(panel.rows[1].quantity.text == "")
 panel.rows[1].scripts.OnEnter(panel.rows[1])
-assert(GameTooltip.lines[1] == "Quantity: +1000", "Clipped signed quantities must remain available in tooltips")
+assert(GameTooltip.lines[1] == "Quantity: +10000", "Clipped signed quantities must remain available in tooltips")
 log:Record({ link = other, stackSize = 1 }, "Looted", 2, 1)
 log:Refresh()
 assert(panel.rows[1].quantity.text == "+2", "Multiple nonstackable copies must still show their signed quantity")

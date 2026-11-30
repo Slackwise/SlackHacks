@@ -969,8 +969,8 @@ local function renderViewport()
       row.quantity = row:CreateFontString(nil, "ARTWORK", "MailTextFontNormal")
       row.quantity:SetFont(font, 9)
       row.quantity:SetPoint("LEFT", 0, 0)
-      -- Leave room for a sign and digit in native fonts without sacrificing a compact column.
-      row.quantity:SetWidth(18)
+      -- Borrow five pixels from Item so signed two-digit quantities fit in native fonts.
+      row.quantity:SetWidth(23)
       row.quantity:SetWordWrap(false)
       row.quantity:SetJustifyH("RIGHT")
       row.timestamp = row:CreateFontString(nil, "ARTWORK", "MailTextFontNormal")
@@ -981,10 +981,10 @@ local function renderViewport()
       row.timestamp:SetJustifyH("LEFT")
       row.icon = row:CreateTexture(nil, "ARTWORK")
       row.icon:SetSize(16, 16)
-      row.icon:SetPoint("LEFT", 24, 0)
+      row.icon:SetPoint("LEFT", 29, 0)
       row.item = row:CreateFontString(nil, "ARTWORK", "MailTextFontNormal")
       row.item:SetFont(font, 9)
-      row.item:SetPoint("LEFT", 44, 0)
+      row.item:SetPoint("LEFT", 49, 0)
       row.item:SetPoint("RIGHT", -140, 0)
       row.item:SetHeight(ROW_HEIGHT - 2)
       row.item:SetJustifyH("LEFT")
@@ -1188,7 +1188,7 @@ local function createWindow()
   window.columns:SetPoint("TOPRIGHT", -32, -64)
   window.columns:SetHeight(16)
   -- Align Item with its link text, leaving the icon's header space for the wider Qty. label.
-  local positions = { 0, 44, 208, 283 }
+  local positions = { 0, 49, 208, 283 }
   for index, label in ipairs({ "Qty.", "Item", "Action", "Timestamp" }) do
     local heading = window.columns:CreateFontString(nil, "ARTWORK", "GameFontNormalSmall")
     heading:SetPoint("BOTTOMLEFT", positions[index], 0)

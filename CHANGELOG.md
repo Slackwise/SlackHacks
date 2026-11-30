@@ -6,10 +6,11 @@
 - Hide unavailable realm information in WoW Forever friend tooltips.
 
 ### ListviewBag
+- Quick Sell waits for live Auction House prices and reports each confirmed posting's quantity, item, and price in chat. Listings at or below vendor value are skipped with a red price comparison; items without a matching buyout also remain in your bags.
 - Right-click toggles Junk (Once) on or off without changing remembered Junk or other flags.
 - Renamed "Default View" to "General View" and expanded the width to fit the text.
 - Switching to a disabled Listview Bag or opening a disabled Inventory Log asks before enabling the module; the Inventory Log window opens only after acceptance.
-- Inventory Log's Qty. column keeps signed single-digit quantities visible with wider native fonts, using green for gains and red for losses.
+- Inventory Log's Qty. column borrows space from Item to keep signed two-digit quantities visible with wider native fonts, using green for gains and red for losses.
 - Claimed mail attachments are logged as Mailed with "(Received)" beneath the action; sent mail keeps the recipient name.
 - Automatic junk and grey-item sales now record Sold actions even when they run before the merchant window appears.
 - Looted and skinning's Gathered entries show available mob names and locations beneath a smaller action label, with full details on hover. Mining, herbalism, and fishing's Gathered entries also show their location.
