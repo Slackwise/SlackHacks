@@ -605,10 +605,7 @@ end
 -- Item inspection (bind label + gear track use the tooltip since neither is exposed by a direct API)
 --=====================================================================
 
--- A hidden GameTooltip used purely to read text lines off a bag item -- the classic, universally-
--- compatible scanning technique (SetBagItem + numbered TextLeft FontStrings) instead of the newer
--- C_TooltipInfo API, since that one's availability/shape can't be confirmed on this bleeding-edge
--- interface version and silently returning nothing would make every bind/track lookup go blank.
+-- Older clients need a scanner; prefer native tooltip data to avoid building frames and running tooltip hooks.
 local scanTooltip = CreateFrame("GameTooltip", "SlackHacksListviewBagScanTooltip", nil, "GameTooltipTemplate")
 scanTooltip:Hide()
 
@@ -618,6 +615,13 @@ scanTooltip:Hide()
 ---@return table lines Captured tooltip text, or no lines if the native scan fails.
 local function scanBagItemLines(bagID, slot)
   local lines = {}
+  if C_TooltipInfo and C_TooltipInfo.GetBagItem then
+    local data = C_TooltipInfo.GetBagItem(bagID, slot)
+    for _, line in ipairs(data and data.lines or {}) do
+      if line.leftText then lines[#lines + 1] = line.leftText end
+    end
+    return lines
+  end
   local ok = pcall(function()
     scanTooltip:SetOwner(UIParent, "ANCHOR_NONE")
     scanTooltip:ClearLines()
@@ -871,6 +875,20 @@ end
 ---@param bag table Current Listview Bag settings.
 ---@return boolean removed Whether one-time entries were removed.
 junk.reconcileOneTimeFlags = function(bag)
+  local needsPresenceCheck = false
+  for _, status in ipairs(ITEM_STATUSES) do
+    if status.onceField then
+      for _, entry in pairs(bag[status.onceField]) do
+        if type(entry) == "table" and entry.link and type(entry.remaining) ~= "number" then
+          needsPresenceCheck = true
+          break
+        end
+      end
+    end
+    if needsPresenceCheck then break end
+  end
+  -- Quantity-limited flags are reconciled by their transfer jobs, not by whether an item is still carried.
+  if not needsPresenceCheck then return false end
   local present, complete = {}, true
   for _, status in ipairs(ITEM_STATUSES) do
     if status.onceField then present[status.onceField] = {} end

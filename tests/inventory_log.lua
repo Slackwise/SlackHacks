@@ -673,6 +673,42 @@ do
     "Looting an uncached item must scan it without leaving native tooltip processing active")
   lootItems, lootSources = previousItems, previousSources
 end
+do
+  local scanner = frames.SlackHacksListviewBagScanTooltip
+  local scans, nativeReads = scanner.scanCount, 0
+  local previousAPI, oldAccountBound = C_TooltipInfo, ITEM_ACCOUNTBOUND
+  ITEM_ACCOUNTBOUND = "Account Bound"
+  C_TooltipInfo = {
+    --- Return native text without invoking GameTooltip construction or its addon hooks.
+    ---@param bag number Bag identifier.
+    ---@param slot number Slot identifier.
+    ---@return table data Native tooltip lines.
+    GetBagItem = function(bag, slot)
+      assert(bag == 0 and slot == 3)
+      nativeReads = nativeReads + 1
+      return { lines = { { leftText = "Example Item" }, {}, { leftText = ITEM_ACCOUNTBOUND } } }
+    end,
+  }
+  local previousItems, previousSources = lootItems, lootSources
+  lootItems, lootSources = { { link = variant, count = 1 } }, { "Creature-0-1-2-3-4-5" }
+  log:OnLootOpened("LOOT_READY")
+  log:OnLootSlotCleared("LOOT_SLOT_CLEARED", 1)
+  bags[0][3] = stack(variant, 1)
+  log:Reconcile()
+  check(3, "Looted", 1, 1)
+  assert(data.entries[3].binding == "warbound" and nativeReads == 1 and scanner.scanCount == scans,
+    "Looting a new variant must read binding once without constructing any GameTooltip")
+  log:Reconcile()
+  assert(nativeReads == 1 and scanner.scanCount == scans,
+    "Unchanged loot metadata must remain cached across subsequent bag notifications")
+  --- Simulate item data that is not yet available from the native tooltip API.
+  ---@return nil data Unavailable tooltip data.
+  C_TooltipInfo.GetBagItem = function() return nil end
+  SlackHacks.ListviewBag:GetInventoryLogMetadata(0, 3, bags[0][3])
+  assert(scanner.scanCount == scans, "Unavailable native tooltip data must not invoke tooltip frame hooks")
+  C_TooltipInfo, ITEM_ACCOUNTBOUND = previousAPI, oldAccountBound
+  lootItems, lootSources = previousItems, previousSources
+end
 reset(5)
 NUM_REAGENTBAG_SLOTS = nil
 log:Expect("Looted", other, 2, 1)

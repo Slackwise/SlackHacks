@@ -408,6 +408,25 @@ assert(GameTooltip.text == "Flagged for: Bank (Always)" and #GameTooltip.lines =
 assert(GameTooltip.lineColors[1][1] == 1 and GameTooltip.lineColors[1][2] == 1
   and GameTooltip.lineColors[1][3] == 1, "Other flag instructions should remain white")
 local originalCollectGroups = upvalue(junk.reconcileOneTimeFlags, "collectGroups")
+do
+  local scans = 0
+  --- Count expensive grouping passes during repeated loot and item-info notifications.
+  ---@return table groups Empty inventory.
+  upvalue(junk.reconcileOneTimeFlags, "collectGroups", function()
+    scans = scans + 1
+    return {}
+  end)
+  local marks = { trashItemsOnce = {}, auctionItemsOnce = {}, bankItemsOnce = {} }
+  for _ = 1, 100 do
+    assert(not junk.reconcileOneTimeFlags(marks))
+  end
+  marks.auctionItemsOnce.ore = { link = "item:100", remaining = 5 }
+  marks.bankItemsOnce.ore = { link = "item:100", remaining = 2 }
+  assert(not junk.reconcileOneTimeFlags(marks) and marks.auctionItemsOnce.ore.remaining == 5
+    and marks.bankItemsOnce.ore.remaining == 2 and scans == 0,
+    "Empty or quantity-managed one-time flags must cause zero inventory grouping passes")
+  upvalue(junk.reconcileOneTimeFlags, "collectGroups", originalCollectGroups)
+end
 local function matchingGroup()
   return { {
     hyperlink = row.statusInfo.link,
