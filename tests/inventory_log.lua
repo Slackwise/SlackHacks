@@ -34,7 +34,7 @@ do
   env.Self.InventoryLog = { GetItemIdentity = function() end }
   ok, message = pcall(env.Self.OnInitialize, env.Self)
   assert(not ok and message:find("Listview Bag failed to load", 1, true) and globals.SlackHacksDB == saved,
-    "A missing Listview Bag migration must fail explicitly without resetting saved settings")
+    "A missing Listview Bag module must fail explicitly without resetting saved settings")
 end
 
 local now, bags, equipped, mail, offered, received, hooks = 100, {}, {}, {}, {}, {}, {}

@@ -20,6 +20,10 @@ assert(loadfile("InventoryLog.lua"))()
 --- Reject any migration that resets the user's configuration.
 ---@param reason string Reset reason.
 function addon.resetConfig(reason) error(reason) end
+local notices = {}
+--- Record messages about cleared saved flags.
+---@param message string User-facing notice.
+function addon.prn(message) notices[#notices + 1] = message end
 --- Clear an optional migrated log table.
 ---@param values table Table to clear.
 function wipe(values) for key in pairs(values) do values[key] = nil end end
@@ -46,29 +50,17 @@ local function makeProfile()
   bag.mailAmounts = { [pending] = { remaining = 17 } }
   return { listviewBag = bag }
 end
---- Confirm that grey protection and unrelated flags survive migration.
+--- Confirm that old flags are cleared while unrelated settings survive migration.
 ---@param profile table Profile to check.
 local function checkProfile(profile)
-  assert(profile.listviewBag.enabled)
-  assert(type(profile.listviewBag.auctionIneligibleOverrides) == "table",
-    "Migrated profiles must support separate flags for auction-ineligible copies")
-  assert(profile.listviewBag.trackCrestCurrencies == false,
+  local bag = profile.listviewBag
+  assert(bag.enabled and bag.trackCrestCurrencies == false,
     "An existing disabled crest preference must remain available as the supplies selection")
-  assert(profile.listviewBag.mailAssignments[common] == 3
-    and profile.listviewBag.mailRecipients[3].character == "Alt-Realm"
-    and profile.listviewBag.mailAmounts == nil
-    and profile.listviewBag.mailAssignments[pending] == nil
-    and profile.listviewBag.mailQueues[pending][1].recipient == 3
-    and profile.listviewBag.mailQueues[pending][1].remaining == 17,
-    "Existing recipient assignments must remain remembered without a one-time amount")
-  for _, field in ipairs(fields) do
-    local items = profile.listviewBag[field]
-    if field == "protectedItems" then
-      assert(items[grey] and items.legacyGrey, "Grey protection must survive migration")
-    else
-      assert(items[grey] == nil and items.legacyGrey == nil, field .. " must remove unsupported grey flags")
-    end
-    assert(items[common].quality == 1 and items.unknown.name == "Unknown", field .. " must preserve other flags")
+  assert(bag.mailRecipients[3].character == "Alt-Realm", "Saved recipients must survive.")
+  for _, field in ipairs({ "trashItems", "trashItemsOnce", "protectedItems", "auctionItems",
+    "auctionItemsOnce", "bankItems", "bankItemsOnce", "mailItems", "mailAssignments",
+    "mailQueues", "mailAmounts", "auctionIneligibleOverrides", "variantOverrides" }) do
+    assert(rawget(bag, field) == nil, field .. " must be cleared during the flag reset")
   end
 end
 
@@ -83,35 +75,22 @@ for _, version in ipairs({ 0, 15 }) do
     profile = detached,
   }
   addon.migrateConfig()
-  -- Profiles written by an earlier development build are converted on access.
-  for _, profile in ipairs({ active, other, detached }) do
-    addon.ListviewBag:MigrateLegacyMailAmounts(profile.listviewBag)
-  end
   assert(addon.db.global.configVersion == 19)
   assert(detached.inventoryLog.enabled == false and detached.inventoryLog.entriesToKeep == 3000
     and #addon.db.char.inventoryLog.entries == 0)
   checkProfile(active)
   checkProfile(other)
   checkProfile(detached)
-  addon.CONFIG_MIGRATIONS[16]()
-  checkProfile(active)
 end
 local existing = makeProfile()
 existing.listviewBag.auctionIneligibleOverrides = { existing = true }
 addon.db = { global = { configVersion = 15 }, profile = existing, char = {} }
 addon.migrateConfig()
-assert(existing.listviewBag.auctionIneligibleOverrides.existing,
-  "Repeating migration must preserve existing overrides")
+checkProfile(existing)
 local alreadyCurrent = makeProfile()
 addon.db = { global = { configVersion = 16 }, profile = alreadyCurrent, char = {} }
 addon.migrateConfig()
-assert(alreadyCurrent.listviewBag.mailAmounts[pending])
-addon.ListviewBag:MigrateLegacyMailAmounts(alreadyCurrent.listviewBag)
-assert(alreadyCurrent.listviewBag.mailAssignments[common] == 3
-  and alreadyCurrent.listviewBag.mailQueues[pending][1].remaining == 17
-  and not alreadyCurrent.listviewBag.mailAssignments[pending])
-assert(type(alreadyCurrent.listviewBag.trashItemsOnce) == "table",
-  "Config v17 must initialize the one-time Junk list.")
+checkProfile(alreadyCurrent)
 
 local history = { { link = "item:101", action = "Sold", quantity = 2, category = "special" },
   { link = "item:102", action = "Looted", quantity = 1, category = "equipment" },
@@ -186,9 +165,7 @@ local recording = developmentProfile.inventoryLog.actionsToLog
 assert(not addon.InventoryLog:GetSettings().enabled and developmentProfile.inventoryLog.entriesToKeep == 17
   and developmentProfile.inventoryLog.actionsToLog == recording,
   "Explicit standalone module choices must win over legacy settings")
-assert(type(alreadyCurrent.listviewBag.auctionItemsOnce) == "table"
-  and type(alreadyCurrent.listviewBag.bankItemsOnce) == "table",
-  "Config v17 must initialize the one-time Auction and Bank lists.")
+alreadyCurrent.listviewBag.trashItems = {}
 local legacyVariantKey = "Marked\0312\03130\031Champion"
 local variantLink = "|cff0070dd|Hitem:42:123:4:5:6:7|h[Marked]|h|r"
 alreadyCurrent.listviewBag.trashItems[legacyVariantKey] = {
@@ -200,6 +177,7 @@ assert(alreadyCurrent.listviewBag.trashItems[migratedVariantKey]
   and not alreadyCurrent.listviewBag.trashItems[legacyVariantKey],
   "Remembered Junk marks with saved links must migrate to exact variant keys.")
 local warnings = 0
+local originalPrint = addon.prn
 --- Count migration warnings without discarding malformed saved data.
 function addon.prn() warnings = warnings + 1 end
 local incomplete = { mailAssignments = {}, mailAmounts = { missing = { remaining = 2 } } }
@@ -207,55 +185,47 @@ addon.ListviewBag:MigrateLegacyMailAmounts(incomplete)
 addon.ListviewBag:MigrateLegacyMailAmounts(incomplete)
 assert(incomplete.mailAmounts.missing.remaining == 2 and warnings == 1,
   "Unmigratable legacy assignments must be retained and reported once")
+addon.prn = originalPrint
 
--- Linked flags, finite quantities, and recipient queues move together in every profile.
+-- Clear linked and linkless flags and all dependent data in every saved profile.
 do
   local legacy = "Ore\0311\03110\031"
   local link = "|Hitem:100:0:0:0:0:0:0:0:70:64:0:1:101|h[Ore]|h"
-  local identity = addon.InventoryLog:GetItemIdentity(link):sub(6)
-  local exact = legacy .. "\031variant\031" .. identity
-  local junkKey = table.concat({ "item", identity, 1, 10, "" }, "\031")
-  local oldJunkKey = table.concat({ "item", "100:0:0:0:0:0:0:0:70:64:0:1:101", 1, 10, "" }, "\031")
-  local suffix = "\031auction-ineligible\031soulbound"
   --- Create representative saved flags from before variant-aware matching.
   ---@return table profile Saved profile.
   local function linkedProfile()
     local entry = { name = "Ore", link = link, quality = 1, itemLevel = 10, remaining = 7, uncertain = true }
     return { listviewBag = {
+      enabled = true, trackCrestCurrencies = false,
+      mailRecipients = { [3] = { character = "Alt-Realm" } },
+      trashItems = { [legacy] = true }, trashItemsOnce = { [legacy] = entry },
       auctionItemsOnce = { [legacy] = entry }, bankItemsOnce = { [legacy] = entry },
-      protectedItems = { [legacy .. suffix] = entry },
-      auctionIneligibleOverrides = { [legacy .. suffix] = true },
-      trashItemsOnce = { [oldJunkKey] = entry },
+      auctionItems = { [legacy] = entry }, bankItems = { [legacy] = entry },
+      protectedItems = { [legacy] = { name = "Ore" } },
+      auctionIneligibleOverrides = { [legacy] = true }, variantOverrides = { [legacy] = true },
       mailItems = { [legacy] = entry }, mailAssignments = { [legacy] = 4 },
       mailQueues = { [legacy] = { { recipient = 4, remaining = 3 } } },
+      mailAmounts = { [legacy] = { remaining = 5 } },
     } }
   end
   local active, other, detached = linkedProfile(), linkedProfile(), linkedProfile()
   addon.db = { global = { configVersion = 18 }, profile = detached,
     profiles = { Default = active, Other = other }, char = {} }
+  local priorNotices = #notices
   addon.migrateConfig()
-  for _, profile in ipairs({ active, other, detached }) do
-    local bag = profile.listviewBag
-    assert(bag.auctionItemsOnce[exact].remaining == 7 and bag.auctionItemsOnce[exact].uncertain
-      and bag.bankItemsOnce[exact].remaining == 7 and not bag.auctionItemsOnce[legacy])
-    assert(bag.protectedItems[exact .. suffix] and bag.auctionIneligibleOverrides[exact .. suffix]
-      and not bag.protectedItems[legacy .. suffix])
-    assert(bag.trashItemsOnce[junkKey] and not bag.trashItemsOnce[oldJunkKey])
-    assert(bag.mailItems[exact] and bag.mailAssignments[exact] == 4
-      and bag.mailQueues[exact][1].remaining == 3 and not bag.mailQueues[legacy])
-  end
-  local collision = linkedProfile().listviewBag
-  collision.mailItems[exact] = { name = "Existing" }
-  collision.mailQueues[exact] = { { recipient = 5, remaining = 2 } }
-  local before = warnings
-  addon.ListviewBag:MigrateItemVariantFlags(collision)
-  assert(collision.mailItems[legacy] and collision.mailItems[exact]
-    and collision.mailQueues[legacy][1].remaining == 3 and collision.mailQueues[exact][1].remaining == 2
-    and warnings > before, "Colliding mail queues must be retained and reported, never merged or discarded.")
-  local overlap = linkedProfile().listviewBag
-  overlap.protectedItems[legacy] = { name = "Ore" }
-  addon.ListviewBag:MigrateItemVariantFlags(overlap)
-  assert(overlap.protectedItems[legacy] and overlap.protectedItems[exact],
-    "Migrating another flag must not bypass an overlapping linkless Protect mark.")
+  for _, profile in ipairs({ active, other, detached }) do checkProfile(profile) end
+  assert(#notices == priorNotices + 1 and notices[#notices]:find("protected items", 1, true),
+    "The reset must warn that protection needs to be restored.")
+  active.listviewBag.protectedItems = { new = true }
+  addon.migrateConfig()
+  assert(active.listviewBag.protectedItems.new, "A current config must not clear newly assigned flags.")
+  local development = linkedProfile()
+  addon.db = { global = { configVersion = 19 }, profile = development, char = {} }
+  addon.migrateConfig()
+  checkProfile(development)
+  development.listviewBag.protectedItems = { new = true }
+  addon.migrateConfig()
+  assert(development.listviewBag.protectedItems.new,
+    "An already-v19 development save must be cleared exactly once.")
 end
 print("Listview bag flag migration tests passed")

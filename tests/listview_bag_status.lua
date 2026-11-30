@@ -657,7 +657,7 @@ do
   local originalValidate = upvalue(setStatus, "validateStatusContext", function() return true end)
   local saved = {}
   for _, field in ipairs({ "trashItems", "trashItemsOnce", "auctionItems", "auctionItemsOnce",
-    "bankItems", "bankItemsOnce", "mailItems", "protectedItems", "variantOverrides",
+    "bankItems", "bankItemsOnce", "mailItems", "protectedItems",
     "auctionIneligibleOverrides", "mailAssignments", "mailQueues" }) do
     saved[field], profile[field] = profile[field], {}
   end
@@ -670,9 +670,7 @@ do
     and keyA ~= keyB and keyA ~= statusKey("Ore", 1, 10, nil, differentID),
     "Viewer context must not change the key, but item IDs and bonuses must.")
   local infoA = { name = "Ore", quality = 1, itemLevel = 10, link = a }
-  local infoB = { name = "Ore", quality = 1, itemLevel = 10, link = b }
   local contextA = { baseKey = keyA, eligible = true, bag = profile, entries = { {} } }
-  local contextB = { baseKey = keyB, eligible = true, bag = profile, entries = { {} } }
   for _, status in ipairs(statuses) do
     for _, mode in ipairs(status.onceField and { "once", "always" } or { "always" }) do
       local key = effectiveKey(keyA, true, profile, false)
@@ -684,22 +682,6 @@ do
       setStatus(effectiveKey(keyA, true, profile, false), infoA, nil, contextA)
     end
   end
-  local legacy = statusKey("Ore", 1, 10, nil)
-  profile.variantOverrides = {}
-  profile.protectedItems[legacy] = { name = "Ore" }
-  assert(effectiveKey(keyA, true, profile, false) == legacy
-    and effectiveKey(keyB, true, profile, false) == legacy)
-  setStatus(legacy, infoA, statuses[1], contextA, "once", true)
-  assert(effectiveKey(keyA, true, profile, false) == legacy and profile.protectedItems[legacy],
-    "Toggling Junk Once must not bypass a legacy Protect flag.")
-  setStatus(legacy, infoB, statuses[2], contextB, "once")
-  assert(profile.auctionItemsOnce[keyB] and profile.protectedItems[legacy]
-    and effectiveKey(keyA, true, profile, false) == legacy
-    and effectiveKey(keyB, true, profile, false) == keyB,
-    "Reassigning one variant must not change a linkless shared flag for other variants.")
-  setStatus(keyB, infoB, nil, contextB)
-  assert(not getStatus(effectiveKey(keyB, true, profile, false), 1, b, 10)
-    and getStatus(effectiveKey(keyA, true, profile, false), 1, a, 10).id == "protect")
   upvalue(setStatus, "validateStatusContext", originalValidate)
   for field, value in pairs(saved) do profile[field] = value end
 end
@@ -793,10 +775,10 @@ local pickerStackSize = 1
 for _, item in ipairs(items) do
   item.quality = item.quality or 1
   qualities[item.name] = item.quality
-  if item.field then profile[item.field][statusKey(item.name, item.quality, 10, nil)] = {} end
+  if item.field then profile[item.field][statusKey(item.name, item.quality, 10, nil, item.name)] = {} end
 end
 -- Older overlapping marks must sort as the same flag displayed on the row.
-profile.trashItems[statusKey("Protect", 1, 10, nil)] = {}
+profile.trashItems[statusKey("Protect", 1, 10, nil, "Protect")] = {}
 C_Container = {
   GetContainerNumSlots = function(bagID) return bagID == 0 and #items or 0 end,
   GetContainerItemInfo = function(_, slot)
@@ -838,7 +820,7 @@ layoutHeaders()
 assert(sortRefreshes == 4 and statusHeader.sortIcon.shown and statusHeader.sortIcon.rotation == math.pi / 2
   and displayedNames() == "Grey,Unmarked,Junk A,Junk B,Auction,Mail,Bank,Protect",
   "Returning to the flag column must start in ascending order")
-profile.mailItems[statusKey("Unmarked", 1, 10, nil)] = {}
+profile.mailItems[statusKey("Unmarked", 1, 10, nil, "Unmarked")] = {}
 assert(displayedNames() == "Grey,Junk A,Junk B,Auction,Mail,Unmarked,Bank,Protect",
   "Changing a flag must update its position in the active sort")
 
@@ -1549,7 +1531,8 @@ profile.mailRecipients = {
   [2] = { nickname = "Empty", character = "Empty-Realm", icon = 2 },
 }
 profile.mailItems, profile.mailAssignments = {}, {}
-local swordKey, herbKey = statusKey("Sword", 1, 10, nil), statusKey("Herb", 1, 10, nil)
+local swordKey, herbKey = statusKey("Sword", 1, 10, nil, "sword-link"),
+  statusKey("Herb", 1, 10, nil, "reagent-link")
 profile.mailItems[swordKey], profile.mailItems[herbKey] = {}, {}
 profile.mailAssignments[swordKey], profile.mailAssignments[herbKey] = 1, 1
 for slot = 1, 13 do
@@ -2198,7 +2181,7 @@ do
     { itemID = 1, hyperlink = "sword-link", isBound = true },
     { itemID = 1, hyperlink = "sword-link" },
   }
-  local base = statusKey("Sword", 1, 10, nil)
+  local base = statusKey("Sword", 1, 10, nil, "sword-link")
   local variant = base .. "\031auction-ineligible"
   local info = { name = "Sword", quality = 1, itemLevel = 10, link = "sword-link" }
   local bound = { bag = profile, baseKey = base, eligible = false, soulbound = true, itemID = 1, link = "sword-link",

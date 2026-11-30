@@ -62,12 +62,14 @@ local slots = {
   { itemID = 9, itemName = "Protected Grey", hyperlink = "Protected Grey", quality = 0 },
   { itemID = 10, itemName = "Uncached Grey", hyperlink = "Uncached Grey", quality = 0 },
 }
-for _, item in ipairs(slots) do profile.trashItems[statusKey(item.itemName, item.quality, 10, nil)] = true end
-profile.protectedItems[statusKey("Protected", 1, 10, nil)] = true
-profile.protectedItems[statusKey("Protected Grey", 0, 10, nil)] = true
-profile.bankItems = { [statusKey("Banked", 1, 10, nil)] = true }
-profile.auctionItems = { [statusKey("Auction", 1, 10, nil)] = true }
-profile.mailItems = { [statusKey("Mail", 1, 10, nil)] = true }
+for _, item in ipairs(slots) do
+  profile.trashItems[statusKey(item.itemName, item.quality, 10, nil, item.hyperlink)] = true
+end
+profile.protectedItems[statusKey("Protected", 1, 10, nil, "Protected")] = true
+profile.protectedItems[statusKey("Protected Grey", 0, 10, nil, "Protected Grey")] = true
+profile.bankItems = { [statusKey("Banked", 1, 10, nil, "Banked")] = true }
+profile.auctionItems = { [statusKey("Auction", 1, 10, nil, "Auction")] = true }
+profile.mailItems = { [statusKey("Mail", 1, 10, nil, "Mail")] = true }
 slots[#slots + 1] = { itemID = 11, quality = 0 }
 local actions = {}
 local warnings = {}
@@ -232,7 +234,7 @@ SlackHacks.InventoryLog = inventoryLog
 
 -- A separately protected soulbound copy must not be sold with an identical marked copy.
 do
-  local key = statusKey("Marked", 1, 10, nil)
+  local key = statusKey("Marked", 1, 10, nil, "Marked")
   local variant = key .. "\031auction-ineligible\031soulbound"
   slots = {
     { itemID = 1, itemName = "Marked", hyperlink = "Marked", quality = 1 },
@@ -332,7 +334,7 @@ do
   profile.protectedItems = { [statusKey("Ore", 1, 10, nil, b)] = true }
   profile.auctionItems, profile.auctionItemsOnce, profile.bankItems, profile.bankItemsOnce, profile.mailItems =
     {}, {}, {}, {}, {}
-  profile.variantOverrides, profile.auctionIneligibleOverrides = {}, {}
+  profile.auctionIneligibleOverrides = {}
   local visited = {}
   visitSlots(function(_, slot) visited[#visited + 1] = slot end)
   assert(#visited == 1 and visited[1] == 1, "Only the explicitly marked variant may be sold.")

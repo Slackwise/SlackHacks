@@ -776,13 +776,23 @@ CONFIG_MIGRATIONS = {
     migrateCharacter(Self.db.char)
   end,
   -- Config v19, ships in addon v39.
-  --- Preserve linked flags and their mail queues while separating item variants.
+  --- Clear old item flags and their queues before switching to variant-specific keys.
   [19] = function()
-    --- Migrate one saved profile without materializing unrelated defaults.
+    local cleared = false
+    --- Clear flag-specific data without materializing unrelated defaults.
     ---@param profile table|nil Saved profile.
     local function migrateProfile(profile)
       local bag = type(profile) == "table" and rawget(profile, "listviewBag")
-      if type(bag) == "table" then Self.ListviewBag:MigrateItemVariantFlags(bag) end
+      if type(bag) ~= "table" then return end
+      for _, field in ipairs({
+        "trashItems", "trashItemsOnce", "protectedItems", "auctionItems", "auctionItemsOnce",
+        "bankItems", "bankItemsOnce", "mailItems", "mailAssignments", "mailQueues", "mailAmounts",
+        "auctionIneligibleOverrides", "variantOverrides",
+      }) do
+        local value = rawget(bag, field)
+        if type(value) == "table" and next(value) then cleared = true end
+        bag[field] = nil
+      end
     end
     local migrated = {}
     for _, profile in pairs(Self.db.profiles or {}) do
@@ -790,6 +800,11 @@ CONFIG_MIGRATIONS = {
       migrated[profile] = true
     end
     if Self.db.profile and not migrated[Self.db.profile] then migrateProfile(Self.db.profile) end
+    if cleared then
+      prn("Listview Bag item flags and mail queues were cleared for the variant update. "
+        .. "Reflag items, including protected items, before using Auto-Sell Junk.")
+    end
+    Self.db.global.listviewBagFlagResetVersion = 19
   end,
 }
 
@@ -882,7 +897,8 @@ end
 
 function migrateConfig()
   local version = Self.db.global.configVersion or 0
-  if version == CONFIG_VERSION then
+  local pendingFlagReset = version == 19 and Self.db.global.listviewBagFlagResetVersion ~= 19
+  if version == CONFIG_VERSION and not pendingFlagReset then
     return
   end
   if version > CONFIG_VERSION then
@@ -891,6 +907,11 @@ function migrateConfig()
     return
   end
   local ok, err = pcall(function()
+    -- Development builds already marked v19 current before this one-time flag reset was added.
+    if pendingFlagReset then
+      CONFIG_MIGRATIONS[19]()
+      if version == CONFIG_VERSION then return end
+    end
     while version < CONFIG_VERSION do
       version = version + 1
       local migrate = CONFIG_MIGRATIONS[version]
@@ -943,7 +964,7 @@ function Self:OnInitialize()
   -- A missing module is a load failure, not corrupt saved data; never reset settings for it.
   assert(Self.InventoryLog and type(Self.InventoryLog.GetItemIdentity) == "function",
     "Inventory Log failed to load; saved settings were not reset.")
-  assert(Self.ListviewBag and type(Self.ListviewBag.MigrateItemVariantFlags) == "function",
+  assert(Self.ListviewBag and type(Self.ListviewBag.MigrateLegacyJunkFlags) == "function",
     "Listview Bag failed to load; saved settings were not reset.")
   -- true = share one "Default" profile across all characters instead of a per-character profile
   local ok, err = pcall(function()
