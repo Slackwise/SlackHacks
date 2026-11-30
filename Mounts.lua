@@ -41,6 +41,13 @@ local DEFAULT_MOUNTS = {
 }
 
 local GROUP_CONDITIONS = { "party", "raid", "allGuild" }
+local SITUATION_VALUES = {
+  flight = { nonflyable = "Non-Flyable Area", flyable = "Flyable Area" },
+  location = { delve = "Delves", dungeon = "Dungeon", raid = "Raid", arena = "Arenas", battleground = "Battlegrounds" },
+  pvp = { flagged = "Flagged", warmode = "War Mode" },
+  weather = { clear = "Clear", rain = "Rain", snow = "Snow", sandstorm = "Sandstorm" },
+  time = { morning = "Morning", midday = "Midday", evening = "Evening", night = "Night" },
+}
 
 --- Returns whether a value is unavailable to addon code because it is secret.
 ---@param value any Value returned by the client.
@@ -600,8 +607,7 @@ local function situationOptions(situation)
       ---@param value string Group name.
       set = function(_, value) situation.name = value end,
     },
-    flight = conditionOptions(c, "flight", "Flight Area", 10,
-      { nonflyable = "Non-Flyable Area", flyable = "Flyable Area" }),
+    flight = conditionOptions(c, "flight", "Flight Area", 10, SITUATION_VALUES.flight),
     swimming = {
       type = "toggle", name = "Swimming", order = 11, width = "full",
       --- Reads the swimming condition.
@@ -612,8 +618,7 @@ local function situationOptions(situation)
       ---@param value boolean Enabled state.
       set = function(_, value) c.swimming = value and true or nil end,
     },
-    location = conditionOptions(c, "location", "Location", 12,
-      { delve = "Delves", dungeon = "Dungeon", raid = "Raid", arena = "Arenas", battleground = "Battlegrounds" }),
+    location = conditionOptions(c, "location", "Location", 12, SITUATION_VALUES.location),
     group = {
       type = "multiselect", name = "In Group", order = 14, width = "full",
       values = { "In Party", "In Raid Group", "All Guild Group" },
@@ -632,9 +637,8 @@ local function situationOptions(situation)
         c.group[GROUP_CONDITIONS[value]] = selected and true or nil
       end,
     },
-    pvp = conditionOptions(c, "pvp", "PvP Flagged", 19, { flagged = "Flagged", warmode = "War Mode" }),
-    time = conditionOptions(c, "time", "Time of Day", 21,
-      { morning = "Morning", midday = "Midday", evening = "Evening", night = "Night" }),
+    pvp = conditionOptions(c, "pvp", "PvP Flagged", 19, SITUATION_VALUES.pvp),
+    time = conditionOptions(c, "time", "Time of Day", 21, SITUATION_VALUES.time),
     specializations = conditionOptions(c, "specializations", "Specializations", 22, specializationValues),
     equipment = conditionOptions(c, "equipment", "Equipment Sets", 23, equipmentValues),
     outfits = conditionOptions(c, "outfits", "Transmog Outfit (Before Mounting)", 24, outfitValues),
@@ -642,11 +646,48 @@ local function situationOptions(situation)
   args.time.desc = "Server time: morning 06:00-11:59, midday 12:00-17:59, evening 18:00-20:59, night 21:00-05:59."
   args.flight.desc = "Selected flight values are alternatives; separate conditions must all match."
   if C_Weather and C_Weather.GetCurrentWeather and Enum and Enum.WeatherType then
-    args.weather = conditionOptions(c, "weather", "Weather", 20,
-      { clear = "Clear", rain = "Rain", snow = "Snow", sandstorm = "Sandstorm" })
+    args.weather = conditionOptions(c, "weather", "Weather", 20, SITUATION_VALUES.weather)
   end
   addMountSearch(args, "mount", "Mount", "general", searchState(situation, "mount"), situation, "mountID", 5)
   return { type = "group", name = "Situational Mount", args = args }
+end
+
+--- Summarizes the enabled conditions, preserving OR choices and the all-guild requirement.
+---@param situation table Saved situation.
+---@return string summary Human-readable condition summary.
+local function situationSummary(situation)
+  local c = situation.conditions or {}
+  local parts = {}
+  --- Adds the selected alternatives of a condition.
+  ---@param key string Condition key.
+  ---@param name string Condition label.
+  ---@param values table Names for the saved choices.
+  local function addChoices(key, name, values)
+    local choices = {}
+    for value, selected in pairs(c[key] or {}) do
+      if selected then choices[#choices + 1] = values[value] or ("Unavailable (" .. tostring(value) .. ")") end
+    end
+    if #choices > 0 then
+      table.sort(choices)
+      parts[#parts + 1] = name .. ": " .. table.concat(choices, " or ")
+    end
+  end
+  addChoices("flight", "Flight Area", SITUATION_VALUES.flight)
+  if c.swimming then parts[#parts + 1] = "Swimming" end
+  addChoices("location", "Location", SITUATION_VALUES.location)
+  local group = c.group or {}
+  local groupChoices = {}
+  if group.party then groupChoices[#groupChoices + 1] = "In Party" end
+  if group.raid then groupChoices[#groupChoices + 1] = "In Raid Group" end
+  if #groupChoices > 0 then parts[#parts + 1] = table.concat(groupChoices, " or ") end
+  if group.allGuild then parts[#parts + 1] = "All Guild Group" end
+  addChoices("pvp", "PvP Flagged", SITUATION_VALUES.pvp)
+  addChoices("weather", "Weather", SITUATION_VALUES.weather)
+  addChoices("time", "Time of Day", SITUATION_VALUES.time)
+  addChoices("specializations", "Specializations", specializationValues())
+  addChoices("equipment", "Equipment Sets", equipmentValues())
+  addChoices("outfits", "Transmog Outfit", outfitValues())
+  return #parts > 0 and table.concat(parts, "; ") or "No conditions (always matches)"
 end
 
 local selectedSituation
@@ -751,13 +792,26 @@ function module:RegisterSituationControls()
         list:SetHeight(165)
         self:AddChild(list)
         for index, name in ipairs(self.values) do
+          local box = gui:Create("InlineGroup")
+          box:SetFullWidth(true)
+          box:SetLayout("List")
           local row = gui:Create("InteractiveLabel")
           row:SetFullWidth(true)
-          row:SetText((index == self.value and "|cffffff00" or "|cffffffff") .. index .. ". " .. name .. "|r")
+          row:SetText((index == self.value and "|cffffff00" or "|cffffffff") .. index .. ". " .. name
+            .. "|r\n" .. situationSummary(settings().situations[index]))
           row:SetDisabled(disabled)
           --- Selects this priority in the main options page.
-          row:SetCallback("OnClick", function() self:Fire("OnValueChanged", index) end)
-          list:AddChild(row)
+          local function selectRow() self:Fire("OnValueChanged", index) end
+          row:SetCallback("OnClick", selectRow)
+          box.frame:EnableMouse(not disabled)
+          box.frame:SetScript("OnMouseDown", selectRow)
+          --- Restores the pooled AceGUI container before another user acquires it.
+          box:SetCallback("OnRelease", function()
+            box.frame:SetScript("OnMouseDown", nil)
+            box.frame:EnableMouse(false)
+          end)
+          box:AddChild(row)
+          list:AddChild(box)
         end
         local actions = gui:Create("SimpleGroup")
         actions:SetRelativeWidth(0.3)
