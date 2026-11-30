@@ -765,11 +765,14 @@ assert(firstBox.kind == "InlineGroup")
 assert(firstBox.children[1].text == "Edited"
   and firstBox.children[1].font == GameFontNormal
   and firstBox.children[1].color[1] == 1 and firstBox.children[1].color[2] == 0.82)
-assert(firstBox.children[2].text:find("Swimming", 1, true)
-  and firstBox.children[2].text:find("In Party", 1, true))
+assert(firstBox.children[2].text == "Dragon"
+  and firstBox.children[2].color[1] == 0.53
+  and firstBox.children[2].color[2] == 0.81 and firstBox.children[2].color[3] == 0.98)
+assert(firstBox.children[3].text:find("Swimming", 1, true)
+  and firstBox.children[3].text:find("In Party", 1, true))
 local selectedBox = widget.children[1].children[2]
 assert(selectedBox.backdrop.color[1] > 0.1 and selectedBox.backdrop.borderColor[1] > 0.4)
-assert(selectedBox.children[2].text:find("No conditions (always matches)", 1, true))
+assert(selectedBox.children[2].text == "None" and selectedBox.children[3].text == "No conditions (always matches)")
 selectedBox:Fire("OnRelease")
 assert(selectedBox.backdrop.color[1] == 0.1 and selectedBox.backdrop.borderColor[1] == 0.4)
 settings.situations[1].conditions = {
@@ -779,7 +782,7 @@ settings.situations[1].conditions = {
   specializations = { [101] = true, [999] = true }, equipment = { [10] = true }, outfits = { [20] = true },
 }
 widget:SetDisabled(false)
-local summary = widget.children[1].children[1].children[2].text
+local summary = widget.children[1].children[1].children[3].text
 local conditionLines = {
   "Flight Area: Flyable Area or Non-Flyable Area", "Swimming", "Location: Dungeon or Raid",
   "In Party or In Raid Group", "All Guild Group", "PvP Flagged: Flagged or War Mode",
@@ -787,6 +790,10 @@ local conditionLines = {
   "Equipment Sets: Set 10", "Transmog Outfit: Outfit",
 }
 assert(summary == table.concat(conditionLines, "\n"))
+settings.situations[1].mountID = 99999
+widget:SetDisabled(false)
+assert(widget.children[1].children[1].children[2].text == "Unavailable mount (99999)")
+settings.situations[1].mountID = 2
 local messagesBeforeList = #state.messages
 settings.situations[1].conditions.equipment[99] = true
 widget:SetDisabled(false)
@@ -819,13 +826,13 @@ widget:SetDisabled(false)
 assert(widget.children[1].children[1].children[1].color[2] == 0.82 and #state.messages == messagesBeforeList)
 C_Weather = nil
 widget:SetDisabled(false)
-assert(widget.children[1].children[1].children[2].text:find("Weather: Rain", 1, true))
+assert(widget.children[1].children[1].children[3].text:find("Weather: Rain", 1, true))
 C_Weather = weatherAPI
 -- Wire the mock select callback as AceConfig does.
 widget:SetCallback("OnValueChanged", function(_, _, index) list.set(nil, index) end)
 firstBox = widget.children[1].children[1]
 assert(firstBox.frame.mouseEnabled and firstBox.frame.scripts.OnMouseDown)
-firstBox.frame.scripts.OnMouseDown()
+firstBox.children[2]:Fire("OnClick")
 assert(list.get() == 1)
 firstBox:Fire("OnRelease")
 assert(not firstBox.frame.mouseEnabled and not firstBox.frame.scripts.OnMouseDown)
