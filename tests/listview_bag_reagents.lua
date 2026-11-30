@@ -1215,6 +1215,26 @@ assert(bagFrame.shown, "An individually selected interaction must suppress its n
 profile.interactions.vendor = false
 MerchantFrame = nil
 
+local nativeAllBagsToggle
+--- Stand in for Blizzard's all-bags toggle.
+ToggleAllBags = function() end
+--- Capture the native toggle's secure post-hook.
+---@param name string Hooked function name.
+---@param callback function Post-hook.
+function hooksecurefunc(name, callback)
+  assert(name == "ToggleAllBags")
+  nativeAllBagsToggle = callback
+end
+bagOpening.hookNativeAllBagsToggle()
+bagFrame.shown, suppressed = true, true
+nativeAllBagsToggle()
+assert(bagFrame.shown and not suppressed,
+  "An unoverridden all-bags toggle must restore native bags without closing the list")
+profile.enabled, suppressed = false, true
+nativeAllBagsToggle()
+assert(suppressed, "Native toggles must not alter bag visibility when the module is disabled")
+profile.enabled = true
+
 local cursor, modified, quickMode
 function GetCursorInfo() return cursor end
 function IsModifiedClick() return modified end
