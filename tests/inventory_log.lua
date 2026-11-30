@@ -478,10 +478,21 @@ function GetLootSourceInfo(slot)
   if type(lootSources[slot]) == "table" then return unpack(lootSources[slot]) end
   return lootSources[slot], lootItems[slot].count
 end
+local secretLootValue, secretLootChecks = {}, 0
+--- Emulate Blizzard's restricted values and record checks before their use.
+---@param value any Native API value.
+---@return boolean secret Whether this is the restricted test value.
+function issecretvalue(value)
+  if value == secretLootValue then secretLootChecks = secretLootChecks + 1; return true end
+  return false
+end
 --- Resolve native unit GUIDs available while looting.
 ---@param unit string Unit token.
 ---@return string|nil guid Unit identity.
-function UnitGUID(unit) return lootUnits[unit] and lootUnits[unit].guid end
+function UnitGUID(unit)
+  assert(not issecretvalue or not issecretvalue(unit), "Secret unit tokens must not be passed to UnitGUID")
+  return lootUnits[unit] and lootUnits[unit].guid
+end
 --- Resolve native names without substituting an unrelated target.
 ---@param unit string Unit token.
 ---@return string|nil name Unit name.
@@ -1180,6 +1191,52 @@ bags[0][1].stackCount = 8
 log:Reconcile()
 assert(data.entries[1].lootSource == nil,
   "Partially identified area loot must not falsely attribute the entire stack to one known mob")
+
+reset(5)
+lootItems, lootSources = { { link = link, count = 1 } }, { corpseGUID }
+guidTokens[corpseGUID] = secretLootValue
+lootUnits.target = { guid = secretLootValue, name = "Restricted Target" }
+lootUnits.mouseover = { guid = corpseGUID, name = "Accessible Wolf" }
+secretLootChecks = 0
+log:OnLootOpened("LOOT_READY")
+log:OnLootSlotCleared("LOOT_SLOT_CLEARED", 1)
+bags[0][1].stackCount = 6
+log:Reconcile()
+check(1, "Looted", 1, 1)
+assert(secretLootChecks >= 2 and data.entries[1].lootSource == "Accessible Wolf",
+  "Secret unit tokens and GUIDs must be skipped while accessible matching units can identify the source")
+
+reset(5)
+lootItems, lootSources = { { link = link, count = 1 } }, { corpseGUID }
+lootUnits.target = { guid = corpseGUID, name = secretLootValue }
+secretLootChecks = 0
+log:OnLootOpened("LOOT_READY")
+log:OnLootSlotCleared("LOOT_SLOT_CLEARED", 1)
+bags[0][1].stackCount = 6
+log:Reconcile()
+check(1, "Looted", 1, 1)
+assert(secretLootChecks > 0 and data.entries[1].lootSource == nil,
+  "A secret source name must be omitted without losing the loot entry")
+
+reset(5)
+lootItems, lootSources = { { link = link, count = 1 } }, { { secretLootValue, 1 } }
+log:OnLootOpened("LOOT_READY")
+log:OnLootSlotCleared("LOOT_SLOT_CLEARED", 1)
+bags[0][1].stackCount = 6
+log:Reconcile()
+assert(#data.entries == 0, "A secret loot source GUID must not be inspected or classified speculatively")
+
+reset(5)
+issecretvalue = nil
+lootItems, lootSources = { { link = link, count = 1 } }, { corpseGUID }
+lootUnits.target = { guid = corpseGUID, name = "Legacy Wolf" }
+log:OnLootOpened("LOOT_READY")
+log:OnLootSlotCleared("LOOT_SLOT_CLEARED", 1)
+bags[0][1].stackCount = 6
+log:Reconcile()
+check(1, "Looted", 1, 1)
+assert(data.entries[1].lootSource == "Legacy Wolf",
+  "Loot source matching must continue to work on clients without secret-value APIs")
 
 -- Replay the authoritative award before QUEST_TURNED_IN, as observed on Forever.
 for _, quantity in ipairs({ 1, 5, 10 }) do
