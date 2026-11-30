@@ -14,6 +14,9 @@
   <Binding name="SLACKHACKS_OPTIONS" category="BINDING_HEADER_SLACKHACKS">
     SlackHacks.openOptions()
   </Binding>
+  <Binding name="SLACKHACKS_LISTVIEW_BAG" category="BINDING_HEADER_SLACKHACKS">
+    SlackHacks.ListviewBag:ToggleListviewBag()
+  </Binding>
   <Binding name="SLACKHACKS_QUICK_KEYBIND_MODE" category="BINDING_HEADER_SLACKHACKS">
     SlackHacks.openQuickKeybindMode()
   </Binding>
