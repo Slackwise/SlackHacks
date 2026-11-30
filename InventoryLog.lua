@@ -16,6 +16,7 @@ local auctionRequests = {}
 local merchantOpen, bankOpen, guildBankOpen, tradeOpen = false, false, false, false
 local loot, tradeItems, outgoingMail = {}, {}, {}
 local inbox = {}
+local questTitleRequests = {}
 local legacyAuctionLink, legacyAuctionRequest, outgoingMailRecipient
 local lastCursorLink, gatheringUntil, gatheringKind, reconcileTimer
 local window
@@ -80,6 +81,16 @@ end
 ---@return table ledger Saved entries and filter selections.
 local function ledger()
   return Self.db.char.inventoryLog
+end
+
+--- Read a cached localized quest title without inventing a name for older records.
+---@param questID number|nil Quest ID captured with the reward.
+---@return string|nil title Available native quest title.
+local function questTitle(questID)
+  if type(questID) ~= "number" or questID <= 0
+    or not C_QuestLog or not C_QuestLog.GetTitleForQuestID then return nil end
+  local title = C_QuestLog.GetTitleForQuestID(questID)
+  return title ~= "" and title or nil
 end
 
 --- Report whether item logging is enabled for the current profile.
@@ -257,7 +268,7 @@ end
 ---@param count number Changed quantity.
 ---@param direction number Sign of the inventory change.
 ---@param counterparty string|nil Mail sender, recipient, or trade partner captured before confirmation.
----@param details table|nil Captured loot source and location; absent on older history.
+---@param details table|nil Captured loot or quest metadata; absent on older history.
 function module:Record(item, action, count, direction, counterparty, details)
   if not observing or not self:IsLoggingEnabled() then return end
   -- Retired actions remain readable in saved history, but must never create new records.
@@ -268,7 +279,8 @@ function module:Record(item, action, count, direction, counterparty, details)
   local entry = { timestamp = time(), link = item.link, itemID = item.itemID, icon = item.icon,
     name = item.name, binding = item.binding, category = category, stackSize = item.stackSize,
     action = action, quantity = count, direction = direction, counterparty = counterparty,
-    lootSource = details and details.lootSource, lootLocation = details and details.lootLocation }
+    lootSource = details and details.lootSource, lootLocation = details and details.lootLocation,
+    questID = details and details.questID, questName = details and details.questName }
   table.insert(ledger().entries, entry)
 end
 
@@ -277,14 +289,15 @@ end
 ---@param items table Transferred quantities containing their original links.
 ---@param direction number Sign of the transfer.
 ---@param counterparty string|nil Mail recipient or trade partner captured before confirmation.
-function module:ConfirmTransfers(action, items, direction, counterparty)
+---@param details table|nil Quest metadata captured with an award.
+function module:ConfirmTransfers(action, items, direction, counterparty, details)
   if not observing or not self:IsLoggingEnabled() then return end
   local current = readInventory()
   for _, transfer in pairs(items) do
     local identity = itemIdentity(transfer.link)
     local item = direction > 0 and current.items[identity] or snapshot and snapshot.items[identity]
     item = item or Self.ListviewBag:GetInventoryLogMetadata(nil, nil, { hyperlink = transfer.link })
-    self:Record(item, action, transfer.count, direction, counterparty)
+    self:Record(item, action, transfer.count, direction, counterparty, details)
     -- Recording both sides matters when a trade exchanges identical items and its net delta is zero.
     if snapshot then addItem(snapshot.items, item, direction * transfer.count) end
   end
@@ -630,8 +643,34 @@ function module:OnQuestLootReceived(event, questID, link, quantity)
     return
   end
   -- QUEST_LOOT_RECEIVED is the native award confirmation, even before QUEST_TURNED_IN.
-  self:ConfirmTransfers("Quest", { { link = link, count = quantity } }, 1)
+  local title = questTitle(questID)
+  self:ConfirmTransfers("Quest", { { link = link, count = quantity } }, 1, nil,
+    { questID = questID, questName = title })
+  if not title and type(questID) == "number" and questID > 0 and C_QuestLog
+    and C_QuestLog.RequestLoadQuestByID and questTitleRequests[questID] == nil
+    and self:GetSettings().actionsToLog.Quest ~= false then
+    questTitleRequests[questID] = true
+    C_QuestLog.RequestLoadQuestByID(questID)
+  end
   self:QueueReconcile()
+end
+
+--- Fill recorded quest titles after Blizzard completes an optional metadata request.
+---@param event string Native quest-data event.
+---@param questID number Loaded quest ID.
+---@param success boolean Whether the request succeeded.
+function module:OnQuestDataLoaded(event, questID, success)
+  if questTitleRequests[questID] ~= true then return end
+  questTitleRequests[questID] = false
+  local title = success and questTitle(questID)
+  if not title then
+    prn("Could not load the quest name for Inventory Log (quest " .. questID .. ").")
+    return
+  end
+  for _, entry in ipairs(ledger().entries) do
+    if entry.action == "Quest" and entry.questID == questID and not entry.questName then entry.questName = title end
+  end
+  self:Refresh()
 end
 
 --- Capture both sides and the partner of a trade before the native window clears them.
@@ -935,6 +974,7 @@ function module:OnEnable()
   self:RegisterEvent("LOOT_SLOT_CLEARED", "OnLootSlotCleared")
   self:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED", "OnSpellSucceeded")
   self:RegisterEvent("QUEST_LOOT_RECEIVED", "OnQuestLootReceived")
+  self:RegisterEvent("QUEST_DATA_LOAD_RESULT", "OnQuestDataLoaded")
   self:RegisterEvent("UI_INFO_MESSAGE", "OnInfoMessage")
   self:RegisterEvent("MAIL_SEND_SUCCESS", "OnMailSuccess")
   self:RegisterEvent("MAIL_FAILED", "OnMailFailed")
@@ -954,6 +994,7 @@ function module:OnDisable()
   -- AceAddon preserves a child's desired enabledState when its parent shuts down.
   observing = false
   merchantOpen = false
+  questTitleRequests = {}
   self:UnregisterAllEvents()
   self:CancelAllTimers()
   reconcileTimer, snapshot, inbox = nil, nil, {}
@@ -1056,6 +1097,9 @@ local function renderViewport()
         GameTooltip:SetHyperlink(entry.link)
         local quantity = quantityText(entry, true)
         if quantity ~= "" then GameTooltip:AddLine("Quantity: " .. quantity, 1, 1, 1) end
+        if entry.action == "Quest" and entry.questName then
+          GameTooltip:AddLine("Quest: " .. entry.questName, 1, 1, 1, true)
+        end
         if entry.action == "Mail" then
           GameTooltip:AddLine(entry.counterparty and ("Mail from: " .. entry.counterparty)
             or "Mail received (sender unavailable)", 1, 1, 1, true)
@@ -1105,12 +1149,13 @@ local function renderViewport()
         row.item:SetText(entry.link)
         local counterparty = (entry.action == "Mail" or entry.action == "Sent" or entry.action == "Traded")
           and entry.counterparty
+        local secondary = counterparty or (entry.action == "Quest" and entry.questName)
         local creatureLoot = entry.action == "Looted" or entry.action == "Gathered"
         local source = creatureLoot and entry.lootSource
         local location = creatureLoot and entry.lootLocation
         local hasLootDetails = source or location
         row.action:ClearAllPoints()
-        row.action:SetPoint("LEFT", 208, hasLootDetails and (source and 7.5 or 5) or counterparty and 5 or 0)
+        row.action:SetPoint("LEFT", 208, hasLootDetails and (source and 7.5 or 5) or secondary and 5 or 0)
         row.action:SetFont(font, hasLootDetails and 7 or 9)
         row.action:SetHeight(hasLootDetails and 8 or 12)
         row.action:SetText(entry.action)
@@ -1118,7 +1163,7 @@ local function renderViewport()
         row.counterparty:SetPoint("LEFT", 208, hasLootDetails and 0 or -6)
         row.counterparty:SetFont(font, hasLootDetails and 6 or 7)
         row.counterparty:SetHeight(hasLootDetails and 7 or 10)
-        local detail = source or counterparty
+        local detail = source or secondary
         row.counterparty:SetText(detail or "")
         row.counterparty:SetShown(detail ~= nil and detail ~= false)
         row.lootLocation:ClearAllPoints()
@@ -1134,6 +1179,7 @@ end
 function module:Refresh()
   if not window or not window:IsShown() then return end
   for _, entry in ipairs(ledger().entries) do
+    if entry.action == "Quest" and not entry.questName then entry.questName = questTitle(entry.questID) end
     if not entry.name or not entry.category or not entry.stackSize then
       local item = Self.ListviewBag:GetInventoryLogMetadata(nil, nil,
         { hyperlink = entry.link, isBound = entry.binding == "soulbound" })

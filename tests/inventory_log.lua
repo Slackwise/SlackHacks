@@ -318,6 +318,17 @@ function hooksecurefunc(target, name, callback)
   else hooks[target] = hooks[target] or {}; hooks[target][name] = callback end
 end
 C_Item = {}
+local questTitles = { [277] = "An Example Quest", [98310] = "Gleaning Our Future", [98282] = "Alchemical Hazards" }
+local questTitleLoads = {}
+C_QuestLog = {
+  --- Supply cached localized quest titles.
+  ---@param questID number Quest ID.
+  ---@return string|nil title Cached title.
+  GetTitleForQuestID = function(questID) return questTitles[questID] end,
+  --- Capture asynchronous requests for missing quest titles.
+  ---@param questID number Quest ID.
+  RequestLoadQuestByID = function(questID) questTitleLoads[#questTitleLoads + 1] = questID end,
+}
 --- Supply native item metadata to the real bag classifier.
 function C_Item.GetItemInfo(itemLink)
   return names[itemLink], itemLink, itemLink == variant and 3 or 1, 10, 1, "", "", itemLink == other and 1 or 20, "",
@@ -1141,6 +1152,8 @@ for _, quantity in ipairs({ 1, 5, 10 }) do
     "Quest recording must use the actual award event without reward-dialog or post-hook dependencies")
   log[log.events.QUEST_LOOT_RECEIVED](log, "QUEST_LOOT_RECEIVED", 277, link, quantity)
   check(1, "Quest", quantity, 1)
+  assert(data.entries[1].questID == 277 and data.entries[1].questName == "An Example Quest",
+    "Native quest awards must retain their ID and localized title with the item record")
   bags[0][1].stackCount = 5 + quantity
   log:Reconcile()
   assert(#data.entries == 1, "The subsequent bag update must not duplicate an authoritative quest award")
@@ -1156,6 +1169,27 @@ check(1, "Quest", 1, 1)
 assert(data.entries[1].link == other, "The native event must identify the awarded item without a selected choice")
 log:Reconcile()
 assert(#data.entries == 1, "A late quest award must be recorded once, without an additional delta record")
+
+reset(5)
+questTitleLoads = {}
+log:OnQuestLootReceived("QUEST_LOOT_RECEIVED", 881, link, 1)
+log:OnQuestLootReceived("QUEST_LOOT_RECEIVED", 881, other, 1)
+assert(#questTitleLoads == 1 and questTitleLoads[1] == 881 and data.entries[1].questID == 881
+  and data.entries[1].questName == nil,
+  "Uncached quest titles must be requested once without delaying or inventing reward records")
+questTitles[881] = "A Newly Loaded Quest"
+log:OnQuestDataLoaded("QUEST_DATA_LOAD_RESULT", 881, true)
+assert(#data.entries == 2 and data.entries[1].questName == questTitles[881]
+  and data.entries[2].questName == questTitles[881],
+  "Loaded quest metadata must fill every matching reward without creating extra records")
+
+reset(5)
+log:OnQuestLootReceived("QUEST_LOOT_RECEIVED", 882, link, 1)
+local beforeTitleFailure = #notices
+log:OnQuestDataLoaded("QUEST_DATA_LOAD_RESULT", 882, false)
+assert(#data.entries == 1 and data.entries[1].questName == nil and #notices == beforeTitleFailure + 1
+  and notices[#notices]:find("Could not load the quest name", 1, true),
+  "Failed title loads must preserve reward history and report the metadata failure")
 
 reset(5)
 log:GetSettings().actionsToLog.Quest = false
@@ -1774,6 +1808,25 @@ assert(panel.rows[1].action.text == "Mail" and not panel.rows[1].counterparty.sh
 panel.rows[1].scripts.OnEnter(panel.rows[1])
 assert(GameTooltip.lines[2] == "Mail received (sender unavailable)",
   "Missing historical sender information must be explicit in the tooltip")
+local previousQuestFilter = data.actions.Quest
+data.actions.Quest = true
+local questName = "A Very Long Quest Name That Does Not Fit the Action Column"
+log:Record({ link = link }, "Quest", 1, 1, nil, { questID = 98310, questName = questName })
+log:Refresh()
+local questRow = panel.rows[1]
+assert(questRow.action.text == "Quest" and questRow.counterparty.text == questName
+  and questRow.counterparty.shown and questRow.counterparty.fontSize < questRow.action.fontSize
+  and questRow.counterparty.points.LEFT[2] < questRow.action.points.LEFT[2]
+  and not questRow.lootLocation.shown,
+  "Quest titles must use the existing smaller secondary line beneath the unchanged action label")
+questRow.scripts.OnEnter(questRow)
+assert(#GameTooltip.lines == 2 and GameTooltip.lines[2] == "Quest: " .. questName,
+  "Hover must show the full quest title even when the narrow column truncates it")
+log:Record({ link = link }, "Quest", 1, 1)
+log:Refresh()
+assert(not questRow.counterparty.shown and questRow.counterparty.text == "",
+  "Older quest entries without captured IDs must not inherit a recycled row's quest title")
+data.actions.Quest = previousQuestFilter
 log:Record({ link = other }, "Looted", 1, 1)
 log:Refresh()
 assert(panel.rows[1].entry.stackSize == 1 and panel.rows[1].quantity.text == ""
