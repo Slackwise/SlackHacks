@@ -69,6 +69,7 @@ dbDefaults = {
       auctionItems = {},
       auctionItemsOnce = {},
       auctionIneligibleOverrides = {},
+      variantOverrides = {},
       bankItems = {},
       bankItemsOnce = {},
       mailItems = {},
@@ -1099,11 +1100,11 @@ local function listviewFlagItemOptions(itemsField, flagName)
     local link, itemIcon
     if type(entry) == "table" then
       link, itemIcon = entry.link, entry.icon
-      -- A legacy entry can only resolve to the base item until its exact variant is seen again.
+      -- A linkless legacy entry cannot identify a particular item variant.
       if not link and entry.name then
         args.legacyInfo = {
           type = "description",
-          name = "Older entries show the base item until the exact item is seen in your bags.",
+          name = "Older entries without item links may apply to multiple variants. Reflag an item to select its exact variant.",
           width = "full",
           order = 0.5,
         }
@@ -1122,7 +1123,7 @@ local function listviewFlagItemOptions(itemsField, flagName)
       suffix = tostring(itemKey):find("\031soulbound", 1, true) and "(soulbound)"
         or tostring(itemKey):find("\031auction-ineligible", 1, true) and "(not auctionable)" or nil,
       desc = type(entry) == "table" and not entry.link
-        and "Older entries show the base item until the exact item is seen in your bags." or nil,
+        and "Older entries without item links may apply to multiple variants. Reflag an item to select its exact variant." or nil,
     }, function()
       local target = db.profile.listviewBag[itemsField]
       if type(target) == "table" then target[itemKey] = nil end

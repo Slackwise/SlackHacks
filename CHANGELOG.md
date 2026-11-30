@@ -9,6 +9,7 @@
 
 #### ListviewBag
 - Bank Once and Auction Once now let you choose quantities for stackable items. Automated deposits and Quick Sell split partial stacks and retain unfulfilled quantities.
+- Item flags distinguish crafting qualities and other item variants. Older flags without item links retain their shared behavior until reassigned.
 
 ## v38
 
