@@ -5122,6 +5122,7 @@ options = {
 function registerOptions()
   registerEssentialSearchControl()
   Self.Mounts:RegisterSearchControl()
+  Self.Mounts:RegisterSituationControls()
   options.args.mounts = Self.Mounts:GetOptions(bindingKeyOption)
   options.args.utilities.args.autoOpenLootContainers.args = Self.Utilities:GetLootContainerOptions()
   options.args.profiles = LibStub("AceDBOptions-3.0"):GetOptionsTable(Self.db)

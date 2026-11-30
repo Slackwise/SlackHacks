@@ -442,42 +442,196 @@ local bindings = options.args.keybindings.args
 assert(bindings.general2.order < bindings.overrideFlying1.order
   and bindings.overrideFlying2.order < bindings.repair1.order
   and bindings.randomFavorite2.order < bindings.target1.order)
-options.args.situations.args.add.func()
-options = module:GetOptions(bindingOption)
-local situation = options.args.situations.args.situation1.args
+local controls, registered, notifications = {}, {}, {}
+local gui = {}
+--- Provides an AceGUI widget sufficient to exercise the situation list.
+---@param kind string Widget type.
+---@return table widget
+function gui:Create(kind)
+  if controls[kind] then return controls[kind]() end
+  local widget = { children = {}, events = {}, kind = kind }
+  --- Accepts a layout or display property.
+  local function noop() end
+  widget.OnAcquire, widget.SetHeight, widget.SetLayout, widget.SetRelativeWidth = noop, noop, noop, noop
+  widget.SetFullWidth, widget.SetAutoAdjustHeight, widget.SetStatusTable = noop, noop, noop
+  --- Captures child widgets.
+  ---@param child table Child widget.
+  function widget:AddChild(child) self.children[#self.children + 1] = child end
+  --- Clears child widgets.
+  function widget:ReleaseChildren() self.children = {} end
+  --- Records display text.
+  ---@param text string Text.
+  function widget:SetText(text) self.text = text end
+  --- Records disabled state.
+  ---@param value boolean Disabled state.
+  function widget:SetDisabled(value) self.disabled = value end
+  --- Registers a callback.
+  ---@param event string Event name.
+  ---@param callback function Callback.
+  function widget:SetCallback(event, callback) self.events[event] = callback end
+  --- Fires a registered callback.
+  ---@param event string Event name.
+  ---@param ... any Event arguments.
+  function widget:Fire(event, ...) if self.events[event] then self.events[event](self, event, ...) end end
+  return widget
+end
+--- Looks up a registered test widget.
+---@param kind string Widget type.
+---@return number|nil version
+function gui:GetWidgetVersion(kind) return controls[kind] and 1 end
+--- Records a widget constructor.
+---@param kind string Widget type.
+---@param constructor function Widget constructor.
+function gui:RegisterWidgetType(kind, constructor) controls[kind] = constructor end
+local registry = {
+  --- Registers the editor options factory.
+  ---@param _ table Registry.
+  ---@param name string Application name.
+  ---@param factory function Options factory.
+  RegisterOptionsTable = function(_, name, factory) registered[name] = factory end,
+  --- Records an options refresh.
+  ---@param _ table Registry.
+  ---@param name string Application name.
+  NotifyChange = function(_, name) notifications[#notifications + 1] = name end,
+}
+local dialog = { OpenFrames = {} }
+--- Accepts the editor's default size.
+function dialog:SetDefaultSize() end
+--- Opens the mocked editor.
+---@param name string Application name.
+function dialog:Open(name)
+  self.OpenFrames[name] = {
+    --- Reports whether the editor is open.
+    ---@return boolean shown
+    IsShown = function() return true end,
+    --- Focuses the existing editor.
+    Show = function() end,
+  }
+end
+--- Closes the mocked editor.
+---@param name string Application name.
+function dialog:Close(name) self.OpenFrames[name] = nil end
+--- Supplies the mocked libraries.
+---@param name string Library name.
+---@return table library
+function LibStub(name)
+  return ({ ["AceGUI-3.0"] = gui, ["AceConfigRegistry-3.0"] = registry,
+    ["AceConfigDialog-3.0"] = dialog })[name]
+end
+--- Copies the saved draft, including nested condition tables.
+---@param source table Table to copy.
+---@return table copy
+function CopyTable(source)
+  local copy = {}
+  for key, value in pairs(source) do copy[key] = type(value) == "table" and CopyTable(value) or value end
+  return copy
+end
+StaticPopupDialogs, YES, NO = {}, "Yes", "No"
+local confirmation
+--- Captures a delete confirmation.
+---@param id string Popup identifier.
+---@param _ any Unused text argument.
+---@param _ any Unused text argument.
+---@param data table Selected situation.
+---@return boolean shown
+function StaticPopup_Show(id, _, _, data) confirmation = { id = id, data = data }; return true end
+module:RegisterSituationControls()
+local list = options.args.situations.args.list
+assert(#list.values() == 0 and list.get() == nil)
+local widget = gui:Create("SlackHacksSituationList")
+widget:OnAcquire()
+widget:SetList(list.values())
+widget:SetValue(list.get())
+widget:SetDisabled(false)
+assert(#widget.children[1].children == 0 and #widget.children[2].children == 5)
+assert(not widget.children[2].children[1].disabled and widget.children[2].children[2].disabled)
+widget:SetDisabled(true)
+assert(widget.children[2].children[1].disabled)
+widget:SetDisabled(false)
+widget.children[2].children[1]:Fire("OnClick")
+assert(#settings.situations == 0)
+local situation = registered.SlackHacksMountSituation().args
 assert(not situation.difficulty)
 assert(not situation.guildMode)
 assert(situation.group.values[1] == "In Party" and situation.group.values[2] == "In Raid Group"
   and situation.group.values[3] == "All Guild Group")
 situation.group.set(nil, 3, true)
-assert(situation.group.get(nil, 3) and settings.situations[1].conditions.group.allGuild)
+assert(situation.group.get(nil, 3))
 situation.group.set(nil, 1, true)
-assert(situation.group.get(nil, 1) and settings.situations[1].conditions.group.party)
+assert(situation.group.get(nil, 1))
 situation.group.set(nil, 3, false)
-assert(not situation.group.get(nil, 3) and settings.situations[1].conditions.group.party)
+assert(not situation.group.get(nil, 3) and situation.group.get(nil, 1))
 situation.name.set(nil, "Swimming")
 situation.mountSearch.set(nil, "dragon")
 assert(situation.mountResults.values()[2] == "Dragon")
 situation.mountResults.set(nil, 2)
 situation.swimming.set(nil, true)
-assert(settings.situations[1].name == "Swimming" and settings.situations[1].mountID == 2)
+assert(#settings.situations == 0)
 assert(not situation.friendMode and not situation.friendSearch and not situation.friends)
-options.args.situations.args.add.func()
-options = module:GetOptions(bindingOption)
-options.args.situations.args.situation2.args.up.func()
-assert(settings.situations[2].name == "Swimming")
-options = module:GetOptions(bindingOption)
-options.args.situations.args.situation1.args.remove.func()
-assert(#settings.situations == 1 and settings.situations[1].name == "Swimming")
+situation.save.func()
+assert(settings.situations[1].name == "Swimming" and settings.situations[1].mountID == 2)
+assert(settings.situations[1].conditions.group.party and not settings.situations[1].conditions.group.allGuild)
+assert(list.get() == 1 and list.values()[1] == "Swimming")
+module:OpenSituationEditor(settings.situations[1])
+situation = registered.SlackHacksMountSituation().args
+situation.name.set(nil, "Changed")
+situation.group.set(nil, 1, false)
+assert(settings.situations[1].name == "Swimming" and settings.situations[1].conditions.group.party)
+situation.cancel.func()
+module:OpenSituationEditor(settings.situations[1])
+situation = registered.SlackHacksMountSituation().args
+situation.name.set(nil, "Edited")
+situation.save.func()
+assert(settings.situations[1].name == "Edited" and settings.situations[1].conditions.group.party)
+module:OpenSituationEditor()
+situation = registered.SlackHacksMountSituation().args
+situation.name.set(nil, "Second")
+situation.save.func()
+assert(list.get() == 2)
+module:MoveSituation(-1)
+assert(list.get() == 1 and settings.situations[2].name == "Edited")
+module:MoveSituation(-1)
+assert(list.get() == 1)
+module:MoveSituation(1)
+assert(list.get() == 2)
+widget:SetList(list.values())
+widget:SetValue(list.get())
+widget:SetDisabled(false)
+assert(#widget.children[1].children == 2 and widget.children[2].children[4].disabled)
+-- Wire the mock select callback as AceConfig does.
+widget:SetCallback("OnValueChanged", function(_, _, index) list.set(nil, index) end)
+widget.children[1].children[1]:Fire("OnClick")
+assert(list.get() == 1)
+module:ConfirmDeleteSituation()
+assert(#settings.situations == 2)
+list.set(nil, 2)
+StaticPopupDialogs[confirmation.id].OnAccept(nil, confirmation.data)
+assert(#settings.situations == 1 and settings.situations[1].name == "Second" and list.get() == 1)
+assert(notifications[#notifications] == "SlackHacks")
+module:OpenSituationEditor(settings.situations[1])
+situation = registered.SlackHacksMountSituation().args
+module:ConfirmDeleteSituation()
+StaticPopupDialogs[confirmation.id].OnAccept(nil, confirmation.data)
+situation.save.func()
+assert(#settings.situations == 0 and state.messages[#state.messages]:find("no longer exists", 1, true))
+dialog:Close("SlackHacksMountSituation")
+module:OpenSituationEditor()
+situation = registered.SlackHacksMountSituation().args
+situation.cancel.func()
+assert(#settings.situations == 0)
 C_Weather = nil
-assert(not module:GetOptions(bindingOption).args.situations.args.situation1.args.weather)
+module:OpenSituationEditor()
+assert(not registered.SlackHacksMountSituation().args.weather)
+registered.SlackHacksMountSituation().args.cancel.func()
 C_Weather = weatherAPI
 
 -- Validate the actual generated option shape using the bundled AceConfig registry.
+LibStub = nil
 dofile("Libs/Ace3/LibStub/LibStub.lua")
 dofile("Libs/Ace3/CallbackHandler-1.0/CallbackHandler-1.0.lua")
 dofile("Libs/Ace3/AceConfig-3.0/AceConfigRegistry-3.0/AceConfigRegistry-3.0.lua")
 LibStub("AceConfigRegistry-3.0"):ValidateOptionsTable(module:GetOptions(bindingOption), "Mounts")
+LibStub("AceConfigRegistry-3.0"):ValidateOptionsTable(registered.SlackHacksMountSituation(), "Mounts editor")
 
 -- Exercise the actual defaults through AceDB, including logout cleanup and profile changes.
 --- Supplies the mocked addon version.
