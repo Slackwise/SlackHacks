@@ -1,5 +1,10 @@
 # SlackHacks Changelog
 
+## v43
+
+### InventoryLog
+- Fix-fixed the looting-in-combat source access issue caused by secret values for mob names
+
 ## v42
 
 ### InventoryLog
