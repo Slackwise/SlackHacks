@@ -1,5 +1,10 @@
 # SlackHacks Changelog
 
+## v42
+
+### InventoryLog
+- Fixed Platynator thrown error, hopefully
+
 ## v41
 
 ### Mounts
