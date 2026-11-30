@@ -803,7 +803,8 @@ end
 function module:OnEnable()
   -- Addon-wide re-enables (e.g. profile reset) and the Info Display switch enable every module, so re-check.
   if not isAllowed() then
-    self:SetEnabledState(false)
+    -- AceAddon has already marked the module active; disable it fully so a later Enable runs OnEnable again.
+    self:Disable()
     return
   end
   if not window then createWindow() end
