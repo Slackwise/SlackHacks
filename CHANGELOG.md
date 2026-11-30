@@ -2,12 +2,10 @@
 
 ## v41
 
-### Changes
-- Maintenance update and bug fixes
-
 ### Mounts
-- Added character-specific mount defaults, prioritized general-mount situations, and dedicated service, flying override, and random favorite keybindings.
-- Warn and highlight situations that reference a missing equipment set or transmog outfit.
+- New feature module that allows you to directly keybind various mounts including repair, auction house, etc.
+- Also handles basic conditions like flyable area vs grount only and swimming.
+- And if that's not enough, it also has **situational mounting** which takes into consideration your current location, spec, time of day, etc, but most notably **current transmog** so now you can match your mount to your transmog!
 
 ## v40
 
