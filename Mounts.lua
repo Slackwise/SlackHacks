@@ -202,22 +202,56 @@ local function matchesAllGuildGroup()
   return true
 end
 
---- Returns the selected equipment set currently equipped, if any.
----@param choices table Saved set IDs.
----@return boolean matches
+--- Checks selected equipment sets and reports missing IDs if none matches.
+---@param choices table|nil Saved set IDs.
+---@return boolean matches Whether an equipped set matches.
+---@return table|nil missing Selected IDs that no longer exist.
 local function matchesEquipment(choices)
   if not choices or not next(choices) then return true end
   if not (C_EquipmentSet and C_EquipmentSet.GetEquipmentSetInfo) then return false end
-  for id in pairs(choices) do
-    local _, _, _, equipped = C_EquipmentSet.GetEquipmentSetInfo(id)
-    if not isSecret(equipped) and equipped then return true end
+  local missing = {}
+  for id, selected in pairs(choices) do
+    if selected then
+      local name, _, _, equipped = C_EquipmentSet.GetEquipmentSetInfo(id)
+      if not isSecret(name) and not name then
+        missing[#missing + 1] = tostring(id)
+      elseif not isSecret(equipped) and equipped then
+        return true
+      end
+    end
   end
-  return false
+  return false, missing
+end
+
+--- Checks the active outfit and reports missing selected outfit IDs when identifiable.
+---@param choices table|nil Saved outfit IDs.
+---@return boolean matches Whether the active outfit matches.
+---@return table|nil missing Selected IDs that no longer exist.
+local function matchesOutfit(choices)
+  if not choices or not next(choices) then return true end
+  if not (C_TransmogOutfitInfo and C_TransmogOutfitInfo.GetActiveOutfitID) then return false end
+  local active = C_TransmogOutfitInfo.GetActiveOutfitID()
+  local activeMatches = matchesSelection(choices, active)
+  if not C_TransmogOutfitInfo.GetOutfitsInfo then return activeMatches end
+  local outfits = C_TransmogOutfitInfo.GetOutfitsInfo()
+  if isSecret(outfits) or type(outfits) ~= "table" then return activeMatches end
+  local available = {}
+  for _, outfit in ipairs(outfits) do
+    if isSecret(outfit) or not outfit or isSecret(outfit.outfitID) or not outfit.outfitID then return activeMatches end
+    available[outfit.outfitID] = true
+  end
+  if activeMatches and available[active] then return true end
+  local missing = {}
+  for id, selected in pairs(choices) do
+    if selected and not available[id] then missing[#missing + 1] = tostring(id) end
+  end
+  return false, missing
 end
 
 --- Checks all enabled conditions in one saved situation.
 ---@param situation table Saved name, mount, and conditions.
 ---@return boolean matches
+---@return table|nil missing Missing equipment or outfit IDs for an otherwise evaluated situation.
 function module:MatchesSituation(situation)
   local c = situation.conditions
   if not c then return true end
@@ -252,11 +286,19 @@ function module:MatchesSituation(situation)
     local specID = index and GetSpecializationInfo and GetSpecializationInfo(index)
     if not matchesSelection(c.specializations, specID) then return false end
   end
-  if not matchesEquipment(c.equipment) then return false end
-  if c.outfits and next(c.outfits) then
-    local outfit = C_TransmogOutfitInfo and C_TransmogOutfitInfo.GetActiveOutfitID
-      and C_TransmogOutfitInfo.GetActiveOutfitID()
-    if not matchesSelection(c.outfits, outfit) then return false end
+  local equipmentMatches, missingEquipment = matchesEquipment(c.equipment)
+  local outfitMatches, missingOutfits = matchesOutfit(c.outfits)
+  if not equipmentMatches or not outfitMatches then
+    local missing = {}
+    if missingEquipment and #missingEquipment > 0 then
+      table.sort(missingEquipment)
+      missing[#missing + 1] = "equipment set ID(s) " .. table.concat(missingEquipment, ", ")
+    end
+    if missingOutfits and #missingOutfits > 0 then
+      table.sort(missingOutfits)
+      missing[#missing + 1] = "transmog outfit ID(s) " .. table.concat(missingOutfits, ", ")
+    end
+    return false, missing
   end
   return true
 end
@@ -264,8 +306,16 @@ end
 --- Finds the first usable situational or contextual general mount.
 ---@return number|nil mountID
 function module:FindGeneralMount()
-  for _, situation in ipairs(settings().situations) do
-    if mountUsable(situation.mountID) and self:MatchesSituation(situation) then return situation.mountID end
+  for index, situation in ipairs(settings().situations) do
+    if mountUsable(situation.mountID) then
+      local matches, missing = self:MatchesSituation(situation)
+      if matches then return situation.mountID end
+      if missing and #missing > 0 then
+        local name = situation.name and situation.name ~= "" and situation.name or ("Situation " .. index)
+        prn(RED_FONT_COLOR:WrapTextInColorCode(
+          ("Mounts: %s references missing %s. Update the situation."):format(name, table.concat(missing, " and "))))
+      end
+    end
   end
   local swimming = IsSwimming()
   if isSecret(swimming) then return nil end

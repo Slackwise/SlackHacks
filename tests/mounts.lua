@@ -28,6 +28,13 @@ function module:SetEnabledState(enabled) state.enabled = enabled end
 --- Records user-facing errors.
 ---@param message string Error message.
 function SlackHacks.prn(message) state.messages[#state.messages + 1] = message end
+RED_FONT_COLOR = {
+  --- Wraps a warning in the mocked red chat color.
+  ---@param _ table Color object.
+  ---@param message string Warning text.
+  ---@return string colored Colored warning.
+  WrapTextInColorCode = function(_, message) return "|cffff0000" .. message .. "|r" end,
+}
 --- Reads the mocked flight availability.
 ---@return boolean flyable
 function SlackHacks.isActuallyFlyableArea() return state.flyable end
@@ -185,7 +192,10 @@ C_EquipmentSet = {
   --- Returns the mocked equipment set and equipped state.
   ---@param id number Set ID.
   ---@return string, nil, number, boolean name, icon, id, equipped
-  GetEquipmentSetInfo = function(id) return "Set " .. id, nil, id, state.equipment == id end,
+  GetEquipmentSetInfo = function(id)
+    if id ~= 10 and id ~= 11 then return nil end
+    return "Set " .. id, nil, id, state.equipment == id
+  end,
 }
 C_TransmogOutfitInfo = {
   --- Returns the mocked active outfit.
@@ -193,7 +203,9 @@ C_TransmogOutfitInfo = {
   GetActiveOutfitID = function() return state.outfit end,
   --- Lists the mocked outfits.
   ---@return table outfits
-  GetOutfitsInfo = function() return { { outfitID = 20, name = "Outfit" } } end,
+  GetOutfitsInfo = function()
+    return state.outfitDeleted and {} or { { outfitID = 20, name = "Outfit" } }
+  end,
 }
 assert(loadfile("Mounts.lua"))()
 local settings = SlackHacks.db.char.mounts
@@ -307,6 +319,59 @@ end
 state.equipment = 11
 assert(not module:MatchesSituation({ conditions = { equipment = { [10] = true } } }))
 state.equipment = 10
+local originalSituations = settings.situations
+local missingSituation = { name = "Deleted gear", mountID = 1, conditions = { equipment = { [99] = true } } }
+settings.situations = { missingSituation, { name = "Fallback", mountID = 2, conditions = {} } }
+local messages = #state.messages
+module:Summon("general")
+assert(state.summoned == 2 and #state.messages == messages + 1)
+assert(state.messages[#state.messages]:find("|cffff0000", 1, true)
+  and state.messages[#state.messages]:find("Deleted gear", 1, true)
+  and state.messages[#state.messages]:find("equipment set ID(s) 99", 1, true))
+missingSituation.conditions.equipment[10] = true
+messages = #state.messages
+module:Summon("general")
+assert(state.summoned == 1 and #state.messages == messages)
+state.equipment = 11
+missingSituation.conditions.equipment = { [10] = true }
+module:Summon("general")
+assert(state.summoned == 2 and #state.messages == messages)
+state.equipment = 10
+missingSituation.conditions = { outfits = { [20] = true } }
+state.outfitDeleted, state.outfit = true, 20
+module:Summon("general")
+assert(state.summoned == 2 and #state.messages == messages + 1)
+assert(state.messages[#state.messages]:find("transmog outfit ID(s) 20", 1, true))
+messages = #state.messages
+state.outfitDeleted = false
+state.outfit = 21
+module:Summon("general")
+assert(state.summoned == 2 and #state.messages == messages)
+missingSituation.conditions.outfits[99] = true
+state.outfit = 20
+module:Summon("general")
+assert(state.summoned == 1 and #state.messages == messages)
+missingSituation.conditions = { equipment = { [99] = true }, outfits = { [20] = true } }
+state.outfitDeleted, state.outfit = true, 21
+module:Summon("general")
+assert(state.summoned == 2 and #state.messages == messages + 1)
+assert(state.messages[#state.messages]:find("equipment set ID(s) 99 and transmog outfit ID(s) 20", 1, true))
+messages = #state.messages
+local outfitsAPI = C_TransmogOutfitInfo.GetOutfitsInfo
+C_TransmogOutfitInfo.GetOutfitsInfo = nil
+missingSituation.conditions.equipment = nil
+module:Summon("general")
+assert(state.summoned == 2 and #state.messages == messages)
+C_TransmogOutfitInfo.GetOutfitsInfo = outfitsAPI
+missingSituation.conditions = { equipment = { [99] = true } }
+settings.situations = { missingSituation }
+local swimmingDefault = settings.defaults.swimming
+settings.defaults.swimming = nil
+module:Summon("general")
+assert(state.summoned == 0 and #state.messages == messages + 1)
+settings.defaults.swimming = swimmingDefault
+state.outfitDeleted, state.outfit = false, 20
+settings.situations = originalSituations
 state.spec = 2
 assert(not module:MatchesSituation({ conditions = { specializations = { [101] = true } } }))
 state.spec = 1
