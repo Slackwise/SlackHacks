@@ -813,7 +813,8 @@ junk.reconcileOneTimeFlags = function(bag)
       for key, entry in pairs(bag[status.onceField]) do
         local variantKey = type(entry) == "table" and junk.variantKey(
           entry.link, entry.quality, entry.itemLevel, entry.upgradeTrack)
-        if variantKey and not present[status.onceField][variantKey] then
+        if variantKey and not present[status.onceField][variantKey]
+          and not (type(entry) == "table" and type(entry.remaining) == "number") then
           bag[status.onceField][key] = nil
           removed = true
         end
@@ -844,6 +845,82 @@ local mailOpen = false
 local bankOpen = false
 local guildBankOpen = false
 local trackedCursorItem
+
+--- Validate an optional saved one-time quantity while preserving legacy unlimited flags.
+---@param entry any Saved one-time flag.
+---@return boolean valid Whether its quantity is usable or absent.
+function bankDeposit.ValidAmount(entry)
+  if type(entry) ~= "table" then return true end
+  local amount = entry.remaining
+  return amount == nil or type(amount) == "number" and amount > 0
+    and amount <= 9007199254740991 and amount == math.floor(amount)
+end
+
+--- Find an empty slot suitable for staging a split stack.
+---@param sourceBag number Bag containing the original stack.
+---@return number|nil bagID Bag identifier.
+---@return number|nil slot Empty slot.
+function bankDeposit.FindSplitSlot(sourceBag)
+  --- Find an empty slot in one bag.
+  ---@param bagID number Bag identifier.
+  ---@return number|nil slot Empty slot.
+  local function emptySlot(bagID)
+    for slot = 1, C_Container.GetContainerNumSlots(bagID) do
+      if not C_Container.GetContainerItemInfo(bagID, slot) then return slot end
+    end
+  end
+  local slot = emptySlot(sourceBag)
+  if slot then return sourceBag, slot end
+  for _, bagID in ipairs(bagIDs()) do
+    if bagID ~= sourceBag and (bagID == 0 or select(2, C_Container.GetContainerNumFreeSlots(bagID)) == 0) then
+      slot = emptySlot(bagID)
+      if slot then return bagID, slot end
+    end
+  end
+end
+
+--- Split and verify a partial stack before an automated bank or auction operation uses it.
+---@param item table Original bag location, link, count, and requested quantity.
+---@param valid function Reports whether the operation is still current.
+---@param done function Receives the staged bag and slot, or nil and an error.
+function module:StageFlaggedStack(item, valid, done)
+  if not valid() then done(nil, nil, "The item flag or operation changed."); return end
+  if GetCursorInfo() then done(nil, nil, "Put down the item on your cursor first."); return end
+  local info = C_Container.GetContainerItemInfo(item.bagID, item.slot)
+  if not info or info.isLocked or info.hyperlink ~= item.link or (info.stackCount or 1) ~= item.count then
+    done(nil, nil, "The item changed before its stack could be split.")
+    return
+  end
+  local bagID, slot = bankDeposit.FindSplitSlot(item.bagID)
+  if not bagID then done(nil, nil, "Make room in a compatible bag before splitting the stack."); return end
+  C_Container.SplitContainerItem(item.bagID, item.slot, item.quantity)
+  local cursorType, _, cursorLink = GetCursorInfo()
+  if cursorType ~= "item" or cursorLink ~= item.link then
+    done(nil, nil, "Unable to split the item; check the item on your cursor.")
+    return
+  end
+  C_Container.PickupContainerItem(bagID, slot)
+  if GetCursorInfo() then
+    done(nil, nil, "Unable to place the split stack; return the item on your cursor to your bags.")
+    return
+  end
+  local elapsed, delay = 0.1, 0.1
+  --- Wait for Blizzard to finish placing the exact requested stack.
+  local function check()
+    if not valid() then done(nil, nil, "The operation changed while splitting the stack."); return end
+    local staged = C_Container.GetContainerItemInfo(bagID, slot)
+    if staged and not staged.isLocked and staged.hyperlink == item.link and staged.stackCount == item.quantity then
+      done(bagID, slot)
+    elseif elapsed >= 3 then
+      done(nil, nil, "The split stack could not be confirmed.")
+    else
+      delay = math.min(delay + 0.1, 3 - elapsed)
+      elapsed = elapsed + delay
+      C_Timer.After(delay, check)
+    end
+  end
+  C_Timer.After(delay, check)
+end
 
 --- Verify that deposited items have left the player's bags before removing their Bank flags.
 ---@param bag table Profile settings captured when the deposit began.
@@ -912,33 +989,51 @@ function module:DepositBankFlaggedItems(bankType)
   if bankDeposit.inProgress then return end
 
   local bag = settings()
-  local targets, pendingKeys, skipped = {}, {}, 0
+  local targets, finiteTargets, pendingKeys, planned, skipped = {}, {}, {}, {}, 0
   for _, group in ipairs(collectGroups(true)) do
     local key = group.statusKey
     if bag.bankItems[key] ~= nil or bag.bankItemsOnce[key] ~= nil then
-      for _, entry in ipairs(group.entries) do
-        local info = C_Container.GetContainerItemInfo(entry.bagID, entry.slot)
-        if info and not info.isLocked then
-          local location = ItemLocation:CreateFromBagAndSlot(entry.bagID, entry.slot)
-          local allowed = location and location:IsValid()
-            and (not C_Bank.IsItemAllowedInBankType or C_Bank.IsItemAllowedInBankType(bankType, location))
-          local refundable = allowed and Enum.BankType and bankType == Enum.BankType.Account
-            and C_Item.CanBeRefunded and C_Item.CanBeRefunded(location)
-          if allowed and not refundable then
-            targets[#targets + 1] = { bagID = entry.bagID, slot = entry.slot }
-            pendingKeys[key] = pendingKeys[key] or {}
-            pendingKeys[key][group.hyperlink or ("item:" .. group.itemID)] = true
-          else
+      local once = bag.bankItemsOnce[key]
+      if type(once) == "table" and once.uncertain then
+        prn("A Bank Once deposit could not be confirmed; check your bank and flag the item again.")
+      elseif not bankDeposit.ValidAmount(once) then
+        prn("A Bank Once flag has an invalid quantity; select its quantity again.")
+      else
+        for _, entry in ipairs(group.entries) do
+          local info = C_Container.GetContainerItemInfo(entry.bagID, entry.slot)
+          if info and not info.isLocked then
+            local location = ItemLocation:CreateFromBagAndSlot(entry.bagID, entry.slot)
+            local allowed = location and location:IsValid()
+              and (not C_Bank.IsItemAllowedInBankType or C_Bank.IsItemAllowedInBankType(bankType, location))
+            local refundable = allowed and Enum.BankType and bankType == Enum.BankType.Account
+              and C_Item.CanBeRefunded and C_Item.CanBeRefunded(location)
+            if allowed and not refundable then
+              if type(once) == "table" and type(once.remaining) == "number" then
+                local available = planned[key]
+                if available == nil then available = once.remaining end
+                local quantity = math.min(entry.count, available)
+                if quantity > 0 then
+                  finiteTargets[#finiteTargets + 1] = { bagID = entry.bagID, slot = entry.slot,
+                    link = group.hyperlink, count = entry.count, quantity = quantity, key = key, flag = once }
+                  planned[key] = available - quantity
+                end
+              else
+                targets[#targets + 1] = { bagID = entry.bagID, slot = entry.slot }
+                pendingKeys[key] = pendingKeys[key] or {}
+                pendingKeys[key][group.hyperlink or ("item:" .. group.itemID)] = true
+              end
+            else
+              skipped = skipped + 1
+            end
+          elseif info then
             skipped = skipped + 1
           end
-        elseif info then
-          skipped = skipped + 1
         end
       end
     end
   end
 
-  if #targets == 0 then
+  if #targets == 0 and #finiteTargets == 0 then
     prn(skipped > 0 and "Some Bank-flagged items cannot be deposited into this bank."
       or "No eligible Bank-flagged items were found in your bags.")
     return
@@ -947,13 +1042,95 @@ function module:DepositBankFlaggedItems(bankType)
   bankDeposit.inProgress = true
   bankDeposit.generation = bankDeposit.generation + 1
   if bankDeposit.button then bankDeposit.button:Disable() end
-  for _, target in ipairs(targets) do
-    C_Container.UseContainerItem(target.bagID, target.slot, nil, bankType, false)
-  end
   if skipped > 0 then
     prn("Some Bank-flagged items cannot be deposited into this bank.")
   end
-  bankDeposit.Verify(bag, pendingKeys)
+  local generation = bankDeposit.generation
+  --- Stop or finish finite deposits before issuing the existing unlimited deposits.
+  ---@param message string|nil Failure to report instead of continuing.
+  local function finish(message)
+    if generation ~= bankDeposit.generation then return end
+    if message then prn(message) end
+    if not message and isModuleEnabled() and settings() == bag and BankFrame:IsShown() then
+      for _, target in ipairs(targets) do
+        C_Container.UseContainerItem(target.bagID, target.slot, nil, bankType, false)
+      end
+    end
+    bankDeposit.Verify(bag, pendingKeys)
+  end
+  local index = 1
+  --- Deposit one verified stack at a time so only confirmed quantities consume the flag.
+  local function advance()
+    if generation ~= bankDeposit.generation then return end
+    local target = finiteTargets[index]
+    if not target then finish(); return end
+    --- Verify that the bank, profile, and requested quantity have not changed.
+    ---@return boolean valid Whether this deposit may still proceed.
+    local function valid()
+      return generation == bankDeposit.generation and isModuleEnabled() and settings() == bag
+        and BankFrame:IsShown() and (not BankFrame.GetActiveBankType or BankFrame:GetActiveBankType() == bankType)
+        and (not C_Bank.CanUseBank or C_Bank.CanUseBank(bankType))
+        and bag.bankItemsOnce[target.key] == target.flag and not target.flag.uncertain
+        and target.flag.remaining >= target.quantity
+    end
+    if not valid() then
+      finish("Bank deposit stopped because the bank, item flag, or profile changed.")
+      return
+    end
+    --- Deposit the staged or original stack and confirm that it left its slot.
+    ---@param bagID number|nil Bag containing the staged stack.
+    ---@param slot number|nil Slot containing the staged stack.
+    ---@param errorMessage string|nil Staging failure explanation.
+    local function deposit(bagID, slot, errorMessage)
+      if not bagID then finish("Bank deposit stopped: " .. errorMessage); return end
+      if not valid() then finish("Bank deposit stopped because the bank, item flag, or profile changed."); return end
+      local info = C_Container.GetContainerItemInfo(bagID, slot)
+      local location = ItemLocation:CreateFromBagAndSlot(bagID, slot)
+      if not info or info.isLocked or info.hyperlink ~= target.link
+        or (info.stackCount or 1) ~= target.quantity or not location or not location:IsValid()
+        or (C_Bank.IsItemAllowedInBankType and not C_Bank.IsItemAllowedInBankType(bankType, location))
+        or (Enum.BankType and bankType == Enum.BankType.Account and C_Item.CanBeRefunded
+          and C_Item.CanBeRefunded(location)) then
+        finish("Bank deposit stopped because the item or bank eligibility changed.")
+        return
+      end
+      local remainingBefore = target.flag.remaining
+      -- Persist the unresolved transfer before sending it so a reload cannot silently retry it.
+      target.flag.uncertain = true
+      C_Container.UseContainerItem(bagID, slot, nil, bankType, false)
+      local elapsed, delay = 0.1, 0.1
+      --- Wait for the deposited stack to leave its original slot.
+      local function confirm()
+        local current = C_Container.GetContainerItemInfo(bagID, slot)
+        if not current then
+          if bag.bankItemsOnce[target.key] ~= target.flag or target.flag.remaining ~= remainingBefore then
+            if bag.bankItemsOnce[target.key] == target.flag then target.flag.uncertain = true end
+            finish("A Bank Once flag changed during deposit; check its remaining quantity.")
+            return
+          end
+          target.flag.uncertain = nil
+          target.flag.remaining = target.flag.remaining - target.quantity
+          if target.flag.remaining <= 0 then bag.bankItemsOnce[target.key] = nil end
+          index = index + 1
+          advance()
+        elseif elapsed >= 3 then
+          if bag.bankItemsOnce[target.key] == target.flag then target.flag.uncertain = true end
+          finish("Bank deposit could not be confirmed; check your bank and flag the item again.")
+        else
+          delay = math.min(delay + 0.1, 3 - elapsed)
+          elapsed = elapsed + delay
+          C_Timer.After(delay, confirm)
+        end
+      end
+      C_Timer.After(delay, confirm)
+    end
+    if target.quantity < target.count then
+      module:StageFlaggedStack(target, valid, deposit)
+    else
+      deposit(target.bagID, target.slot)
+    end
+  end
+  advance()
 end
 
 --- Start a manual deposit from the BankFrame button.
@@ -1781,24 +1958,7 @@ end
 ---@return number|nil bagID Bag identifier.
 ---@return number|nil slot Empty slot.
 local function findMailSplitSlot(sourceBag)
-  --- Find an empty slot in one bag.
-  ---@param bagID number Bag identifier.
-  ---@return number|nil slot Empty slot.
-  local function emptySlot(bagID)
-    for slot = 1, C_Container.GetContainerNumSlots(bagID) do
-      if not C_Container.GetContainerItemInfo(bagID, slot) then return slot end
-    end
-  end
-  local slot = emptySlot(sourceBag)
-  if slot then return sourceBag, slot end
-  for _, bagID in ipairs(bagIDs()) do
-    if bagID ~= sourceBag then
-      if bagID == 0 or select(2, C_Container.GetContainerNumFreeSlots(bagID)) == 0 then
-        slot = emptySlot(bagID)
-        if slot then return bagID, slot end
-      end
-    end
-  end
+  return bankDeposit.FindSplitSlot(sourceBag)
 end
 
 --- Attach the item on the cursor and wait for Blizzard to confirm its quantity.
@@ -2211,6 +2371,135 @@ local function openMailAmountPrompt(picker, choice)
   mailAmountPrompt:Show()
   mailAmountPrompt.amount:SetFocus()
   mailAmountPrompt.amount:HighlightText()
+end
+
+--- Ask how many stackable items to bank or auction once.
+---@param anchor table Flag button.
+---@param key string Item status key.
+---@param info table Item metadata.
+---@param status table Bank or Auction flag.
+---@param context table|nil Captured item locations.
+function bankDeposit.OpenAmountPrompt(anchor, key, info, status, context)
+  if not validateStatusContext(context, status) then return end
+  local bag, quantity = settings(), 0
+  for _, group in ipairs(collectGroups(true)) do
+    if group.statusKey == key and group.hyperlink == info.link
+      and (status.id ~= "auction" or group.auctionEligible == true) then
+      quantity = quantity + group.count
+    end
+  end
+  if quantity < 1 then prn("The item is no longer available; select it again."); return end
+  if not bankDeposit.amountPrompt then
+    local prompt = CreateFrame("Frame", "SlackHacksFlagAmountPrompt", frame, "SimplePanelTemplate")
+    prompt:SetSize(350, 220)
+    prompt:SetFrameStrata("DIALOG")
+    prompt:SetToplevel(true)
+    prompt:SetClampedToScreen(true)
+    prompt.Inset:Hide()
+    prompt.Bg:ClearAllPoints()
+    prompt.Bg:SetPoint("TOPLEFT", 0, -6)
+    prompt.Bg:SetPoint("BOTTOMRIGHT", -4, 3)
+    local headline = prompt:CreateTexture(nil, "BACKGROUND")
+    headline:SetTexture("Interface\\QuestFrame\\UI-QuestLogTitleHighlight")
+    headline:SetBlendMode("ADD")
+    headline:SetVertexColor(0.1, 0.1, 0.1, 1)
+    headline:SetHeight(26)
+    headline:SetPoint("TOPLEFT", 40, -21)
+    headline:SetPoint("TOPRIGHT", -40, -21)
+    prompt.title = prompt:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    prompt.title:SetPoint("TOPLEFT", 12, -21)
+    prompt.title:SetPoint("TOPRIGHT", -14, -21)
+    prompt.title:SetHeight(26)
+    prompt.title:SetJustifyH("CENTER")
+    prompt.item = CreateFrame("Button", nil, prompt)
+    prompt.item:SetSize(318, 32)
+    prompt.item:SetPoint("TOP", 0, -62)
+    prompt.item.text = prompt.item:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    prompt.item.text:SetAllPoints()
+    prompt.item.text:SetJustifyH("CENTER")
+    --- Show the item tooltip while choosing its quantity.
+    prompt.item:SetScript("OnEnter", function()
+      GameTooltip:SetOwner(prompt.item, "ANCHOR_RIGHT")
+      GameTooltip:SetHyperlink(prompt.choice.info.link)
+      GameTooltip:Show()
+    end)
+    prompt.item:SetScript("OnLeave", GameTooltip_Hide)
+    local label = prompt:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    label:SetPoint("TOPLEFT", 70, -120)
+    label:SetText("Quantity:")
+    prompt.amount = CreateFrame("EditBox", nil, prompt, "InputBoxTemplate")
+    prompt.amount:SetSize(100, 20)
+    prompt.amount:SetPoint("LEFT", label, "RIGHT", 12, 0)
+    prompt.amount:SetAutoFocus(false)
+    prompt.amount:SetNumeric(true)
+    local accept = CreateFrame("Button", nil, prompt, "SharedButtonSmallTemplate")
+    accept:SetSize(120, 22)
+    accept:SetPoint("BOTTOM", 0, 16)
+    accept:SetText(ACCEPT)
+    --- Validate the amount and the original selection before changing the flag.
+    local function apply()
+      local choice = prompt.choice
+      local text = prompt.amount:GetText()
+      local amount = text:match("^%d+$") and tonumber(text)
+      if not amount or amount < 1 or amount > 9007199254740991 then
+        prn("Enter a positive whole number for the quantity.")
+        prompt.amount:SetFocus()
+        return
+      end
+      if not isModuleEnabled() or settings() ~= choice.bag then
+        prn("The item or profile changed; select it again.")
+        prompt:Hide()
+        return
+      end
+      for _, entry in ipairs(ITEM_STATUSES) do
+        if choice.bag[entry.field][choice.key] ~= choice.flags[entry.field]
+          or entry.onceField and choice.bag[entry.onceField][choice.key] ~= choice.flags[entry.onceField] then
+          prn("The item's flag changed; select it again.")
+          prompt:Hide()
+          return
+        end
+      end
+      if choice.bag.trashItems[choice.variant] ~= choice.trash
+        or choice.bag.trashItemsOnce[choice.variant] ~= choice.trashOnce
+        or choice.bag.mailAssignments[choice.key] ~= choice.mailRecipient
+        or choice.bag.mailQueues[choice.key] ~= choice.mailQueue then
+        prn("The item's flag changed; select it again.")
+        prompt:Hide()
+        return
+      end
+      local saved = {}
+      for field, value in pairs(choice.info) do saved[field] = value end
+      saved.remaining, saved.uncertain = amount, nil
+      if setItemStatus(choice.key, saved, choice.status, choice.context, "once") then prompt:Hide() end
+    end
+    accept:SetScript("OnClick", apply)
+    prompt.amount:SetScript("OnEnterPressed", apply)
+    --- Release keyboard focus when the quantity prompt closes.
+    prompt:SetScript("OnHide", function() prompt.amount:ClearFocus() end)
+    CreateFrame("Button", nil, prompt, "UIPanelCloseButtonDefaultAnchors")
+    bankDeposit.amountPrompt = prompt
+  end
+  local prompt = bankDeposit.amountPrompt
+  prompt:Hide()
+  local flags = {}
+  for _, entry in ipairs(ITEM_STATUSES) do
+    flags[entry.field] = bag[entry.field][key]
+    if entry.onceField then flags[entry.onceField] = bag[entry.onceField][key] end
+  end
+  local variant = junk.variantKey(info.link, info.quality, info.itemLevel, info.upgradeTrack)
+  prompt.choice = { bag = bag, key = key, info = info, status = status, context = context, flags = flags,
+    variant = variant, trash = variant and bag.trashItems[variant],
+    trashOnce = variant and bag.trashItemsOnce[variant], mailRecipient = bag.mailAssignments[key],
+    mailQueue = bag.mailQueues[key] }
+  prompt.title:SetText(status.name .. " Once Quantity")
+  local icon = info.icon or select(10, C_Item.GetItemInfo(info.link)) or "Interface\\Icons\\INV_Misc_QuestionMark"
+  prompt.item.text:SetText("|T" .. icon .. ":24:24|t " .. info.link)
+  prompt.amount:SetText(tostring(quantity))
+  prompt:ClearAllPoints()
+  prompt:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 4, 0)
+  prompt:Show()
+  prompt.amount:SetFocus()
+  prompt.amount:HighlightText()
 end
 
 --- Open the recipient picker without changing the item's existing flag.
@@ -2703,7 +2992,20 @@ local function selectItemStatus(anchor, key, statusInfo, status, context, flagMo
       openMailRecipientPicker(anchor, key, statusInfo, nil, context, flagMode)
     end
   elseif status.onceField then
-    setItemStatus(key, statusInfo, status, context, flagMode)
+    if flagMode == "once" and (status.id == "bank" or status.id == "auction")
+      and statusInfo.quality and statusInfo.quality ~= 0 then
+      local stackSize = statusInfo.link and C_Item and C_Item.GetItemInfo
+        and select(8, C_Item.GetItemInfo(statusInfo.link))
+      if type(stackSize) ~= "number" then
+        prn("Item stack information is not yet available; select the item again.")
+      elseif stackSize > 1 then
+        bankDeposit.OpenAmountPrompt(anchor, key, statusInfo, status, context)
+      else
+        setItemStatus(key, statusInfo, status, context, flagMode)
+      end
+    else
+      setItemStatus(key, statusInfo, status, context, flagMode)
+    end
   else
     setItemStatus(key, statusInfo, status, context)
   end
@@ -2953,6 +3255,15 @@ local function createRow(index)
       local mode = status and status.onceField and junk.flagMode(status, row.statusKey, row.statusInfo)
       if mode then label = label .. (mode == "once" and " (Once)" or " (Always)") end
       GameTooltip:SetText(status and ("Flagged for: " .. label) or "Click to Flag:")
+      if status and mode == "once" and (status.id == "bank" or status.id == "auction") then
+        local entry = settings()[status.onceField][row.statusKey]
+        if type(entry) == "table" and type(entry.remaining) == "number" then
+          GameTooltip:AddLine("Quantity remaining: " .. tostring(entry.remaining), 1, 1, 1)
+          if entry.uncertain then
+            GameTooltip:AddLine("Check the previous transfer and flag this item again.", 1, 0.3, 0.3, true)
+          end
+        end
+      end
       if status and status.id == "mail" then
         local bag = settings()
         local queue = bag.mailQueues[row.statusKey]
@@ -4145,23 +4456,65 @@ end
 local function quickSellAuctionItems()
   local prices = Self.ListviewBagAuction
   if not prices or selectedView() ~= "selling" or not auctionOpen or not frame or not frame:IsShown() then return end
+  if prices.IsQuickSellBusy and prices.IsQuickSellBusy() then
+    prices.QuickSell(nil, renderRows)
+    return
+  end
   local bag = settings()
-  local items = {}
+  local items, planned = {}, {}
   for _, group in ipairs(collectGroups()) do
     local key = group.statusKey
     local flagged = bag.auctionItems[key] ~= nil or bag.auctionItemsOnce[key] ~= nil
-    if flagged and filterAuctionEntries(group) then
+    if flagged and type(bag.auctionItemsOnce[key]) == "table" and bag.auctionItemsOnce[key].uncertain then
+      prn("An Auction Once post could not be confirmed; check your auctions and flag the item again.")
+    elseif flagged and not bankDeposit.ValidAmount(bag.auctionItemsOnce[key]) then
+      prn("An Auction Once flag has an invalid quantity; select its quantity again.")
+    elseif flagged and filterAuctionEntries(group) then
       for _, entry in ipairs(group.entries) do
         local itemKey, itemQuality = key, group.quality
-        items[#items + 1] = {
-          link = group.hyperlink, itemID = group.itemID, name = group.itemName,
-          bagID = entry.bagID, slot = entry.slot, count = entry.count,
-          canPost = function()
-            local current = settings()
-            return (current.auctionItems[itemKey] ~= nil or current.auctionItemsOnce[itemKey] ~= nil)
-              and not isAuctionBlocked(itemKey, itemQuality, current)
-          end,
-        }
+        local once = bag.auctionItemsOnce[itemKey]
+        local finite = type(once) == "table" and type(once.remaining) == "number"
+        local available = finite and (planned[itemKey] or once.remaining) or entry.count
+        local quantity = math.min(entry.count, available)
+        if quantity > 0 then
+          if finite then planned[itemKey] = available - quantity end
+          items[#items + 1] = {
+            link = group.hyperlink, itemID = group.itemID, name = group.itemName,
+            bagID = entry.bagID, slot = entry.slot, count = entry.count, quantity = quantity,
+            --- Recheck the flag and eligibility before staging or posting.
+            ---@return boolean allowed Whether this stack may still be posted.
+            canPost = function()
+              local current = settings()
+              return current == bag and (finite and current.auctionItemsOnce[itemKey] == once
+                and not once.uncertain and once.remaining >= quantity or not finite
+                and (current.auctionItems[itemKey] ~= nil or current.auctionItemsOnce[itemKey] ~= nil))
+                and not isAuctionBlocked(itemKey, itemQuality, current)
+            end,
+            --- Capture the quota immediately before submission.
+            ---@return number remaining Unfulfilled quantity.
+            getRemaining = finite and function() return once.remaining end or nil,
+            --- Persist the unresolved post until its inventory change is confirmed.
+            onPending = finite and function() once.uncertain = true end or nil,
+            --- Consume a confirmed post only if its quota was not replaced or edited.
+            ---@param posted number Confirmed posted quantity.
+            ---@param previous number Quantity at submission.
+            onPosted = finite and function(posted, previous)
+              if bag.auctionItemsOnce[itemKey] ~= once or once.remaining ~= previous then
+                if bag.auctionItemsOnce[itemKey] == once then once.uncertain = true end
+                prn("An Auction Once flag changed during posting; check its remaining quantity.")
+                return
+              end
+              once.uncertain = nil
+              once.remaining = once.remaining - posted
+              if once.remaining <= 0 then bag.auctionItemsOnce[itemKey] = nil end
+            end or nil,
+            --- Block retries after an unconfirmed post.
+            onUnconfirmed = finite and function()
+              if bag.auctionItemsOnce[itemKey] == once then once.uncertain = true end
+              prn("An Auction Once post could not be confirmed; check your auctions and flag the item again.")
+            end or nil,
+          }
+        end
       end
     end
   end
@@ -5127,6 +5480,7 @@ function module:OnDisable()
   auctionOpen = false
   if temporaryView then temporaryView = nil; sortColumn = nil; sortAscending = true end
   if recipientPicker and recipientPicker.mailMode then recipientPicker:Hide() end
+  if bankDeposit.amountPrompt then bankDeposit.amountPrompt:Hide() end
   if mailJob then stopMailJob("Mail preparation stopped because Listview Bag was disabled.") end
   mailSelection = nil
   if not pendingMail then mailSendPending = false end

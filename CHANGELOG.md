@@ -5,6 +5,11 @@
 #### General
 - Fixed a startup error when another addon had not loaded AceTimer.
 
+### Inventory
+
+#### ListviewBag
+- Bank Once and Auction Once now let you choose quantities for stackable items. Automated deposits and Quick Sell split partial stacks and retain unfulfilled quantities.
+
 ## v38
 
 ### Friends List

@@ -6,6 +6,7 @@ SlackHacks.Self = SlackHacks
 Enum = { ItemClass = {}, ItemQuality = { Common = 1 } }
 UIParent = {}
 C_AuctionHouse = {}
+C_Item = { GetItemInfo = function() return nil, nil, nil, nil, nil, nil, nil, 1 end }
 --- Allow auction eligibility checks in interaction tests.
 ---@return boolean valid Whether the item can be auctioned.
 function C_AuctionHouse.IsSellItemValid() return true end
@@ -913,7 +914,10 @@ function CreateFrame(kind, name, parent, template)
   function result:SetParent(parent) self.parent = parent end
   function result:GetParent() return self.parent end
   function result:GetPoint() return "TOPLEFT", unpack(self.points.TOPLEFT) end
-  if name == "SlackHacksMailAmountPrompt" then
+  if name == "SlackHacksFlagAmountPrompt" then
+    SlackHacks.testFlagPrompt = result
+    result.Inset, result.Bg = widget(), widget()
+  elseif name == "SlackHacksMailAmountPrompt" then
     amountPrompt, amountButtons, amountLabels = result, {}, {}
     result.Inset, result.Bg = widget(), widget()
     function result:CreateFontString(_, _, font)
@@ -1222,6 +1226,43 @@ recipientRow.scripts.OnClick()
 assert(picker.shown and not amountPrompt.shown and profile.bankItems.stack,
   "Unavailable stack metadata must preserve the flag and keep recipient selection open")
 amountPrompt:Hide()
+do
+local bankHelpers = upvalue(selectStatus, "bankDeposit")
+local priorGroups = upvalue(bankHelpers.OpenAmountPrompt, "collectGroups", function()
+  return {
+    { statusKey = "stack", hyperlink = row.statusInfo.link, count = 10, auctionEligible = true },
+    { statusKey = "stack", hyperlink = row.statusInfo.link, count = 7, auctionEligible = true },
+    { statusKey = "other", hyperlink = row.statusInfo.link, count = 90, auctionEligible = true },
+  }
+end)
+pickerStackSize = 20
+selectStatus(button, "stack", row.statusInfo, statuses[4], nil, "once")
+local flagPrompt = SlackHacks.testFlagPrompt
+assert(flagPrompt.shown and flagPrompt.title.text == "Bank Once Quantity" and flagPrompt.amount:GetText() == "17"
+  and profile.bankItems.stack and not profile.bankItemsOnce.stack and not rawget(flagPrompt.Bg, "texture"),
+  "Bank Once must prompt with the current matching stack total and Quick Sell's native panel background")
+flagPrompt.amount:SetText("0")
+flagPrompt.amount.scripts.OnEnterPressed()
+assert(flagPrompt.shown and profile.bankItems.stack, "Invalid quantities must not change the existing flag")
+flagPrompt.amount:SetText("5")
+flagPrompt.amount.scripts.OnEnterPressed()
+assert(not flagPrompt.shown and profile.bankItemsOnce.stack.remaining == 5 and not profile.bankItems.stack,
+  "Confirming a Bank Once quantity must preserve the exact remaining count")
+local beforeEmpty = upvalue(junk.reconcileOneTimeFlags, "collectGroups", function() return {} end)
+junk.reconcileOneTimeFlags(profile)
+assert(profile.bankItemsOnce.stack and profile.bankItemsOnce.stack.remaining == 5,
+  "An unfulfilled finite quantity must remain flagged even when no matching items are currently carried")
+upvalue(junk.reconcileOneTimeFlags, "collectGroups", beforeEmpty)
+selectStatus(button, "stack", row.statusInfo, statuses[2], nil, "once")
+assert(flagPrompt.shown and flagPrompt.title.text == "Auction Once Quantity",
+  "Auction Once must use an appropriately titled quantity prompt")
+setStatus("stack", row.statusInfo, statuses[3])
+flagPrompt.amount:SetText("6")
+flagPrompt.amount.scripts.OnEnterPressed()
+assert(not flagPrompt.shown and profile.protectedItems.stack and not profile.auctionItemsOnce.stack,
+  "A stale quantity prompt must not overwrite a changed flag")
+upvalue(bankHelpers.OpenAmountPrompt, "collectGroups", priorGroups)
+end
 pickerStackSize = 1
 openPicker(button, "another", row.statusInfo)
 recipientRow = pickerRow(scroll.elements[1])
