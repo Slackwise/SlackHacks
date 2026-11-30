@@ -253,6 +253,30 @@ function CreateFrame(frameType, name, parent, template)
     --- Simulate the native close template without altering module preferences.
     ---@param button table Native close button.
     object:SetScript("OnClick", function(button) button.parent:Hide() end)
+  elseif template == "GameTooltipTemplate" then
+    --- Restore the owner that native tooltip hiding releases.
+    ---@param owner table Tooltip owner.
+    function object:SetOwner(owner) self.owner = owner end
+    --- Model native item processing showing the tooltip and retaining its data.
+    ---@param bag number Bag identifier.
+    ---@param slot number Slot identifier.
+    function object:SetBagItem(bag, slot)
+      assert(rawget(self, "owner"), "Each scan must restore the tooltip owner after hiding")
+      self:Show()
+      self.scanCount = (rawget(self, "scanCount") or 0) + 1
+      self.trackedItem = { bag, slot }
+      if rawget(self, "failScan") then error("Simulated tooltip failure") end
+    end
+    --- Release native tooltip data so subsequent updates cannot rebuild the scanned item.
+    function object:Hide() self.shown, self.owner, self.trackedItem = false, nil, nil end
+    --- Expose one bind-status line when the scenario supplies it.
+    ---@return number count Tooltip lines.
+    function object:NumLines() return rawget(self, "scanText") and 1 or 0 end
+    _G[name .. "TextLeft1"] = {
+      --- Read the captured tooltip text before native hiding clears its data.
+      ---@return string|nil text Bind-status text.
+      GetText = function() return rawget(object, "scanText") end,
+    }
   end
   return object
 end
@@ -569,6 +593,24 @@ local function check(index, action, quantity, direction)
 end
 
 reset(5)
+do
+  local scanner = frames.SlackHacksListviewBagScanTooltip
+  assert(not scanner:IsShown() and not rawget(scanner, "trackedItem"),
+    "Inventory baselines must release the scanner instead of leaving an invisible tooltip active")
+  local oldAccountBound = ITEM_ACCOUNTBOUND
+  ITEM_ACCOUNTBOUND, scanner.scanText = "Account Bound", "Account Bound"
+  local item = SlackHacks.ListviewBag:GetInventoryLogMetadata(0, 1, bags[0][1])
+  assert(item.binding == "warbound" and not scanner:IsShown() and not rawget(scanner, "trackedItem"),
+    "Scanning must preserve bind text and then release native tooltip data")
+  scanner.scanText, scanner.failScan = nil, true
+  SlackHacks.ListviewBag:GetInventoryLogMetadata(0, 1, bags[0][1])
+  assert(not scanner:IsShown() and not rawget(scanner, "trackedItem"),
+    "Failed scans must also stop the tooltip's native background processing")
+  scanner.failScan, ITEM_ACCOUNTBOUND = nil, oldAccountBound
+  item = SlackHacks.ListviewBag:GetInventoryLogMetadata(0, 1, bags[0][1])
+  assert(item.binding == "unbound" and not scanner:IsShown(),
+    "The next scan must restore ownership and recover without stale binding text")
+end
 assert(#data.entries == 0, "Enabling must not log possessions as new gains")
 log:Expect("Looted", link, 1, 1)
 bags[0][1].stackCount = 6
@@ -580,6 +622,20 @@ assert(#data.entries == 1, "Repeated notifications must not duplicate entries")
 bags[0][1].stackCount = 7
 log:Reconcile()
 assert(#data.entries == 1, "Unmatched inventory gains must not be recorded")
+do
+  local scanner = frames.SlackHacksListviewBagScanTooltip
+  local scans = scanner.scanCount
+  local previousItems, previousSources = lootItems, lootSources
+  lootItems, lootSources = { { link = other, count = 1 } }, { "Creature-0-1-2-3-4-5" }
+  log:OnLootOpened("LOOT_READY")
+  log:OnLootSlotCleared("LOOT_SLOT_CLEARED", 1)
+  bags[0][2] = stack(other, 1)
+  log:Reconcile()
+  check(2, "Looted", 1, 1)
+  assert(scanner.scanCount > scans and not scanner:IsShown() and not rawget(scanner, "trackedItem"),
+    "Looting an uncached item must scan it without leaving native tooltip processing active")
+  lootItems, lootSources = previousItems, previousSources
+end
 reset(5)
 NUM_REAGENTBAG_SLOTS = nil
 log:Expect("Looted", other, 2, 1)

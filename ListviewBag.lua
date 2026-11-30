@@ -610,11 +610,16 @@ end
 -- C_TooltipInfo API, since that one's availability/shape can't be confirmed on this bleeding-edge
 -- interface version and silently returning nothing would make every bind/track lookup go blank.
 local scanTooltip = CreateFrame("GameTooltip", "SlackHacksListviewBagScanTooltip", nil, "GameTooltipTemplate")
-scanTooltip:SetOwner(UIParent, "ANCHOR_NONE")
+scanTooltip:Hide()
 
+--- Read bind and upgrade text without retaining an active native item tooltip between scans.
+---@param bagID number Container identifier.
+---@param slot number Container slot.
+---@return table lines Captured tooltip text, or no lines if the native scan fails.
 local function scanBagItemLines(bagID, slot)
   local lines = {}
   local ok = pcall(function()
+    scanTooltip:SetOwner(UIParent, "ANCHOR_NONE")
     scanTooltip:ClearLines()
     scanTooltip:SetBagItem(bagID, slot)
     for i = 1, scanTooltip:NumLines() do
@@ -624,6 +629,8 @@ local function scanBagItemLines(bagID, slot)
       end
     end
   end)
+  -- SetBagItem shows the tooltip even with ANCHOR_NONE; hiding releases its live item data.
+  scanTooltip:Hide()
   if not ok then
     return {}
   end

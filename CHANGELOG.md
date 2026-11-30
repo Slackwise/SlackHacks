@@ -8,6 +8,9 @@
 - Item flags are now per character. Existing flags and mail queues are cleared; reflag items, including protected items, before automatic selling.
 - Fixed the native backpack and all-bags shortcuts opening invisible bags after a Listview Bag click.
 
+#### InventoryLog
+- Fixed the item tooltip scanner remaining active in the background after inventory scans, including looting.
+
 ## v44
 
 ### Mounts
