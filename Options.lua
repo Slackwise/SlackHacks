@@ -19,6 +19,10 @@ dbDefaults = {
   char = {
     mounts = { enabled = false, defaults = {}, situations = {} },
     inventoryLog = { entries = {}, actions = {}, bindings = {}, categories = {} },
+    listviewBag = {
+      protectedItems = {}, trashItems = {}, trashItemsOnce = {}, auctionItems = {}, auctionItemsOnce = {},
+      auctionIneligibleOverrides = {}, bankItems = {}, bankItemsOnce = {}, mailItems = {}, mailByProfile = {},
+    },
     cache = {
       lastKnownGildedStashesRemaining = nil,
       lastKnownGildedStashesResetAt = nil
@@ -66,19 +70,8 @@ dbDefaults = {
       -- Retain the retired preference so existing profiles remain unchanged.
       trackCrestCurrencies = true,
       columnOrder = { "quantity", "name", "ilvl", "armorType", "armorSlot", "bind" },
-      protectedItems = {},
-      trashItems = {},
-      trashItemsOnce = {},
-      auctionItems = {},
-      auctionItemsOnce = {},
-      auctionIneligibleOverrides = {},
-      bankItems = {},
-      bankItemsOnce = {},
-      mailItems = {},
       autoDepositBankItems = false,
       mailRecipients = {},
-      mailAssignments = {},
-      mailQueues = {},
       essentialItems = { arrows = false, soulShards = false },
       customEssentialItems = {},
       autoSellMarkedItems = false,
@@ -1065,12 +1058,12 @@ local function removableItemRow(item, remove, description, order)
   }
 end
 
---- Build the marked-item controls from the current profile.
+--- Build the marked-item controls from the current character.
 ---@param itemsField string Saved Listview Bag field containing flagged items.
 ---@param flagName string User-facing flag name.
 ---@return table args AceConfig controls for clearing or removing marked items.
 local function listviewFlagItemOptions(itemsField, flagName)
-  local items = db.profile.listviewBag[itemsField] or {}
+  local items = db.char.listviewBag[itemsField] or {}
   local listName = flagName .. " list"
   local args = {
     clear = {
@@ -1079,12 +1072,12 @@ local function listviewFlagItemOptions(itemsField, flagName)
       desc = "Remove all items from the " .. listName .. ".",
       confirm = true,
       confirmText = "Remove all items from the " .. listName .. "?",
-      disabled = function() return not next(db.profile.listviewBag[itemsField] or {}) end,
+      disabled = function() return not next(db.char.listviewBag[itemsField] or {}) end,
       func = function()
-        local target = db.profile.listviewBag[itemsField]
+        local target = db.char.listviewBag[itemsField]
         if type(target) ~= "table" then
           target = {}
-          db.profile.listviewBag[itemsField] = target
+          db.char.listviewBag[itemsField] = target
         end
         wipe(target)
         if Self.ListviewBag then Self.ListviewBag:Refresh() end
@@ -1124,7 +1117,7 @@ local function listviewFlagItemOptions(itemsField, flagName)
       desc = type(entry) == "table" and not entry.link
         and "The item link is unavailable; showing the base item." or nil,
     }, function()
-      local target = db.profile.listviewBag[itemsField]
+      local target = db.char.listviewBag[itemsField]
       if type(target) == "table" then target[itemKey] = nil end
       if Self.ListviewBag then Self.ListviewBag:Refresh() end
     end, "Remove this item from the " .. flagName .. " list.", 1)

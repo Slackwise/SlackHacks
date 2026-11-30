@@ -54,6 +54,7 @@ Every feature is a separate module, and every module is disabled by default. It 
 - Protect items from conflicting automatic actions and clear, Always, and Once item flags.
 - Deposit Bank-flagged items manually or automatically and split partial stack quantities when possible.
 - Mark Junk, Auction, Bank, Mail, or protected items, with remembered Always flags and queued Mail quantities.
+- Flags are per character. Existing shared flags and mail queues are cleared on upgrade; reflag protected items before automatic selling. Mail recipients stay profile-wide, with assignments separate per character and profile.
 - Show bag capacity, low-space warnings, categories, currencies, and supported consumables in the footer.
 - Configure saved mail recipients, nicknames, and queued item batches for efficient sending.
 

@@ -19,7 +19,7 @@ addonName, addonTable = ...
 
 SLACKHACKS_ICON = "Interface\\AddOns\\SlackHacks\\Assets\\SlackHacks.png"
 
-CONFIG_VERSION = 19
+CONFIG_VERSION = 20
 
 -- The addon release (`## Version` in SlackHacks.toc) that first ships each config version, so any addon at or
 -- above that release requires the matching CONFIG_MIGRATIONS entry. Development bookkeeping only; nothing reads
@@ -44,6 +44,7 @@ CONFIG_VERSION_RELEASES = {
   [17] = 35,
   [18] = 38,
   [19] = 39,
+  [20] = 45,
 }
 
 function getAddonVersion()
@@ -836,6 +837,32 @@ CONFIG_MIGRATIONS = {
     end
     Self.db.global.listviewBagFlagResetVersion = 19
     migrateListviewBagOpening()
+  end,
+  -- Config v20, ships in addon v45.
+  --- Clear shared flags and their dependent mail queues before switching to character storage.
+  [20] = function()
+    local cleared = false
+    --- Remove only old flag data, retaining recipients and unrelated preferences.
+    ---@param profile table|nil Saved profile.
+    local function clearProfile(profile)
+      local bag = type(profile) == "table" and rawget(profile, "listviewBag")
+      if type(bag) ~= "table" then return end
+      for _, field in ipairs({
+        "protectedItems", "trashItems", "trashItemsOnce", "auctionItems", "auctionItemsOnce",
+        "auctionIneligibleOverrides", "bankItems", "bankItemsOnce", "mailItems", "mailAssignments",
+        "mailQueues", "mailAmounts", "variantOverrides",
+      }) do
+        local value = rawget(bag, field)
+        if type(value) == "table" and next(value) then cleared = true end
+        bag[field] = nil
+      end
+    end
+    for _, profile in pairs(Self.db.profiles or {}) do clearProfile(profile) end
+    clearProfile(Self.db.profile)
+    if cleared then
+      prn("Listview Bag flags and mail queues were cleared for per-character storage. "
+        .. "Reflag items, including protected items, before using automatic selling.")
+    end
   end,
 }
 

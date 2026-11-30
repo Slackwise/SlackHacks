@@ -3,6 +3,13 @@
 local profile = { enabled = true, protectedItems = {}, trashItems = {},
   interactions = { all = false, vendor = false } }
 SlackHacks = setmetatable({ db = { profile = { listviewBag = profile } } }, { __index = _G })
+-- Keep the existing fixture's profile and character data aliased for workflow tests.
+profile.mailByProfile = { Default = profile }
+SlackHacks.db.char = { listviewBag = profile }
+SlackHacks.db.sv = { char = { Test = SlackHacks.db.char } }
+--- Return the fixture's active profile.
+---@return string profileName Profile name.
+function SlackHacks.db:GetCurrentProfile() return "Default" end
 SlackHacks.Self = SlackHacks
 Enum = { ItemClass = {}, ItemQuality = { Common = 1 } }
 UIParent = {}

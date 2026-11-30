@@ -1,5 +1,12 @@
 # SlackHacks Changelog
 
+## v45
+
+### Inventory
+
+#### ListviewBag
+- Item flags are now per character. Existing flags and mail queues are cleared; reflag items, including protected items, before automatic selling.
+
 ## v44
 
 ### Mounts

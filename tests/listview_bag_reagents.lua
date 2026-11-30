@@ -11,6 +11,15 @@ local profile = {
 local frames = {}
 local refreshes = 0
 SlackHacks = setmetatable({ db = { profile = { listviewBag = profile } } }, { __index = _G })
+-- Keep the existing fixture's profile and character data aliased for workflow tests.
+profile.mailByProfile = { Default = profile }
+SlackHacks.db.char = { listviewBag = profile }
+SlackHacks.db.sv = { char = { Test = SlackHacks.db.char } }
+--- Return the fixture's active profile.
+---@return string profileName Profile name.
+function SlackHacks.db:GetCurrentProfile() return "Default" end
+--- Ignore profile callback registration in this fixture.
+function SlackHacks.db.RegisterCallback() end
 SlackHacks.Self = SlackHacks
 local notices = {}
 --- Record user-facing warnings.
@@ -999,7 +1008,7 @@ do
   copies = collectGroups()
   for _, copy in ipairs(copies) do
     assert(copy.statusKey == (copy.auctionEligible and base or variant)
-      and copy.statusContext.bag == profile and #copy.statusContext.entries == 1,
+      and copy.statusContext.bag == upvalue(collectGroups, "settings")() and #copy.statusContext.entries == 1,
       "Each copy must carry its own effective flag and live location")
   end
   profile.auctionItems[base], profile.protectedItems[variant], profile.auctionIneligibleOverrides[variant] = nil, nil, nil

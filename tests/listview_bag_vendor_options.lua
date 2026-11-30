@@ -7,6 +7,15 @@ local profile = {
 }
 local retail, forever = false, true
 SlackHacks = setmetatable({ db = { profile = { listviewBag = profile } } }, { __index = _G })
+-- Keep the existing fixture's profile and character data aliased for workflow tests.
+profile.mailByProfile = { Default = profile }
+SlackHacks.db.char = { listviewBag = profile }
+SlackHacks.db.sv = { char = { Test = SlackHacks.db.char } }
+--- Return the fixture's active profile.
+---@return string profileName Profile name.
+function SlackHacks.db:GetCurrentProfile() return "Default" end
+--- Ignore profile callback registration in this fixture.
+function SlackHacks.db.RegisterCallback() end
 SlackHacks.Self = SlackHacks
 Enum = { ItemClass = {}, ItemQuality = { Common = 1 } }
 UIParent = {}
@@ -92,7 +101,7 @@ function module:Refresh() refreshes = refreshes + 1 end
 ---@return string version
 function SlackHacks.getAddonVersion() return "test" end
 SlackHacks.Talents = { MAX_SPECS = 0 }
-SlackHacks.db.char = { mounts = { enabled = false, defaults = {}, situations = {} } }
+SlackHacks.db.char.mounts = { enabled = false, defaults = {}, situations = {} }
 assert(loadfile("Mounts.lua"))()
 SlackHacks.Enum = { SelfVendorMode = {
   FLASK = 1, OIL = 2, AUGMENT_RUNES = 3, VANTUS_RUNE = 4, CONSUMABLES = 5, AUGMENTS = 6,
@@ -297,6 +306,11 @@ args[optionKey(variant)].args.remove.func()
 assert(not profile.trashItems[variant] and profile.trashItems[exactKey],
   "Removing one copy's flag must not remove the other")
 refreshes = 0
+--- Invoke callbacks as Blizzard's securecallfunction does in the test environment.
+---@param callback function Callback to invoke.
+---@param ... any Callback arguments.
+---@return any result Callback result.
+function securecallfunction(callback, ...) return callback(...) end
 assert(loadfile("Libs/Ace3/LibStub/LibStub.lua"))()
 assert(loadfile("Libs/Ace3/CallbackHandler-1.0/CallbackHandler-1.0.lua"))()
 assert(loadfile("Libs/Ace3/AceConfig-3.0/AceConfigRegistry-3.0/AceConfigRegistry-3.0.lua"))()
@@ -308,7 +322,12 @@ registry:GetOptionsTable("VendorItems", "dialog", "Test-1.0")
 local otherProfile = { trashItems = { other = { name = "Uncached" } } }
 SlackHacks.db.profile.listviewBag = otherProfile
 local otherArgs = registry:GetOptionsTable("VendorItems", "dialog", "Test-1.0").args
-assert(otherArgs[optionKey("other")] and not otherArgs[optionKey(key)], "Options must follow profile changes")
+assert(not otherArgs[optionKey("other")] and otherArgs[optionKey(exactKey)],
+  "Options must retain the current character's flags across profile changes")
+SlackHacks.db.char.listviewBag = otherProfile
+otherArgs = registry:GetOptionsTable("VendorItems", "dialog", "Test-1.0").args
+assert(otherArgs[optionKey("other")] and not otherArgs[optionKey(exactKey)], "Options must follow character changes")
+SlackHacks.db.char.listviewBag = profile
 SlackHacks.db.profile.listviewBag = profile
 args = registry:GetOptionsTable("VendorItems", "dialog", "Test-1.0").args
 args[optionKey("old")].args.remove.func()
@@ -834,6 +853,14 @@ assert(not savedBag.categoryFilters.special and savedBag.trashItems.retained
   and not savedBag.essentialItems.arrows and not savedBag.essentialItems.soulShards
   and not savedBag.autoDepositBankItems,
   "Existing profiles must keep auto-deposit disabled by default")
+local characterFlags = SlackHacks.db.char.listviewBag
+characterFlags.protectedItems.characterOnly = { name = "Protected" }
+characterFlags.mailByProfile.Default = { mailAssignments = { characterOnly = 3 }, mailQueues = {} }
+SlackHacks.db:SetProfile("Another")
+assert(SlackHacks.db.char.listviewBag.protectedItems.characterOnly
+  and not SlackHacks.db.profile.listviewBag.protectedItems,
+  "Real AceDB must retain character flags across profile switches without creating shared defaults")
+SlackHacks.db:SetProfile("Default")
 local persistedOptions = getOptions().args.inventory.args.listviewBag.args.essentials.args
 assert(persistedOptions["item:6948"].get(), "Existing profiles must keep built-in Essentials enabled")
 persistedOptions["item:6948"].set(nil, false)
@@ -844,8 +871,29 @@ SlackHacks.db = aceDB:New(saved, SlackHacks.dbDefaults, true)
 savedBag = SlackHacks.db.profile.listviewBag
 assert(savedBag.essentialItems[6948] == false and savedBag.essentialItems.arrows
   and savedBag.customEssentialItems[100].link == "healing-link"
-  and not savedBag.categoryFilters.special and savedBag.trashItems.retained,
+  and not savedBag.categoryFilters.special and savedBag.trashItems.retained
+  and SlackHacks.db.char.listviewBag.protectedItems.characterOnly
+  and SlackHacks.db.char.listviewBag.mailByProfile.Default.mailAssignments.characterOnly == 3,
   "Custom settings must persist across logout without changing existing profile settings")
+SlackHacks.db.RegisterCallback(module, "OnProfileReset", "OnRecipientProfileReset")
+SlackHacks.db.RegisterCallback(module, "OnProfileCopied", "OnRecipientProfileReset")
+SlackHacks.db.RegisterCallback(module, "OnProfileDeleted", "OnRecipientProfileReset")
+local savedFlags = SlackHacks.db.char.listviewBag
+savedFlags.mailByProfile.Another = { mailAssignments = { characterOnly = 4 }, mailQueues = {} }
+saved.char["Other - Realm"] = { listviewBag = { mailByProfile = {
+  Default = { mailAssignments = { other = 3 } }, Another = { mailAssignments = { other = 4 } },
+} } }
+SlackHacks.db:ResetProfile()
+assert(not savedFlags.mailByProfile.Default and not saved.char["Other - Realm"].listviewBag.mailByProfile.Default
+  and savedFlags.mailByProfile.Another and savedFlags.protectedItems.characterOnly,
+  "Resetting a profile must clear only its mail associations for all characters")
+savedFlags.mailByProfile.Default = { mailAssignments = { characterOnly = 3 } }
+SlackHacks.db:CopyProfile("Another")
+assert(not savedFlags.mailByProfile.Default and savedFlags.mailByProfile.Another,
+  "Copying a profile must invalidate the destination's mail associations")
+SlackHacks.db:DeleteProfile("Another")
+assert(not savedFlags.mailByProfile.Another and not saved.char["Other - Realm"].listviewBag.mailByProfile.Another,
+  "Deleting a profile must clear its associations for every character")
 SlackHacks.db = oldDB
 
 -- Exercise the production startup block before AceDB fills defaults, including already-current v18 saves.

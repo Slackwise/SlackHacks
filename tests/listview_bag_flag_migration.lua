@@ -64,8 +64,8 @@ local function checkProfile(profile)
   end
 end
 
-assert(addon.CONFIG_VERSION == 19 and addon.CONFIG_VERSION_RELEASES[18] == 38
-  and addon.CONFIG_VERSION_RELEASES[19] == 39)
+assert(addon.CONFIG_VERSION == 20 and addon.CONFIG_VERSION_RELEASES[18] == 38
+  and addon.CONFIG_VERSION_RELEASES[19] == 39 and addon.CONFIG_VERSION_RELEASES[20] == 45)
 for _, version in ipairs({ 0, 15 }) do
   local active, other, detached = makeProfile(), makeProfile(), makeProfile()
   addon.db = {
@@ -75,7 +75,7 @@ for _, version in ipairs({ 0, 15 }) do
     profile = detached,
   }
   addon.migrateConfig()
-  assert(addon.db.global.configVersion == 19)
+  assert(addon.db.global.configVersion == 20)
   assert(detached.inventoryLog.enabled == false and detached.inventoryLog.entriesToKeep == 3000
     and #addon.db.char.inventoryLog.entries == 0)
   checkProfile(active)
@@ -109,7 +109,7 @@ local optedIn = { inventory = { inventoryLogEnabled = true },
 addon.db = { global = { configVersion = 17 }, char = activeCharacter, profile = oldProfile,
   profiles = { Default = oldProfile, Other = optedIn }, sv = { char = { One = activeCharacter, Two = otherCharacter } } }
 addon.migrateConfig()
-assert(addon.db.global.configVersion == 19 and oldProfile.inventoryLog.enabled == false
+assert(addon.db.global.configVersion == 20 and oldProfile.inventoryLog.enabled == false
   and oldProfile.inventory.autoRepair and oldProfile.inventory.autoSellGreyItems and optedIn.inventoryLog.enabled
   and optedIn.inventory.inventoryLogEnabled == nil,
   "The ledger migration must preserve existing inventory preferences and explicit opt-in")
@@ -219,13 +219,19 @@ do
   active.listviewBag.protectedItems = { new = true }
   addon.migrateConfig()
   assert(active.listviewBag.protectedItems.new, "A current config must not clear newly assigned flags.")
-  local development = linkedProfile()
-  addon.db = { global = { configVersion = 19 }, profile = development, char = {} }
+  local development, inactive = linkedProfile(), linkedProfile()
+  local character = { listviewBag = { protectedItems = { retained = true } }, other = true }
+  addon.db = { global = { configVersion = 19, listviewBagFlagResetVersion = 19,
+    listviewBagOpeningVersion = 19 }, profile = development, profiles = { Default = development, Other = inactive },
+    char = character, sv = { char = { One = character } } }
   addon.migrateConfig()
   checkProfile(development)
-  development.listviewBag.protectedItems = { new = true }
+  checkProfile(inactive)
+  assert(character.listviewBag.protectedItems.retained and character.other,
+    "The reset must preserve unrelated character data")
+  character.listviewBag.protectedItems.new = true
   addon.migrateConfig()
-  assert(development.listviewBag.protectedItems.new,
+  assert(character.listviewBag.protectedItems.new and inactive.listviewBag.protectedItems == nil,
     "An already-v19 development save must be cleared exactly once.")
 end
 -- Preserve the former replacement choice in every profile, including already-v19 development saves.
@@ -240,7 +246,7 @@ do
     and on.listviewBag.interactions.bank and on.listviewBag.interactions.auction and on.listviewBag.interactions.mail
     and on.listviewBag.clicks.all
     and on.listviewBag.bagBindings.backpack and on.listviewBag.bagBindings.allBags
-    and on.listviewBag.showListviewBag == nil and on.listviewBag.protectedItems.keep)
+    and on.listviewBag.showListviewBag == nil and on.listviewBag.protectedItems == nil)
   for _, profile in ipairs({ off, implicitOff }) do
     local bag = profile.listviewBag
     assert(not bag.interactions.all and not bag.interactions.vendor and not bag.interactions.bank
@@ -250,7 +256,76 @@ do
   end
   on.listviewBag.clicks.all = false
   addon.migrateConfig()
-  assert(not on.listviewBag.clicks.all and on.listviewBag.protectedItems.keep,
+  assert(not on.listviewBag.clicks.all and on.listviewBag.protectedItems == nil,
     "Already-migrated choices and flags must not be reset.")
+end
+-- Verify the reset against AceDB's materialized defaults and saved-variable reload.
+do
+  LibStub = nil
+  assert(loadfile("Libs\\Ace3\\LibStub\\LibStub.lua"))()
+  assert(loadfile("Libs\\Ace3\\CallbackHandler-1.0\\CallbackHandler-1.0.lua"))()
+  --- Return the fixture faction.
+  ---@return string faction Faction name.
+  UnitFactionGroup = function() return "Alliance" end
+  --- Return the fixture locale.
+  ---@return string locale Locale name.
+  GetLocale = function() return "enUS" end
+  --- Return the fixture class.
+  ---@return string name Class name.
+  ---@return string token Class token.
+  UnitClass = function() return "Mage", "MAGE" end
+  --- Return the fixture race.
+  ---@return string name Race name.
+  ---@return string token Race token.
+  UnitRace = function() return "Human", "Human" end
+  --- Return the fixture realm.
+  ---@return string realm Realm name.
+  GetRealmName = function() return "Realm" end
+  --- Return the fixture character name.
+  ---@return string name Character name.
+  UnitNameUnmodified = function() return "Player" end
+  --- Return the fixture region name.
+  ---@return string region Region name.
+  GetCurrentRegionName = function() return "US" end
+  --- Return the fixture region ID.
+  ---@return number region Region ID.
+  GetCurrentRegion = function() return 1 end
+  strlenutf8 = string.len
+  local frame = { scripts = {}, RegisterEvent = function() end }
+  --- Capture the AceDB logout handler.
+  ---@param event string Script name.
+  ---@param handler function Script handler.
+  function frame:SetScript(event, handler) self.scripts[event] = handler end
+  --- Supply the AceDB event frame.
+  ---@return table frame Event fixture.
+  CreateFrame = function() return frame end
+  assert(loadfile("Libs\\Ace3\\AceDB-3.0\\AceDB-3.0.lua"))()
+  local saved = { global = { configVersion = 19, listviewBagFlagResetVersion = 19,
+    listviewBagOpeningVersion = 19 }, profiles = { Default = makeProfile(), Other = makeProfile() },
+    char = { ["Player - Realm"] = { unrelated = true } } }
+  local defaults = { char = { listviewBag = { protectedItems = {}, mailByProfile = {} } },
+    profile = { listviewBag = { enabled = true, mailRecipients = {} } }, global = {} }
+  local aceDB = LibStub("AceDB-3.0")
+  addon.db = aceDB:New(saved, defaults, true)
+  local activeBag = addon.db.profile.listviewBag
+  local flags = addon.db.char.listviewBag
+  addon.migrateConfig()
+  checkProfile(saved.profiles.Default)
+  checkProfile(saved.profiles.Other)
+  assert(flags and addon.db.char.unrelated and activeBag.mailRecipients[3],
+    "Materialized defaults must not interfere with the reset")
+  flags.protectedItems.new = true
+  flags.mailByProfile.Default = { mailAssignments = { new = 3 }, mailQueues = {} }
+  addon.db:SetProfile("Other")
+  assert(addon.db.char.listviewBag.protectedItems.new and addon.db.profile.listviewBag.mailRecipients[3],
+    "Character flags must survive an AceDB profile switch")
+  frame.scripts.OnEvent(frame, "PLAYER_LOGOUT")
+  addon.db = aceDB:New(saved, defaults, true)
+  addon.migrateConfig()
+  assert(addon.db.char.listviewBag.protectedItems.new
+    and addon.db.char.listviewBag.mailByProfile.Default.mailAssignments.new == 3
+    and not rawget(saved.profiles.Default.listviewBag, "protectedItems")
+    and not rawget(saved.profiles.Other.listviewBag, "protectedItems"),
+    "Reload must retain new character flags and leave old profile flags deleted")
 end
 print("Listview bag flag migration tests passed")

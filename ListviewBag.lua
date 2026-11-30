@@ -316,10 +316,81 @@ function module:MigrateLegacyMailAmounts(bag)
   if not next(amounts) then bag.mailAmounts = nil end
 end
 
---- Return bag settings, initializing optional status lists in older profiles.
----@return table settings Current profile's bag settings.
+-- A stable context keeps asynchronous actions tied to their profile while flag data belongs to the character.
+local bagState = {
+  fields = {
+    protectedItems = true, trashItems = true, trashItemsOnce = true,
+    auctionItems = true, auctionItemsOnce = true, auctionIneligibleOverrides = true,
+    bankItems = true, bankItemsOnce = true, mailItems = true,
+  },
+}
+
+--- Return current-character flags independently of the selected profile.
+---@return table flags Saved character flag data.
+function module:GetCharacterFlags()
+  return db.char.listviewBag
+end
+
+--- Clear profile-scoped recipient assignments after a recipient list is replaced or deleted.
+---@param event string AceDB callback event.
+---@param database table AceDB database.
+---@param profileName string|nil Deleted or copied profile name.
+function module:OnRecipientProfileReset(event, database, profileName)
+  local name = event == "OnProfileDeleted" and profileName or database:GetCurrentProfile()
+  for _, character in pairs(database.sv and database.sv.char or {}) do
+    local flags = rawget(character, "listviewBag")
+    local profiles = type(flags) == "table" and rawget(flags, "mailByProfile")
+    if type(profiles) == "table" then profiles[name] = nil end
+  end
+  bagState.profile = nil
+end
+
+--- Check whether another profile still has a mail assignment for an item.
+---@param key string Item flag key.
+---@return boolean assigned Whether a remembered recipient or queued item remains.
+function bagState.hasMailAssignment(key)
+  for _, mail in pairs(module:GetCharacterFlags().mailByProfile or {}) do
+    if mail.mailAssignments and mail.mailAssignments[key]
+      or mail.mailQueues and mail.mailQueues[key] and #mail.mailQueues[key] > 0 then return true end
+  end
+  return false
+end
+
+--- Return a stable view combining profile preferences with character-owned flags.
+---@return table settings Current profile and character bag context.
 local function settings()
-  local listviewSettings = db.profile.listviewBag
+  local profile, character = db.profile.listviewBag, module:GetCharacterFlags()
+  local profileName = db:GetCurrentProfile()
+  if bagState.profile ~= profile or bagState.character ~= character or bagState.profileName ~= profileName then
+    character.mailByProfile = character.mailByProfile or {}
+    local mail = character.mailByProfile[profileName]
+    if not mail then
+      mail = { mailAssignments = {}, mailQueues = {} }
+      character.mailByProfile[profileName] = mail
+    end
+    bagState.profile, bagState.character, bagState.profileName = profile, character, profileName
+    bagState.view = setmetatable({}, {
+      --- Read a flag, profile-specific mail assignment, or normal profile preference.
+      ---@param _ table Bag context.
+      ---@param key string Setting name.
+      ---@return any value Setting value.
+      __index = function(_, key)
+        if bagState.fields[key] then return character[key] end
+        if key == "mailAssignments" or key == "mailQueues" then return mail[key] end
+        return profile[key]
+      end,
+      --- Write to the owning saved-variable scope.
+      ---@param _ table Bag context.
+      ---@param key string Setting name.
+      ---@param value any Setting value.
+      __newindex = function(_, key, value)
+        if bagState.fields[key] then character[key] = value
+        elseif key == "mailAssignments" or key == "mailQueues" then mail[key] = value
+        else profile[key] = value end
+      end,
+    })
+  end
+  local listviewSettings = bagState.view
   for _, status in ipairs(ITEM_STATUSES) do
     listviewSettings[status.field] = listviewSettings[status.field] or {}
     if status.onceField then listviewSettings[status.onceField] = listviewSettings[status.onceField] or {} end
@@ -329,8 +400,6 @@ local function settings()
   listviewSettings.categoryFilters = listviewSettings.categoryFilters or {}
   listviewSettings.mailRecipients = listviewSettings.mailRecipients or {}
   listviewSettings.mailAssignments = listviewSettings.mailAssignments or {}
-  -- Development builds may already have config v16, so also migrate on profile access.
-  module:MigrateLegacyMailAmounts(listviewSettings)
   listviewSettings.mailQueues = listviewSettings.mailQueues or {}
   listviewSettings.auctionIneligibleOverrides = listviewSettings.auctionIneligibleOverrides or {}
   listviewSettings.essentialItems = listviewSettings.essentialItems or {}
@@ -1639,8 +1708,10 @@ local function setItemStatus(key, statusInfo, selected, context, flagMode, onlyJ
           end
         end
         if not soulbound then
-          listviewSettings.mailAssignments[variant] = listviewSettings.mailAssignments[context.baseKey]
-          listviewSettings.mailQueues[variant] = listviewSettings.mailQueues[context.baseKey]
+          for _, mail in pairs(module:GetCharacterFlags().mailByProfile) do
+            if mail.mailAssignments then mail.mailAssignments[variant] = mail.mailAssignments[context.baseKey] end
+            if mail.mailQueues then mail.mailQueues[variant] = mail.mailQueues[context.baseKey] end
+          end
         end
         listviewSettings.auctionIneligibleOverrides[variant] = true
       end
@@ -1654,10 +1725,10 @@ local function setItemStatus(key, statusInfo, selected, context, flagMode, onlyJ
     listviewSettings.trashItems[variantKey] = nil
     listviewSettings.trashItemsOnce[variantKey] = nil
   end
-  listviewSettings.mailAssignments[key] = nil
-  listviewSettings.mailQueues[key] = nil
-  local legacy = rawget(listviewSettings, "mailAmounts")
-  if type(legacy) == "table" then legacy[key] = nil end
+  for _, mail in pairs(module:GetCharacterFlags().mailByProfile) do
+    if mail.mailAssignments then mail.mailAssignments[key] = nil end
+    if mail.mailQueues then mail.mailQueues[key] = nil end
+  end
   if selected and selected.onceField and flagMode == "once" then
     local flagKey = selected == ITEM_STATUSES[1] and variantKey or key
     listviewSettings[selected.onceField][flagKey] = statusInfo
@@ -2198,16 +2269,24 @@ end
 ---@param id number Recipient identifier.
 local function deleteMailRecipient(bag, id)
   bag.mailRecipients[id] = nil
-  for key, recipientID in pairs(bag.mailAssignments) do
-    if recipientID == id then bag.mailAssignments[key] = nil end
-  end
-  for key, queue in pairs(bag.mailQueues) do
-    for index = #queue, 1, -1 do
-      if queue[index].recipient == id then table.remove(queue, index) end
+  local name = db:GetCurrentProfile()
+  for _, character in pairs(db.sv and db.sv.char or {}) do
+    local flags = rawget(character, "listviewBag")
+    local profiles = type(flags) == "table" and rawget(flags, "mailByProfile")
+    local mail = type(profiles) == "table" and profiles[name]
+    if mail then
+      for key, recipientID in pairs(mail.mailAssignments or {}) do
+        if recipientID == id then mail.mailAssignments[key] = nil end
+      end
+      for key, queue in pairs(mail.mailQueues or {}) do
+        for index = #queue, 1, -1 do
+          if queue[index].recipient == id then table.remove(queue, index) end
+        end
+        if #queue == 0 then mail.mailQueues[key] = nil end
+      end
     end
-    refreshMailSendButton()
-    if #queue == 0 then bag.mailQueues[key] = nil end
   end
+  refreshMailSendButton()
 end
 
 --- Apply a recipient and optional one-time quantity after validating the open selection.
@@ -2238,8 +2317,10 @@ local function applyMailChoice(picker, choice, amount)
     -- Move finite queues instead of duplicating them when a shared Mail flag is separated.
     bag.auctionIneligibleOverrides[variant] = true
     bag.mailItems[variant] = bag.mailItems[key]
-    bag.mailAssignments[variant] = bag.mailAssignments[key]
-    bag.mailQueues[variant], bag.mailQueues[key] = bag.mailQueues[key], nil
+    for _, mail in pairs(module:GetCharacterFlags().mailByProfile) do
+      if mail.mailAssignments then mail.mailAssignments[variant] = mail.mailAssignments[key] end
+      if mail.mailQueues then mail.mailQueues[variant], mail.mailQueues[key] = mail.mailQueues[key], nil end
+    end
     key = variant
   elseif status ~= ITEM_STATUSES[5] then
     key = setItemStatus(key, choice.statusInfo, ITEM_STATUSES[5], choice.context)
@@ -5458,6 +5539,9 @@ end
 --=====================================================================
 
 function module:OnInitialize()
+  db.RegisterCallback(self, "OnProfileReset", "OnRecipientProfileReset")
+  db.RegisterCallback(self, "OnProfileCopied", "OnRecipientProfileReset")
+  db.RegisterCallback(self, "OnProfileDeleted", "OnRecipientProfileReset")
   bagOpening.hookBagButtons()
   bagOpening.hookInteractionBagOpen()
   installBagMenuOptions()
@@ -5683,7 +5767,7 @@ function module:OnMailSendSuccess()
           table.remove(queue, 1)
           if #queue == 0 then
             bag.mailQueues[item.statusKey] = nil
-            if not bag.mailAssignments[item.statusKey] then bag.mailItems[item.statusKey] = nil end
+            if not bagState.hasMailAssignment(item.statusKey) then bag.mailItems[item.statusKey] = nil end
           end
         end
         changed = true
