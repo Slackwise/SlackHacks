@@ -1215,25 +1215,31 @@ assert(bagFrame.shown, "An individually selected interaction must suppress its n
 profile.interactions.vendor = false
 MerchantFrame = nil
 
-local nativeAllBagsToggle
+local nativeBagToggles = {}
 --- Stand in for Blizzard's all-bags toggle.
 ToggleAllBags = function() end
---- Capture the native toggle's secure post-hook.
+--- Stand in for Blizzard's backpack toggle.
+ToggleBackpack = function() end
+--- Capture the native toggles' secure post-hooks.
 ---@param name string Hooked function name.
 ---@param callback function Post-hook.
 function hooksecurefunc(name, callback)
-  assert(name == "ToggleAllBags")
-  nativeAllBagsToggle = callback
+  assert(name == "ToggleAllBags" or name == "ToggleBackpack")
+  assert(not nativeBagToggles[name], "Native toggle hooks must only be installed once")
+  nativeBagToggles[name] = callback
 end
-bagOpening.hookNativeAllBagsToggle()
-bagFrame.shown, suppressed = true, true
-nativeAllBagsToggle()
-assert(bagFrame.shown and not suppressed,
-  "An unoverridden all-bags toggle must restore native bags without closing the list")
-profile.enabled, suppressed = false, true
-nativeAllBagsToggle()
-assert(suppressed, "Native toggles must not alter bag visibility when the module is disabled")
-profile.enabled = true
+bagOpening.hookNativeBagToggles()
+bagOpening.hookNativeBagToggles()
+for _, toggle in pairs(nativeBagToggles) do
+  bagFrame.shown, suppressed = true, true
+  toggle()
+  assert(bagFrame.shown and not suppressed,
+    "An unoverridden bag toggle must restore native bags without closing the list")
+  profile.enabled, suppressed = false, true
+  toggle()
+  assert(suppressed, "Native toggles must not alter bag visibility when the module is disabled")
+  profile.enabled = true
+end
 
 local cursor, modified, quickMode
 function GetCursorInfo() return cursor end
@@ -1258,6 +1264,7 @@ bagOpening.hookBagButtons()
 ---@param button table Native button.
 local function click(button)
   button.hooks.OnMouseDown(button, "LeftButton")
+  if button == MainMenuBarBackpackButton then nativeBagToggles.ToggleBackpack() end
   button.hooks.OnClick(button, "LeftButton")
 end
 for _, button in ipairs({ MainMenuBarBackpackButton, CharacterReagentBag0Slot, CharacterBag1Slot, CharacterBag2Slot }) do

@@ -6,7 +6,7 @@
 
 #### ListviewBag
 - Item flags are now per character. Existing flags and mail queues are cleared; reflag items, including protected items, before automatic selling.
-- Fixed the native all-bags shortcut opening invisible bags after a Listview Bag click.
+- Fixed the native backpack and all-bags shortcuts opening invisible bags after a Listview Bag click.
 
 ## v44
 

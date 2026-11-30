@@ -5071,15 +5071,17 @@ function bagOpening.hookInteractionBagOpen()
   end)
 end
 
---- Restore native bags after Blizzard handles an unoverridden all-bags shortcut.
-function bagOpening.hookNativeAllBagsToggle()
-  if bagOpening.allBagsToggleHookInstalled or not _G.ToggleAllBags then return end
-  bagOpening.allBagsToggleHookInstalled = true
+--- Restore native bags after Blizzard handles an unoverridden bag shortcut.
+function bagOpening.hookNativeBagToggles()
+  if bagOpening.nativeBagToggleHooksInstalled or not _G.ToggleAllBags or not _G.ToggleBackpack then return end
+  bagOpening.nativeBagToggleHooksInstalled = true
   -- Native toggles can reuse a shown frame without firing BAG_OPEN, leaving it under the hidden parent.
   --- Restore the frames after Blizzard finishes its toggle.
-  hooksecurefunc("ToggleAllBags", function()
+  local function restoreNativeBags()
     if not openingDefaultBags and isModuleEnabled() then showDefaultBags() end
-  end)
+  end
+  hooksecurefunc("ToggleAllBags", restoreNativeBags)
+  hooksecurefunc("ToggleBackpack", restoreNativeBags)
 end
 
 --- Hook physical bag clicks, not the same native functions invoked by unoverridden keybindings.
@@ -5555,7 +5557,7 @@ function module:OnInitialize()
   db.RegisterCallback(self, "OnProfileDeleted", "OnRecipientProfileReset")
   bagOpening.hookBagButtons()
   bagOpening.hookInteractionBagOpen()
-  bagOpening.hookNativeAllBagsToggle()
+  bagOpening.hookNativeBagToggles()
   installBagMenuOptions()
   if not isModuleEnabled() then
     self:SetEnabledState(false)
@@ -5570,7 +5572,7 @@ function module:OnEnable()
   installBagMenuOptions()
   bagOpening.hookBagButtons()
   bagOpening.hookInteractionBagOpen()
-  bagOpening.hookNativeAllBagsToggle()
+  bagOpening.hookNativeBagToggles()
   buildFrame()
   merchantOpen = MerchantFrame and MerchantFrame:IsShown() or false
   mailOpen = MailFrame and MailFrame:IsShown() or false
