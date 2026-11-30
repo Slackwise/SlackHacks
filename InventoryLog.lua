@@ -508,24 +508,43 @@ function module:OnCursorChanged()
   self:QueueReconcile()
 end
 
+--- Report whether Blizzard has restricted a value in tainted addon execution.
+---@param value any Native API value.
+---@return boolean secret Whether the value is secret.
+local function isSecret(value)
+  return _G.issecretvalue and _G.issecretvalue(value) or false
+end
+
+--- Resolve a verified, non-secret unit name for a corpse GUID.
+---@param unit string|nil Native unit token.
+---@param guid string Corpse GUID.
+---@return string|nil name Verified unit name, when accessible.
+local function lootUnitName(unit, guid)
+  if isSecret(unit) or not unit then return nil end
+  local unitGUID = UnitGUID(unit)
+  if isSecret(unitGUID) or unitGUID ~= guid then return nil end
+  local name = UnitName(unit)
+  if isSecret(name) or not name or name == "" then return nil end
+  return name
+end
+
 --- Resolve actual corpse GUIDs to available native unit names without guessing from the current target.
 ---@param sources table Alternating source GUIDs and quantities from GetLootSourceInfo.
 ---@return string|nil name Source names, or nil when any source cannot be identified.
 local function lootSourceName(sources)
   local names, seen = {}, {}
   for index = 1, #sources, 2 do
-    local guid, name = sources[index]
+    local guid = sources[index]
+    if isSecret(guid) or type(guid) ~= "string" then return nil end
     local unit = UnitTokenFromGUID and UnitTokenFromGUID(guid)
-    if unit and UnitGUID(unit) == guid then name = UnitName(unit) end
-    if not name or name == "" then
+    local name = lootUnitName(unit, guid)
+    if not name then
       for _, token in ipairs({ "target", "mouseover", "focus" }) do
-        if UnitGUID(token) == guid then
-          name = UnitName(token)
-          if name and name ~= "" then break end
-        end
+        name = lootUnitName(token, guid)
+        if name then break end
       end
     end
-    if not name or name == "" then return nil end
+    if not name then return nil end
     if not seen[name] then names[#names + 1], seen[name] = name, true end
   end
   return #names > 0 and table.concat(names, ", ") or nil
@@ -560,8 +579,13 @@ function module:OnLootOpened(event)
         local corpses = true
         local nodes = true
         for i = 1, #sources, 2 do
-          if not sources[i]:match("^Creature%-") then corpses = false end
-          if not sources[i]:match("^GameObject%-") then nodes = false end
+          local guid = sources[i]
+          if isSecret(guid) or type(guid) ~= "string" then
+            corpses, nodes = false, false
+            break
+          end
+          if not guid:match("^Creature%-") then corpses = false end
+          if not guid:match("^GameObject%-") then nodes = false end
         end
         if gatheringUntil and gatheringUntil >= GetTime()
           and ((gatheringKind == 8613 and corpses) or (gatheringKind ~= 8613 and nodes)) then
