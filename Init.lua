@@ -923,6 +923,8 @@ end
 --Event Handlers
 --- Initialize saved settings, options, and native integrations.
 function Self:OnInitialize()
+  -- A missing module is a load failure, not corrupt saved data; never reset settings for it.
+  assert(Self.InventoryLog, "Inventory Log failed to load; saved settings were not reset.")
   -- true = share one "Default" profile across all characters instead of a per-character profile
   local ok, err = pcall(function()
     -- Convert legacy opt-in before AceDB materializes enabled=false, so saved choices remain distinguishable.
