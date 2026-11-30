@@ -454,6 +454,14 @@ function gui:Create(kind)
   local function noop() end
   widget.OnAcquire, widget.SetHeight, widget.SetLayout, widget.SetRelativeWidth = noop, noop, noop, noop
   widget.SetFullWidth, widget.SetAutoAdjustHeight, widget.SetStatusTable = noop, noop, noop
+  widget.frame = { scripts = {} }
+  --- Records whether the frame accepts mouse input.
+  ---@param enabled boolean Mouse input enabled.
+  function widget.frame:EnableMouse(enabled) self.mouseEnabled = enabled end
+  --- Records a frame script.
+  ---@param name string Script name.
+  ---@param callback function|nil Script callback.
+  function widget.frame:SetScript(name, callback) self.scripts[name] = callback end
   --- Captures child widgets.
   ---@param child table Child widget.
   function widget:AddChild(child) self.children[#self.children + 1] = child end
@@ -598,10 +606,38 @@ widget:SetList(list.values())
 widget:SetValue(list.get())
 widget:SetDisabled(false)
 assert(#widget.children[1].children == 2 and widget.children[2].children[4].disabled)
+local firstBox = widget.children[1].children[1]
+assert(firstBox.kind == "InlineGroup")
+assert(firstBox.children[1].text:find("Edited", 1, true)
+  and firstBox.children[1].text:find("Swimming", 1, true)
+  and firstBox.children[1].text:find("In Party", 1, true))
+assert(widget.children[1].children[2].children[1].text:find("No conditions (always matches)", 1, true))
+settings.situations[1].conditions = {
+  flight = { flyable = true, nonflyable = true }, swimming = true,
+  location = { dungeon = true, raid = true }, group = { party = true, raid = true, allGuild = true },
+  pvp = { flagged = true, warmode = true }, weather = { rain = true }, time = { night = true },
+  specializations = { [101] = true, [999] = true }, equipment = { [10] = true }, outfits = { [20] = true },
+}
+widget:SetDisabled(false)
+local summary = widget.children[1].children[1].children[1].text
+for _, text in ipairs({
+  "Flight Area: Flyable Area or Non-Flyable Area", "Swimming", "Location: Dungeon or Raid",
+  "In Party or In Raid Group", "All Guild Group", "PvP Flagged: Flagged or War Mode",
+  "Weather: Rain", "Time of Day: Night", "Specializations: Spec 1 or Unavailable (999)",
+  "Equipment Sets: Set 10", "Transmog Outfit: Outfit",
+}) do assert(summary:find(text, 1, true), text) end
+C_Weather = nil
+widget:SetDisabled(false)
+assert(widget.children[1].children[1].children[1].text:find("Weather: Rain", 1, true))
+C_Weather = weatherAPI
 -- Wire the mock select callback as AceConfig does.
 widget:SetCallback("OnValueChanged", function(_, _, index) list.set(nil, index) end)
-widget.children[1].children[1]:Fire("OnClick")
+firstBox = widget.children[1].children[1]
+assert(firstBox.frame.mouseEnabled and firstBox.frame.scripts.OnMouseDown)
+firstBox.frame.scripts.OnMouseDown()
 assert(list.get() == 1)
+firstBox:Fire("OnRelease")
+assert(not firstBox.frame.mouseEnabled and not firstBox.frame.scripts.OnMouseDown)
 module:ConfirmDeleteSituation()
 assert(#settings.situations == 2)
 list.set(nil, 2)
