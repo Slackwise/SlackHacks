@@ -1201,6 +1201,13 @@ BINDINGS = {
           ]])
         },
         { 
+          "MELEE", "inv_misc_questionmark", multilineTrim([[
+            #showtooltip
+            /cast Mongoose Bite
+            /cast !Raptor Strike
+          ]])
+        },
+        { 
           "PET_CONTROL", "inv_misc_questionmark", multilineTrim([[
             /use [mod:alt,nopet] Call Pet;[mod:alt,pet] Mend Pet
             /petattack [nomod,harm,nodead]
@@ -1220,6 +1227,13 @@ BINDINGS = {
         {
           "PET_CURSOR", "inv_misc_questionmark", multilineTrim([[
             /petattack [harm, @mouseover]
+          ]])
+        },
+        {
+          "PET_ASSIST", "inv_misc_questionmark", multilineTrim([[
+            /assist pet
+            /startattack
+            /cast !Hunter's Mark
           ]])
         },
         { 
@@ -1288,11 +1302,12 @@ BINDINGS = {
       {"CTRL-Q",        "PET_MOVE", BT.MACRO},
       {"ALT-CTRL-Q",    "PET_TOGGLE", BT.MACRO},
       {"E",             "Wing Clip"},
+      {"CTRL-SHIFT-E",  "PET_ASSIST", BT.MACRO},
       {"CTRL-E",        "@TANK", BT.MACRO},
-      {"R",             "Raptor Strike"},
-      {"SHIFT-R",       "Mongoose Bite"},
+      {"R",             "MELEE", BT.MACRO},
+      {"SHIFT-R",       "Disengage"},
       {"CTRL-R",        "Immolation Trap"},
-      {"CTRL-SHIFT-R",  "Immolation Trap"},
+      {"CTRL-SHIFT-R",  "Explosive Trap"},
       {"ALT-R",         "BEAST", BT.MACRO},
       {"T",             "HAWK", BT.MACRO},
       {"SHIFT-T",       "Scorpid Sting"},
