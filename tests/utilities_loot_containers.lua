@@ -358,6 +358,7 @@ assert(#opened == 0 and not frame.shown)
 
 -- Real options callbacks preserve unrelated preferences and do not retroactively open inventory.
 addon.Talents = { MAX_SPECS = 0 }
+addon.MOUNT_ACTIONS = {}
 addon.Enum = { SelfVendorMode = { FLASK = 1, OIL = 2, AUGMENT_RUNES = 3,
   VANTUS_RUNE = 4, CONSUMABLES = 5, AUGMENTS = 6 } }
 addon.SELF_VENDOR_MODES = {}

@@ -92,6 +92,8 @@ function module:Refresh() refreshes = refreshes + 1 end
 ---@return string version
 function SlackHacks.getAddonVersion() return "test" end
 SlackHacks.Talents = { MAX_SPECS = 0 }
+SlackHacks.db.char = { mounts = { enabled = false, defaults = {}, situations = {} } }
+assert(loadfile("Mounts.lua"))()
 SlackHacks.Enum = { SelfVendorMode = {
   FLASK = 1, OIL = 2, AUGMENT_RUNES = 3, VANTUS_RUNE = 4, CONSUMABLES = 5, AUGMENTS = 6,
 } }

@@ -197,6 +197,7 @@ onRegistered(AddonCompartmentFrame, { text = "Late addon" })
 assert(queued == 1)
 
 SlackHacks.Self = SlackHacks
+SlackHacks.MOUNT_ACTIONS = {}
 SlackHacks.Talents = { MAX_SPECS = 0 }
 SlackHacks.Enum = { SelfVendorMode = {
   FLASK = 1, OIL = 2, AUGMENT_RUNES = 3, VANTUS_RUNE = 4, CONSUMABLES = 5, AUGMENTS = 6,

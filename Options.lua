@@ -17,6 +17,7 @@ dbDefaults = {
     },
   },
   char = {
+    mounts = { enabled = false, defaults = {}, situations = {} },
     inventoryLog = { entries = {}, actions = {}, bindings = {}, categories = {} },
     cache = {
       lastKnownGildedStashesRemaining = nil,
@@ -1418,9 +1419,12 @@ local function inventoryLogActionOptions()
   return actions
 end
 
---- Refresh dynamic inventory controls whenever AceConfig requests the options table.
+local bindingKeyOption
+
+--- Refresh dynamic inventory and mount controls whenever AceConfig requests the options table.
 ---@return table options The shared addon options table.
 local function getOptions()
+  options.args.mounts = Self.Mounts:GetOptions(bindingKeyOption)
   options.args.inventory.args.inventoryLog.args.actionsToLog.args = inventoryLogActionOptions()
   options.args.inventory.args.listviewBag.args.autoVendorItems.args =
     listviewFlagItemOptions("trashItems", "Junk")
@@ -1845,7 +1849,7 @@ end
 ---@param detail string|nil Additional explanation for this action.
 ---@param hidden function|nil Predicate for hiding this control.
 ---@return table option AceConfig keybinding option.
-local function bindingKeyOption(action, label, slot, order, unavailable, detail, hidden)
+bindingKeyOption = function(action, label, slot, order, unavailable, detail, hidden)
   return {
     name = label .. " - Key " .. slot,
     desc = (detail and detail .. " " or "") .. "Changes the game's saved binding. Press Escape while choosing a key to clear this slot. The game may reorder the remaining keys.",
@@ -1970,6 +1974,16 @@ addBindingOptions(keybindingOptions, "dialog", "Dialog", 200, {
   { "SLACKHACKS_TOGGLE_QUEST_AUTO_CLICK_FIRST_OPTION", "Toggle Auto-Click First Dialog Option" },
   { "EXTRAACTIONBUTTON1", "Extra Action", dialogBindingUnavailable, "Also changes the real Extra Action Button on Retail." }
 })
+local mountBindingEntries = {}
+for _, action in ipairs(MOUNT_ACTIONS) do
+  mountBindingEntries[#mountBindingEntries + 1] = {
+    action.binding, action.name,
+    --- Disables this control while the character's Mounts module is off.
+    ---@return boolean unavailable
+    function() return not db.char.mounts.enabled end,
+  }
+end
+addBindingOptions(keybindingOptions, "mounts", "Mounts", 250, mountBindingEntries)
 keybindingOptions.dialogKeybindingsHeader = { type = "header", name = "Dialog Keybindings", order = 300 }
 keybindingOptions.numberKeys = {
   name = "Keybind NPC Dialog Options to Number Keys",
@@ -5107,6 +5121,9 @@ options = {
 -- Called from OnInitialize, after all addon files/modules have loaded.
 function registerOptions()
   registerEssentialSearchControl()
+  Self.Mounts:RegisterSearchControl()
+  Self.Mounts:RegisterSituationControls()
+  options.args.mounts = Self.Mounts:GetOptions(bindingKeyOption)
   options.args.utilities.args.autoOpenLootContainers.args = Self.Utilities:GetLootContainerOptions()
   options.args.profiles = LibStub("AceDBOptions-3.0"):GetOptionsTable(Self.db)
   options.args.profiles.order = 1
