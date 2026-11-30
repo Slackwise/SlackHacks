@@ -2,12 +2,37 @@ setfenv(1, _G.SlackHacks)
 local module = Self:NewModule("InventoryLog", "AceEvent-3.0", "AceTimer-3.0", "AceHook-3.0")
 Self.InventoryLog = module
 
--- Keep saved action IDs stable while using clearer labels in the ledger and settings.
-local actionNames = { Mail = "Mail Received", Sent = "Mail Sent" }
+module.SOURCES = {
+  { id = "Loot", legacy = { "Looted" } },
+  { id = "Quest", legacy = { "Quest" } },
+  { id = "Gather", legacy = { "Gathered" } },
+  { id = "Vendor", legacy = { "Sold", "Purchased" } },
+  { id = "Auction House", legacy = { "Auctioned" } },
+  { id = "Mail", legacy = { "Mail", "Sent" } },
+  { id = "Bank", legacy = { "Banked", "Bank Withdrawn" } },
+  { id = "Guild Bank", legacy = { "Guild Banked", "Guild Bank Withdrawn" } },
+  { id = "Destroyed", legacy = { "Destroyed" } },
+  { id = "Trade", legacy = { "Traded" } },
+}
+
+-- Keep existing action IDs for saved history and filters; only their visible labels change.
+local actionDefinitions = {
+  { "Looted", "Looted", "Loot" }, { "Quest", "Quest", "Quest" }, { "Gathered", "Gathered", "Gather" },
+  { "Sold", "Sold", "Vendor" }, { "Purchased", "Purchased", "Vendor" },
+  { "Auctioned", "Auctioned", "Auction House" }, { "Auction", "Auction", "Auction House" },
+  { "Banked", "Deposited", "Bank" }, { "Bank Withdrawn", "Withdrawn", "Bank" },
+  { "Guild Banked", "Deposited (Guild)", "Guild Bank" },
+  { "Guild Bank Withdrawn", "Withdrawn (Guild)", "Guild Bank" },
+  { "Mail", "Received", "Mail" }, { "Sent", "Sent", "Mail" },
+  { "Destroyed", "Destroyed", "Destroyed" },
+  { "Traded", "Traded Away", "Trade" }, { "Trade Received", "Trade Received", "Trade" },
+}
+local actionNames, actionSources = {}, {}
 module.ACTIONS = {}
-for _, action in ipairs({ "Quest", "Looted", "Gathered", "Created", "Purchased", "Sold", "Auctioned", "Destroyed",
-  "Banked", "Bank Withdrawn", "Guild Banked", "Guild Bank Withdrawn", "Mail", "Sent", "Traded" }) do
-  module.ACTIONS[#module.ACTIONS + 1] = { id = action, name = actionNames[action] or action }
+for _, action in ipairs(actionDefinitions) do
+  local id, name, source = unpack(action)
+  actionNames[id], actionSources[id] = name, source
+  module.ACTIONS[#module.ACTIONS + 1] = { id = id, name = name }
 end
 
 local CORRELATION_SECONDS = 5
@@ -24,6 +49,13 @@ local legacyAuctionLink, legacyAuctionRequest, outgoingMailRecipient
 local lastCursorLink, gatheringUntil, gatheringKind, reconcileTimer
 local window
 local observing = false
+
+--- Identify auction-house attachments using the sender captured from the inbox.
+---@param sender string|nil Inbox sender.
+---@return boolean auction Whether the sender contains the requested Auction House name.
+local function isAuctionSender(sender)
+  return sender ~= nil and sender:lower():find("auction house", 1, true) ~= nil
+end
 
 --- Preserve explicit mail choices when splitting the former combined action into Mail and Sent.
 ---@param actions table Recording preferences or character display filters.
@@ -51,7 +83,34 @@ function module:MigrateProfileSettings(profile)
   migrateMailActions(config.actionsToLog)
 end
 
---- Migrate mail directions and retire removed ledger filters without losing character history.
+--- Preserve legacy recording choices when combining actions into source controls.
+---@param profile table Saved profile.
+function module:MigrateRecordingSources(profile)
+  local config = profile.inventoryLog
+  local sources = rawget(config, "sourcesToLog")
+  if not sources then
+    sources = {}
+    config.sourcesToLog = sources
+  end
+  if not rawget(config, "sourcesMigrated") then
+    local legacy = rawget(config, "actionsToLog") or {}
+    for _, source in ipairs(self.SOURCES) do
+      if rawget(sources, source.id) == nil then
+        local disabled = true
+        for _, action in ipairs(source.legacy) do
+          local choice = rawget(legacy, action)
+          if choice == nil and (action == "Mail" or action == "Sent") then choice = rawget(legacy, "Mailed") end
+          if choice ~= false then disabled = false; break end
+        end
+        if disabled then sources[source.id] = false end
+      end
+    end
+  end
+  -- AceDB can discard default-valued source tables; never reapply obsolete action choices afterward.
+  config.sourcesMigrated = true
+end
+
+--- Migrate identifiable mail and trade history and retire removed ledger filters.
 ---@param character table Saved character data, including earlier v38 development builds.
 function module:MigrateCharacterSettings(character)
   character.inventoryLog = character.inventoryLog or {}
@@ -60,8 +119,11 @@ function module:MigrateCharacterSettings(character)
     data[field] = data[field] or {}
   end
   data.categories.special = nil
-  data.actions.Unknown, data.actions.Used = nil, nil
+  data.actions.Unknown, data.actions.Used, data.actions.Created = nil, nil, nil
   migrateMailActions(data.actions)
+  if rawget(data.actions, "Trade Received") == nil then
+    data.actions["Trade Received"] = rawget(data.actions, "Traded")
+  end
   -- Resolve former Essentials through item metadata when the cache becomes available.
   for _, entry in ipairs(data.entries) do
     if entry.category == "special" then entry.category = nil end
@@ -69,6 +131,11 @@ function module:MigrateCharacterSettings(character)
       entry.action = entry.direction == 1 and "Mail" or "Sent"
       -- Older received entries never captured a sender; any legacy counterparty is not trustworthy.
       if entry.direction == 1 then entry.counterparty = nil end
+    elseif entry.action == "Traded" and entry.direction == 1 then
+      entry.action = "Trade Received"
+    elseif entry.action == "Mail" and isAuctionSender(entry.counterparty) then
+      entry.action = "Auction"
+      if rawget(data.actions, "Auction") == nil then data.actions.Auction = rawget(data.actions, "Mail") end
     end
   end
 end
@@ -77,6 +144,7 @@ end
 ---@return table config Active profile's logging preferences.
 function module:GetSettings()
   self:MigrateProfileSettings(Self.db.profile)
+  self:MigrateRecordingSources(Self.db.profile)
   return Self.db.profile.inventoryLog
 end
 
@@ -306,9 +374,10 @@ end
 function module:Record(item, action, count, direction, counterparty, details)
   if not observing or not self:IsLoggingEnabled() then return end
   -- Retired actions remain readable in saved history, but must never create new records.
-  if action == "Unknown" or action == "Used" then return end
+  local source = actionSources[action]
+  if not source then return end
   -- Suppress records, not action correlation, so later changes still use the correct baseline.
-  if self:GetSettings().actionsToLog[action] == false then return end
+  if self:GetSettings().sourcesToLog[source] == false then return end
   local category = item.classID and Self.ListviewBag:GetInventoryLogCategory(item) or item.category
   local entry = { timestamp = time(), link = item.link, itemID = item.itemID, icon = item.icon,
     name = item.name, binding = item.binding, category = category, stackSize = item.stackSize,
@@ -406,7 +475,7 @@ function module:OnAcquiredBagUpdate()
   if not observing or not self:IsLoggingEnabled() or not snapshot then return end
   local current
   for _, candidate in ipairs(pending) do
-    if (candidate.action == "Purchased" or candidate.action == "Created"
+    if (candidate.action == "Purchased" or candidate.action == "Auction"
       or (candidate.action == "Mail" and candidate.direction == 1))
       and candidate.remaining > 0 and candidate.expires >= GetTime() then
       current = current or readInventory()
@@ -713,27 +782,6 @@ function module:OnSpellSucceeded(event, unit, castGUID, spellID)
   end
 end
 
---- Correlate Blizzard's localized self-creation messages with confirmed inventory gains.
----@param event string Chat event.
----@param message string Native item creation or loot message.
-function module:OnItemCreated(event, message)
-  if not observing or not self:IsLoggingEnabled() then return end
-  local link = message:match("(|c%x+|Hitem:[^|]+|h.-|h|r)")
-    or message:match("(|Hitem:[^|]+|h.-|h)")
-  if not link then return end
-  local quantity
-  if message == LOOT_ITEM_CREATED_SELF:format(link) then
-    quantity = 1
-  else
-    -- Parse counts outside the hyperlink so digits in item IDs and item names cannot become quantities.
-    local first, last = message:find(link, 1, true)
-    quantity = tonumber((message:sub(1, first - 1) .. message:sub(last + 1)):match("%d+"))
-    if not quantity or quantity < 1 or message ~= LOOT_ITEM_CREATED_SELF_MULTIPLE:format(link, quantity) then return end
-  end
-  self:Expect("Created", link, quantity, 1)
-  self:OnAcquiredBagUpdate()
-end
-
 --- Record the actual item award rather than relying on reward-dialog data or turn-in ordering.
 ---@param event string Native reward event.
 ---@param questID number Quest that awarded the item.
@@ -752,7 +800,7 @@ function module:OnQuestLootReceived(event, questID, link, quantity)
     { questID = questID, questName = title })
   if not title and type(questID) == "number" and questID > 0 and C_QuestLog
     and C_QuestLog.RequestLoadQuestByID and questTitleRequests[questID] == nil
-    and self:GetSettings().actionsToLog.Quest ~= false then
+    and self:GetSettings().sourcesToLog.Quest ~= false then
     questTitleRequests[questID] = true
     C_QuestLog.RequestLoadQuestByID(questID)
   end
@@ -812,7 +860,7 @@ function module:OnInfoMessage(event, messageType, message)
   if not observing then return end
   if message ~= ERR_TRADE_COMPLETE then return end
   self:ConfirmTransfers("Traded", tradeItems.player or {}, -1, tradeItems.counterparty)
-  self:ConfirmTransfers("Traded", tradeItems.target or {}, 1, tradeItems.counterparty)
+  self:ConfirmTransfers("Trade Received", tradeItems.target or {}, 1, tradeItems.counterparty)
   tradeItems = {}
   self:QueueReconcile()
 end
@@ -1004,7 +1052,8 @@ function module:InstallHooks()
     for attachment, item in pairs(items) do
       if not slot or attachment == slot then
         if not item.request or item.request.remaining == 0 or item.request.expires < GetTime() then
-          item.request = module:Expect("Mail", item.link, item.count, 1, nil, nil, item.sender)
+          local auction = isAuctionSender(item.sender)
+          item.request = module:Expect(auction and "Auction" or "Mail", item.link, item.count, 1, nil, nil, item.sender)
         end
       end
     end
@@ -1097,7 +1146,6 @@ function module:OnEnable()
   self:RegisterEvent("PLAYER_ENTERING_WORLD", "ResetTracking")
   self:RegisterEvent("BAG_UPDATE", "OnAcquiredBagUpdate")
   self:RegisterEvent("GUILDBANKBAGSLOTS_CHANGED", "OnGuildBankUpdate")
-  self:RegisterEvent("CHAT_MSG_LOOT", "OnItemCreated")
   self:RegisterEvent("CURSOR_CHANGED", "OnCursorChanged")
   self:RegisterEvent("LOOT_READY", "OnLootOpened")
   self:RegisterEvent("LOOT_OPENED", "OnLootOpened")
@@ -1236,7 +1284,7 @@ local function renderViewport()
         if entry.action == "Quest" and entry.questName then
           GameTooltip:AddLine("Quest: " .. entry.questName, 1, 1, 1, true)
         end
-        if entry.action == "Mail" then
+        if entry.action == "Mail" or entry.action == "Auction" then
           GameTooltip:AddLine(entry.counterparty and ("Mail from: " .. entry.counterparty)
             or "Mail received (sender unavailable)", 1, 1, 1, true)
         elseif entry.counterparty then
@@ -1283,7 +1331,8 @@ local function renderViewport()
         row.timestamp:SetText(date("%m/%d %I:%M%p", entry.timestamp):lower())
         row.icon:SetTexture(entry.icon or PAPER_ICON)
         row.item:SetText(entry.link)
-        local counterparty = (entry.action == "Mail" or entry.action == "Sent" or entry.action == "Traded")
+        local counterparty = (entry.action == "Mail" or entry.action == "Auction" or entry.action == "Sent"
+          or entry.action == "Traded" or entry.action == "Trade Received")
           and entry.counterparty
         local secondary = counterparty or (entry.action == "Quest" and entry.questName)
         local creatureLoot = entry.action == "Looted" or entry.action == "Gathered"
@@ -1295,6 +1344,12 @@ local function renderViewport()
         row.action:SetFont(font, hasLootDetails and 7 or 9)
         row.action:SetHeight(hasLootDetails and 8 or 12)
         row.action:SetText(actionNames[entry.action] or entry.action)
+        -- Longer action names must fit the fixed-width column without overlapping the timestamp.
+        local actionSize = hasLootDetails and 7 or 9
+        while actionSize > 6 and row.action:GetStringWidth() > row.action:GetWidth() do
+          actionSize = actionSize - 1
+          row.action:SetFont(font, actionSize)
+        end
         row.counterparty:ClearAllPoints()
         row.counterparty:SetPoint("LEFT", 208, hasLootDetails and 0 or -6)
         row.counterparty:SetFont(font, hasLootDetails and 6 or 7)

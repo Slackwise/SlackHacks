@@ -11,9 +11,7 @@
 - Deferred bag updates and automatic merchant actions briefly so interaction and loot windows can open first.
 
 #### InventoryLog
-- Guild-bank deposits are now recorded separately as Guild Banked, with independent recording and display filters.
-- Personal- and guild-bank withdrawals are now recorded separately, with independent recording and display filters.
-- Mail actions are now labeled Mail Received and Mail Sent.
+- Inventory Log recording options are grouped by source, with separate filters for deposits, withdrawals, mail, and trades. Auction House mail attachments are recorded as Auction; created items are no longer logged.
 - Fixed the item tooltip scanner remaining active in the background after inventory scans, including looting.
 - Disabling Inventory Log now deactivates its request hooks and cancels pending loot-source retries as well as events and timers.
 

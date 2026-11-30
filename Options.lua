@@ -59,6 +59,7 @@ dbDefaults = {
       enabled = false,
       entriesToKeep = 3000,
       actionsToLog = { ["*"] = true },
+      sourcesToLog = { ["*"] = true },
     },
     listviewBag = {
       enabled = false,
@@ -1389,24 +1390,24 @@ local function essentialItemOptions()
   return args
 end
 
---- Build independent logging preferences for every supported inventory action.
----@return table options Action checkboxes, separate from the ledger's display filters.
+--- Build recording preferences for each source or destination.
+---@return table options Source checkboxes, separate from the ledger's action filters.
 local function inventoryLogActionOptions()
   local actions = {}
-  for index, action in ipairs(Self.InventoryLog.ACTIONS) do
-    local id = action.id
+  for index, source in ipairs(Self.InventoryLog.SOURCES) do
+    local id = source.id
     actions[id] = {
       type = "toggle",
-      name = action.name,
+      name = id,
       width = "half",
       order = index,
       --- Read whether this action should be recorded.
       ---@return boolean enabled Recording preference.
-      get = function() return Self.InventoryLog:GetSettings().actionsToLog[id] ~= false end,
+      get = function() return Self.InventoryLog:GetSettings().sourcesToLog[id] ~= false end,
       --- Change recording without invalidating transaction correlation.
       ---@param _ table AceConfig option path.
       ---@param value boolean Recording preference.
-      set = function(_, value) Self.InventoryLog:GetSettings().actionsToLog[id] = value end,
+      set = function(_, value) Self.InventoryLog:GetSettings().sourcesToLog[id] = value end,
     }
   end
   return actions
@@ -2164,7 +2165,7 @@ options = {
             },
             actionsToLog = {
               type = "group",
-              name = "Actions to Log",
+              name = "Sources to Log",
               inline = true,
               order = 3,
               args = {},

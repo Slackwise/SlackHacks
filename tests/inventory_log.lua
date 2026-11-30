@@ -637,6 +637,7 @@ local function reset(count)
   data.entries, data.actions, data.bindings, data.categories = {}, {}, {}, {}
   MerchantFrame:Hide(); BankFrame:Hide(); GuildBankFrame:Hide(); TradeFrame:Hide()
   log:GetSettings().actionsToLog = {}
+  log:GetSettings().sourcesToLog = {}
   log:GetSettings().entriesToKeep = 3000
   log:SetLoggingEnabled(true)
 end
@@ -781,47 +782,9 @@ assert(data.entries == historical and #log:GetFilteredEntries("") == 2
   "Retired action filters must not hide or delete existing historical entries")
 
 reset(5)
-log:OnItemCreated("CHAT_MSG_LOOT", LOOT_ITEM_CREATED_SELF:format(link))
-assert(#data.entries == 0, "Creation messages must wait for an actual inventory gain")
-bags[0][1].stackCount = 6
-log:OnAcquiredBagUpdate()
-check(1, "Created", 1, 1)
-reset(5)
-bags[0][1].stackCount = 7
-log:OnItemCreated("CHAT_MSG_LOOT", LOOT_ITEM_CREATED_SELF_MULTIPLE:format(link, 2))
-check(1, "Created", 2, 1)
-assert(log.events.CHAT_MSG_LOOT == "OnItemCreated", "Native creation confirmations must be observed")
-reset(5)
-local creationSingle, creationMultiple = LOOT_ITEM_CREATED_SELF, LOOT_ITEM_CREATED_SELF_MULTIPLE
-LOOT_ITEM_CREATED_SELF, LOOT_ITEM_CREATED_SELF_MULTIPLE = "Hergestellt: %s.", "Hergestellt: %s (%d)."
-log:OnItemCreated("CHAT_MSG_LOOT", LOOT_ITEM_CREATED_SELF_MULTIPLE:format(variant, 3))
-bags[0][2] = stack(variant, 3)
-log:OnAcquiredBagUpdate()
-check(1, "Created", 3, 1)
-assert(data.entries[1].link == variant, "Localized creation confirmations must preserve exact item variants")
-LOOT_ITEM_CREATED_SELF, LOOT_ITEM_CREATED_SELF_MULTIPLE = creationSingle, creationMultiple
-reset(5)
-log:OnItemCreated("CHAT_MSG_LOOT", "You receive loot: " .. link .. "x2.")
-log:OnItemCreated("CHAT_MSG_LOOT", "Other Player creates: " .. link .. "x2.")
-bags[0][1].stackCount = 7
-log:Reconcile()
-assert(#data.entries == 0, "Unrecognized loot messages must not create speculative gain records")
-reset(5)
-log:GetSettings().actionsToLog.Created = false
-bags[0][1].stackCount = 6
-log:OnItemCreated("CHAT_MSG_LOOT", LOOT_ITEM_CREATED_SELF:format(link))
-assert(#data.entries == 0, "Disabled Created actions must not fall through to Unknown")
-reset(5)
-bags[0] = {}
-log:ResetTracking()
-log:OnItemCreated("CHAT_MSG_LOOT", LOOT_ITEM_CREATED_SELF:format(link))
-bags[0][1] = stack(link, 1)
-log:OnAcquiredBagUpdate()
-log:OnSpellSucceeded("UNIT_SPELLCAST_SUCCEEDED", "player", "immediate-use", 7001)
-bags[0] = {}
-log:Reconcile()
-check(1, "Created", 1, 1)
-assert(#data.entries == 1, "Immediate consumption must not erase a confirmed creation or add a Used entry")
+assert(not log.events.CHAT_MSG_LOOT, "Retired creation tracking must not subscribe to loot chat")
+log:Record({ link = link }, "Created", 1, 1)
+assert(#data.entries == 0, "Created items must not produce new entries")
 
 for _, ammoLink in ipairs({ arrows, shots }) do
   reset(5)
@@ -1123,13 +1086,57 @@ reset(5)
 MailFrame:Show()
 inbox = { { { link = link, count = 1 } } }
 log:OnInboxUpdate("MAIL_SHOW")
-log:GetSettings().actionsToLog.Mail = false
+log:GetSettings().sourcesToLog.Mail = false
 hooks.TakeInboxItem(1, 1)
 bags[0][1].stackCount = 6
 log:OnAcquiredBagUpdate()
 assert(#data.entries == 0, "Disabling Mail recording must suppress received attachments")
 log:Record({ link = link }, "Sent", 1, -1, "Still Enabled-Realm")
-assert(#data.entries == 1 and data.entries[1].action == "Sent", "Disabling Mail must not disable Sent")
+assert(#data.entries == 0, "Disabling Mail must suppress both received and sent items")
+
+reset(5)
+MailFrame:Show()
+log:GetSettings().sourcesToLog.Mail = false
+inbox = { { sender = "THE Auction House", { link = link, count = 2 } } }
+log:OnInboxUpdate("MAIL_SHOW")
+hooks.TakeInboxItem(1, 1)
+hooks.TakeInboxItem(1, 1)
+bags[0][1].stackCount = 7
+log:OnAcquiredBagUpdate()
+check(1, "Auction", 2, 1)
+assert(#data.entries == 1 and data.entries[1].counterparty == "THE Auction House",
+  "Auction-house mail must be classified once as Auction even when ordinary mail recording is disabled")
+MerchantFrame:Show()
+hooks[C_Container].UseContainerItem(0, 1)
+bags[0] = {}
+log:Reconcile()
+check(2, "Sold", 7, -1)
+assert(#data.entries == 2, "An immediate resale must not erase the auction receipt")
+
+reset(5)
+MailFrame:Show()
+log:GetSettings().sourcesToLog["Auction House"] = false
+inbox = { { sender = "Auction House", { link = link, count = 1 } } }
+log:OnInboxUpdate("MAIL_SHOW")
+hooks.TakeInboxItem(1, 1)
+bags[0][1].stackCount = 6
+log:OnAcquiredBagUpdate()
+assert(#data.entries == 0, "Disabling Auction House must not relabel an auction attachment as received mail")
+log:Record({ link = link }, "Auctioned", 1, -1)
+assert(#data.entries == 0, "Disabling Auction House must also suppress listings")
+
+reset(5)
+MailFrame:Show()
+inbox = { { sender = "Auction House", { link = link, count = 1 } } }
+log:OnInboxUpdate("MAIL_SHOW")
+hooks.TakeInboxItem(1, 1)
+log:Reconcile()
+assert(#data.entries == 0, "An unsuccessful auction-mail pickup must not create a record")
+bags[0][1].stackCount = 6
+log:OnAcquiredBagUpdate()
+check(1, "Auction", 1, 1)
+data.actions.Auction = false
+assert(#log:GetFilteredEntries("") == 0, "Auction purchases must have a separate display filter")
 
 reset(5)
 MailFrame:Show()
@@ -1174,7 +1181,7 @@ log:Reconcile()
 local traded = {}
 for _, entry in ipairs(data.entries) do traded[entry.link] = entry end
 assert(#data.entries == 2 and traded[link].action == "Traded" and traded[link].direction == -1
-  and traded[other].action == "Traded" and traded[other].quantity == 2 and traded[other].direction == 1)
+  and traded[other].action == "Trade Received" and traded[other].quantity == 2 and traded[other].direction == 1)
 assert(traded[link].counterparty == "Confirmed Partner-Realm"
   and traded[other].counterparty == "Confirmed Partner-Realm",
   "Both confirmed trade directions must retain the partner after the window and NPC unit disappear")
@@ -1191,7 +1198,7 @@ offered, received, bags[0] = {}, {}, { stack(link, 5) }
 log:OnTradeUpdated()
 log:OnInfoMessage("UI_INFO_MESSAGE", 0, ERR_TRADE_COMPLETE)
 log:Reconcile()
-check(1, "Traded", 5, -1); check(2, "Traded", 5, 1)
+check(1, "Traded", 5, -1); check(2, "Trade Received", 5, 1)
 assert(#data.entries == 2 and data.entries[1].counterparty == "Late Partner-Realm"
   and data.entries[2].counterparty == "Late Partner-Realm",
   "Trade updates must capture a late-available partner for both sides of a net-zero exchange")
@@ -1258,11 +1265,11 @@ log:OnInteraction("BANKFRAME_CLOSED")
 reset(5)
 guildBank = { { stack(link, 1) } }
 log:OnInteraction("GUILDBANKFRAME_OPENED")
-log:GetSettings().actionsToLog["Guild Banked"] = false
+log:GetSettings().sourcesToLog["Guild Bank"] = false
 bags[0][1].stackCount, guildBank[1][1].stackCount = 4, 2
 log:Reconcile()
 assert(#data.entries == 0, "Guild-bank recording must be independently configurable")
-log:GetSettings().actionsToLog["Guild Banked"] = true
+log:GetSettings().sourcesToLog["Guild Bank"] = true
 bags[0][1].stackCount, guildBank[1][1].stackCount = 3, 3
 log:Reconcile()
 check(1, "Guild Banked", 1, -1)
@@ -1272,8 +1279,6 @@ log:OnInteraction("GUILDBANKFRAME_CLOSED")
 
 reset(5)
 bags[-1], guildBank = { stack(link, 20), stack(variant, 6) }, { { stack(link, 30) } }
-log:GetSettings().actionsToLog["Banked"] = false
-log:GetSettings().actionsToLog["Guild Banked"] = false
 log:OnInteraction("BANKFRAME_OPENED")
 log:OnInteraction("GUILDBANKFRAME_OPENED")
 bags[0][1].stackCount, bags[-1][1].stackCount, guildBank[1][1].stackCount = 9, 17, 27
@@ -1294,23 +1299,23 @@ reset(5)
 bags[-1], guildBank = { stack(link, 20) }, { { stack(link, 30) } }
 log:OnInteraction("BANKFRAME_OPENED")
 log:OnInteraction("GUILDBANKFRAME_OPENED")
-log:GetSettings().actionsToLog["Banked"] = false
-log:GetSettings().actionsToLog["Bank Withdrawn"] = false
+log:GetSettings().sourcesToLog.Bank = false
 bags[0][1].stackCount, bags[-1][1].stackCount = 6, 19
 log:Reconcile()
-assert(#data.entries == 0, "Personal-bank withdrawal recording must be independently configurable")
-log:GetSettings().actionsToLog["Bank Withdrawn"] = true
+log:Record({ link = link }, "Banked", 1, -1)
+assert(#data.entries == 0, "Disabling Bank must suppress both withdrawals and deposits")
+log:GetSettings().sourcesToLog.Bank = true
 bags[0][1].stackCount, bags[-1][1].stackCount = 7, 18
 log:Reconcile()
 check(1, "Bank Withdrawn", 1, 1)
-log:GetSettings().actionsToLog["Guild Banked"] = false
 bags[0][1].stackCount, guildBank[1][1].stackCount = 8, 29
 log:Reconcile()
 check(2, "Guild Bank Withdrawn", 1, 1)
-log:GetSettings().actionsToLog["Guild Bank Withdrawn"] = false
+log:GetSettings().sourcesToLog["Guild Bank"] = false
 bags[0][1].stackCount, guildBank[1][1].stackCount = 9, 28
 log:Reconcile()
-assert(#data.entries == 2, "Guild-bank withdrawal recording must be independently configurable")
+log:Record({ link = link }, "Guild Banked", 1, -1)
+assert(#data.entries == 2, "Disabling Guild Bank must suppress both withdrawals and deposits")
 data.actions["Bank Withdrawn"] = false
 assert(#log:GetFilteredEntries("") == 1, "The personal-bank withdrawal display filter must be independent")
 data.actions["Guild Bank Withdrawn"] = false
@@ -1611,7 +1616,7 @@ do
     end
   end
   for _, method in ipairs({ "OnCombatEnded", "OnLootOpened", "OnLootSlotCleared", "OnCursorChanged",
-    "OnQuestDataLoaded", "OnQuestLootReceived", "OnSpellSucceeded", "OnItemCreated", "OnTradeUpdated",
+    "OnQuestDataLoaded", "OnQuestLootReceived", "OnSpellSucceeded", "OnTradeUpdated",
     "OnAuctionSellChanged", "OnInfoMessage", "OnMailSuccess", "OnMailFailed", "OnInboxUpdate",
     "OnInteraction", "OnGuildBankUpdate", "OnAcquiredBagUpdate", "ResetTracking", "QueueReconcile", "Reconcile", "Refresh",
     "Purge", "Expect", "Record", "ConfirmTransfers" }) do
@@ -1693,7 +1698,7 @@ assert(#data.entries == 1 and data.entries[1].questName == nil and #notices == b
   "Failed title loads must preserve reward history and report the metadata failure")
 
 reset(5)
-log:GetSettings().actionsToLog.Quest = false
+log:GetSettings().sourcesToLog.Quest = false
 log:OnQuestLootReceived("QUEST_LOOT_RECEIVED", 277, link, 10)
 bags[0][1].stackCount = 15
 log:Reconcile()
@@ -1861,21 +1866,21 @@ log:Expect("Looted", other, 2, 1)
 log:Reconcile()
 check(1, "Looted", 2, 1)
 reset(5)
-log:GetSettings().actionsToLog.Purchased = false
+log:GetSettings().sourcesToLog.Vendor = false
 hooks.BuyMerchantItem(1, 2)
 bags[0][1].stackCount = 7
 log:OnAcquiredBagUpdate()
 assert(#data.entries == 0, "Disabled purchases must still consume their deltas, not become Unknown")
 
 reset(5)
-log:GetSettings().actionsToLog.Sold = false
+log:GetSettings().sourcesToLog.Vendor = false
 MerchantFrame:Show()
 hooks[C_Container].UseContainerItem(0, 1)
 bags[0][1].stackCount = 3
 log:Reconcile()
 assert(#data.entries == 0, "Disabled Sold actions must not be relabeled Unknown")
 reset(5)
-log:GetSettings().actionsToLog.Sent = false
+log:GetSettings().sourcesToLog.Mail = false
 mail[1], bags[0] = { link = link, count = 5 }, {}
 log:Reconcile()
 hooks.SendMail()
@@ -1884,7 +1889,7 @@ log:OnMailSuccess()
 log:Reconcile()
 assert(#data.entries == 0, "Disabled confirmed transfers must still reconcile their inventory changes")
 log:Record({ link = link }, "Mail", 1, 1, "Still Enabled-Realm")
-assert(#data.entries == 1 and data.entries[1].action == "Mail", "Disabling Sent must not disable Mail")
+assert(#data.entries == 0, "Disabling Mail must suppress both directions")
 reset(5)
 log:GetSettings().actionsToLog.Unknown, log:GetSettings().actionsToLog.Used = true, true
 bags[0][1].stackCount = 6
@@ -1897,9 +1902,9 @@ assert(#data.entries == 0, "Stale retired preferences must never re-enable unmat
 reset(5)
 for _, action in ipairs(log.ACTIONS) do log:Record({ link = link }, action.id, 1, 1) end
 assert(#data.entries == #log.ACTIONS, "Every action must be recorded by default")
-for _, action in ipairs(log.ACTIONS) do log:GetSettings().actionsToLog[action.id] = false end
+for _, source in ipairs(log.SOURCES) do log:GetSettings().sourcesToLog[source.id] = false end
 for _, action in ipairs(log.ACTIONS) do log:Record({ link = link }, action.id, 1, 1) end
-assert(#data.entries == #log.ACTIONS, "Every action must support disabling recording independently")
+assert(#data.entries == #log.ACTIONS, "Every action must respect its disabled source")
 reset(5)
 for index = 1, 5 do log:Record({ link = link }, "Sold", index, -1) end
 for _, invalid in ipairs({ "", "abc", "0", "-1", "2.5", "inf", 0 / 0, math.huge, -math.huge }) do
@@ -1920,7 +1925,7 @@ assert(#data.entries == 2 and data.entries[1].quantity == 6, "Raising retention 
 reset(5)
 for index = 1, 3007 do
   log:Record({ link = link, name = "Example Item", binding = "unbound", category = "consumables" },
-    index % 2 == 0 and "Sold" or "Created", index, index % 2 == 0 and -1 or 1)
+    index % 2 == 0 and "Sold" or "Looted", index, index % 2 == 0 and -1 or 1)
 end
 assert(#data.entries == 3007, "Insertion must allow overflow instead of pruning every time")
 log:Purge()
@@ -1929,7 +1934,7 @@ local visible = log:GetFilteredEntries("EXAMPLE")
 assert(#visible == 3000 and visible[1].quantity == 3007 and visible[3000].quantity == 8)
 data.actions.Sold = false
 visible = log:GetFilteredEntries("example")
-assert(#visible == 1500 and visible[1].action == "Created")
+assert(#visible == 1500 and visible[1].action == "Looted")
 data.categories.consumables = false
 assert(#log:GetFilteredEntries("") == 0)
 data.categories.consumables, data.actions.Sold = true, true
@@ -1959,19 +1964,26 @@ local root = {
 }
 data.categories.special = false
 SlackHacks.ListviewBag:OpenInventoryLogFilters({}, root, log)
+local expectedActions = { "Looted", "Quest", "Gathered", "Sold", "Purchased", "Auctioned", "Auction",
+  "Deposited", "Withdrawn", "Deposited (Guild)", "Withdrawn (Guild)", "Sent", "Received",
+  "Destroyed", "Traded Away", "Trade Received" }
+assert(#log.ACTIONS == #expectedActions, "The ledger must expose exactly the requested action filters")
+for _, label in ipairs(expectedActions) do
+  assert(selections[label], "Missing action filter: " .. label)
+end
 assert(titles.Actions and titles.Binding and titles.Categories and not titles.Flags
-  and selections.Quest and selections.Traded and not selections.Unflagged and not selections.Essentials
+  and selections.Quest and selections["Traded Away"] and not selections.Unflagged and not selections.Essentials
   and not selections.Unknown and not selections.Used,
   "Retired actions and Listview Bag-only categories must not appear in ledger filters")
-assert(selections["Mail Received"] and selections["Mail Sent"] and not selections.Mail and not selections.Sent,
+assert(selections.Received and selections.Sent and not selections.Mail,
   "Received and sent mail must have clearly named independent display filters")
-selections["Mail Received"].select()
-assert(data.actions.Mail == false and data.actions.Sent == nil and log:GetSettings().actionsToLog.Mail ~= false,
+selections.Received.select()
+assert(data.actions.Mail == false and data.actions.Sent == nil and log:GetSettings().sourcesToLog.Mail ~= false,
   "Hiding Mail must not hide Sent or disable mail recording")
 data.actions.Mail = nil
 assert(filterButtonOrder[1] == "Show All" and filterButtonOrder[2] == "Uncheck All",
   "Uncheck All must appear immediately below Show All in the modern ledger filter menu")
-local recordedSold = log:GetSettings().actionsToLog.Sold
+local recordedSold = log:GetSettings().sourcesToLog.Vendor
 local hiddenUnknown = data.actions.Unknown
 data.actions.Unknown = true
 filterButtons["Uncheck All"]()
@@ -1980,7 +1992,7 @@ for _, selection in pairs(selections) do
 end
 assert(#log:GetFilteredEntries("") == 0 and #data.entries == 3000
   and data.actions.Unknown == true and data.categories.special == false
-  and log:GetSettings().actionsToLog.Sold == recordedSold
+  and log:GetSettings().sourcesToLog.Vendor == recordedSold
   and SlackHacks.db.profile.listviewBag.flagFilters.Sold == nil,
   "Uncheck All must only change visible character display filters, preserving history and recording preferences")
 data.actions.Unknown = hiddenUnknown
@@ -1989,7 +2001,7 @@ assert(data.categories.special == false and #log:GetFilteredEntries("") == 3000,
   "Show All must restore visible filters without restoring the retired, invisible Essentials filter")
 selections.Sold.select()
 assert(data.actions.Sold == false and SlackHacks.db.profile.listviewBag.flagFilters.Sold == nil
-  and log:GetSettings().actionsToLog.Sold ~= false,
+  and log:GetSettings().sourcesToLog.Vendor ~= false,
   "Display filters must not modify recording preferences or the bag's own filter state")
 data.actions.Sold = true
 log:Open()
@@ -2053,7 +2065,7 @@ assert(panel.rows[1].quantity:GetWidth() <= 48 / 2
   and panel.rows[1].item.points.LEFT[1] == panel.columns.labels[2].points.BOTTOMLEFT[1],
   "The compact quantity column must leave a gap before the icon and keep the item heading aligned")
 assert(panel.rows[1].quantity.text == "+3007" and panel.rows[1].item.text == link
-  and panel.rows[1].action.text == "Created", "Quantity must have its own column without item/action suffixes")
+  and panel.rows[1].action.text == "Looted", "Quantity must have its own column without item/action suffixes")
 assert(panel.rows[2].quantity.text == "-3006" and panel.rows[2].action.text == "Sold",
   "Quantities that fit the expanded column must remain visible")
 assert(panel.rows[1].timestamp.text:match("^%d%d/%d%d %d%d:%d%d[ap]m$")
@@ -2180,7 +2192,7 @@ local legacyFilters
 function EasyMenu(entries) legacyFilters = entries end
 SlackHacks.ListviewBag:OpenInventoryLogFilters({}, nil, log)
 assert(legacyFilters[1].text == "Show All" and legacyFilters[2].text == "Uncheck All"
-  and legacyFilters[3].text == "Actions" and legacyFilters[4].text == "Quest"
+  and legacyFilters[3].text == "Actions" and legacyFilters[4].text == "Looted"
   and log.filtersMenu ~= SlackHacks.ListviewBag.filtersMenu)
 local legacyMailLabels = {}
 for _, entry in ipairs(legacyFilters) do
@@ -2188,7 +2200,7 @@ for _, entry in ipairs(legacyFilters) do
     "The legacy ledger filter must not offer retired actions or Listview Bag Essentials")
   legacyMailLabels[entry.text] = true
 end
-assert(legacyMailLabels["Mail Received"] and legacyMailLabels["Mail Sent"],
+assert(legacyMailLabels.Received and legacyMailLabels.Sent,
   "The legacy ledger filter must use the same mail labels")
 legacyFilters[2].func()
 for _, entry in ipairs(legacyFilters) do
@@ -2201,7 +2213,7 @@ assert(#log:GetFilteredEntries("") == 0 and panel.empty.shown,
 legacyFilters[1].func()
 assert(#log:GetFilteredEntries("") == 3000 and panel.filters.text == "Filters (None)",
   "Legacy Show All must restore the ledger after Uncheck All")
-legacyFilters[4].func()
+legacyFilters[5].func()
 assert(data.actions.Quest == false and panel.filters.text == "Filters (1)")
 assert(log:IsEnabled(), "A parent shutdown does not clear the module's desired enabled state")
 log.active = false
@@ -2245,7 +2257,7 @@ assert(#data.entries == 0 and not log.active, "Accepting the disable offer must 
 log:SetLoggingEnabled(true)
 log:Record({ link = link }, "Sold", 4, -1)
 data.actions.Quest = false
-log:GetSettings().actionsToLog.Gathered = false
+log:GetSettings().sourcesToLog.Gather = false
 log:SetEntriesToKeep("7")
 MerchantFrame:Show()
 hooks[C_Container].UseContainerItem(0, 1)
@@ -2254,7 +2266,7 @@ assert(#data.entries == 1 and popup.id == "SLACKHACKS_CLEAR_INVENTORY_LOG",
   "Explicit clearing must wait for confirmation")
 StaticPopupDialogs[popup.id].OnAccept(nil, popup.data)
 assert(#data.entries == 0 and log.active and data.actions.Quest == false
-  and log:GetSettings().entriesToKeep == 7 and log:GetSettings().actionsToLog.Gathered == false
+  and log:GetSettings().entriesToKeep == 7 and log:GetSettings().sourcesToLog.Gather == false
   and #panel.filtered == 0 and rawget(panel.rows[1], "entry") == nil,
   "Clearing must preserve module preferences and display filters")
 bags[0] = {}
@@ -2262,10 +2274,10 @@ log:Reconcile()
 assert(#data.entries == 1 and data.entries[1].action == "Sold" and data.entries[1].quantity == 2,
   "Clearing history must not invalidate an in-flight transaction")
 log:Record({ link = link }, "Sent", 1, -1, "Long Mail Recipient-Realm")
-log:Record({ link = link }, "Traded", 1, 1, "Trade Partner-Realm")
+log:Record({ link = link }, "Trade Received", 1, 1, "Trade Partner-Realm")
 log:Open()
-assert(panel.rows[1].action.text == "Traded" and panel.rows[1].counterparty.text == "Trade Partner-Realm"
-  and panel.rows[2].action.text == "Mail Sent" and panel.rows[2].counterparty.text == "Long Mail Recipient-Realm"
+assert(panel.rows[1].action.text == "Trade Received" and panel.rows[1].counterparty.text == "Trade Partner-Realm"
+  and panel.rows[2].action.text == "Sent" and panel.rows[2].counterparty.text == "Long Mail Recipient-Realm"
   and panel.rows[1].counterparty.fontSize < panel.rows[1].action.fontSize
   and panel.rows[1].counterparty.points.LEFT[2] < panel.rows[1].action.points.LEFT[2],
   "Transfer counterparties must appear beneath the action without changing its filter key")
@@ -2299,7 +2311,7 @@ panel.rows[1].scripts.OnEnter(panel.rows[1])
 assert(GameTooltip.lines[2] == "Traded to: Trade Partner-Realm")
 log:Record({ link = link }, "Mail", 5, 1, "Mail Sender-Realm")
 log:Refresh()
-assert(panel.rows[1].action.text == "Mail Received" and panel.rows[1].counterparty.text == "Mail Sender-Realm"
+assert(panel.rows[1].action.text == "Received" and panel.rows[1].counterparty.text == "Mail Sender-Realm"
   and panel.rows[1].counterparty.shown
   and panel.rows[1].action:GetStringWidth() <= panel.rows[1].action:GetWidth()
   and panel.rows[1].counterparty.points.LEFT[2] < panel.rows[1].action.points.LEFT[2],
@@ -2309,11 +2321,16 @@ assert(GameTooltip.lines[1] == "Quantity: +5" and GameTooltip.lines[2] == "Mail 
   and #GameTooltip.lines == 2, "Incoming mail tooltips must identify the sender")
 log:Record({ link = link }, "Mail", 1, 1)
 log:Refresh()
-assert(panel.rows[1].action.text == "Mail Received" and not panel.rows[1].counterparty.shown,
+assert(panel.rows[1].action.text == "Received" and not panel.rows[1].counterparty.shown,
   "Older incoming mail without a sender must not invent one or retain a recycled row's name")
 panel.rows[1].scripts.OnEnter(panel.rows[1])
 assert(GameTooltip.lines[2] == "Mail received (sender unavailable)",
   "Missing historical sender information must be explicit in the tooltip")
+log:Record({ link = link }, "Guild Bank Withdrawn", 1, 1)
+log:Refresh()
+assert(panel.rows[1].action.text == "Withdrawn (Guild)"
+  and panel.rows[1].action:GetStringWidth() <= panel.rows[1].action:GetWidth(),
+  "Long action names must fit in the ledger's fixed-width action column")
 local previousQuestFilter = data.actions.Quest
 data.actions.Quest = true
 local questName = "A Very Long Quest Name That Does Not Fit the Action Column"
@@ -2362,8 +2379,8 @@ log:Record({ link = link }, "Looted", 1, 1, nil, { lootLocation = lootPlace })
 log:Refresh()
 assert(not lootRow.counterparty.shown and lootRow.lootLocation.shown,
   "A known location must not require an invented mob name")
-local previousGatheredSetting = log:GetSettings().actionsToLog.Gathered
-log:GetSettings().actionsToLog.Gathered = true
+local previousGatheredSetting = log:GetSettings().sourcesToLog.Gather
+log:GetSettings().sourcesToLog.Gather = true
 log:Record({ link = link }, "Gathered", 2, 1, nil, { lootSource = mobName, lootLocation = lootPlace })
 log:Refresh()
 assert(lootRow.action.text == "Gathered" and lootRow.action.fontSize < 9
@@ -2397,7 +2414,7 @@ log:Record({ link = link }, "Gathered", 1, 1)
 log:Refresh()
 assert(lootRow.action.fontSize == 9 and not lootRow.counterparty.shown and not lootRow.lootLocation.shown,
   "Other gathering and older Gathered entries must keep their normal layout without stale skinning details")
-log:GetSettings().actionsToLog.Gathered = previousGatheredSetting
+log:GetSettings().sourcesToLog.Gather = previousGatheredSetting
 log:Record({ link = link }, "Traded", 1, -1, "Trade Partner-Realm")
 log:Refresh()
 assert(lootRow.action.fontSize == 9 and lootRow.action:GetHeight() == 12
@@ -2432,7 +2449,7 @@ assert(panel.rows[1].quantity.text == "+20"
   and quantityLabel:GetStringWidth() <= quantityLabel:GetWidth(),
   "Signed two-digit quantities must remain visible after borrowing space from Item")
 quantityLabel.GetStringWidth = measureQuantity
-log:Record({ link = link }, "Created", 1, 1)
+log:Record({ link = link }, "Looted", 1, 1)
 data.entries[#data.entries].quantity = nil
 log:Refresh()
 assert(panel.rows[1].quantity.text == "", "Unknown quantities must be empty without placeholder ellipses")

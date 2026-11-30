@@ -155,6 +155,45 @@ do
     "Migration must preserve explicit bank preferences and leave indistinguishable historical entries unchanged")
   addon.db = originalDB
 end
+do
+  local originalDB = addon.db
+  local first = { inventoryLog = { actionsToLog = {
+    Sold = false, Purchased = true, Mail = false, Sent = false, Auctioned = false, Traded = false,
+  } } }
+  local second = { inventoryLog = { actionsToLog = { Sold = false, Purchased = false },
+    sourcesToLog = { Vendor = true } } }
+  local character = { inventoryLog = { actions = { Traded = false, Mail = false }, entries = {
+    { action = "Traded", direction = 1, counterparty = "Partner" },
+    { action = "Traded", direction = -1 }, { action = "Created" },
+    { action = "Mail", direction = 1, counterparty = "Auction House" },
+    { action = "Mail", direction = 1, counterparty = "Another Sender" },
+  } } }
+  local explicit = { inventoryLog = { actions = { Traded = false, ["Trade Received"] = true }, entries = {} } }
+  addon.db = { global = { configVersion = 19 }, profile = first, profiles = { First = first, Second = second },
+    char = character, sv = { char = { One = character, Two = explicit } } }
+  addon.migrateConfig()
+  assert(first.inventoryLog.sourcesToLog.Vendor ~= false
+    and first.inventoryLog.sourcesToLog.Mail == false
+    and first.inventoryLog.sourcesToLog["Auction House"] == false
+    and first.inventoryLog.sourcesToLog.Trade == false
+    and second.inventoryLog.sourcesToLog.Vendor == true,
+    "Grouped settings must enable mixed choices, preserve all-disabled groups, and respect existing source choices")
+  first.inventoryLog.sourcesToLog = nil
+  addon.InventoryLog:MigrateRecordingSources(first)
+  assert(first.inventoryLog.sourcesToLog.Mail ~= false and first.inventoryLog.sourcesMigrated,
+    "Discarding default-valued sources must not reapply obsolete disabled action choices")
+  assert(character.inventoryLog.entries[1].action == "Trade Received"
+    and character.inventoryLog.entries[1].counterparty == "Partner"
+    and character.inventoryLog.entries[2].action == "Traded"
+    and character.inventoryLog.entries[3].action == "Created"
+    and character.inventoryLog.entries[4].action == "Auction"
+    and character.inventoryLog.entries[5].action == "Mail"
+    and character.inventoryLog.actions.Auction == false
+    and character.inventoryLog.actions["Trade Received"] == false
+    and explicit.inventoryLog.actions["Trade Received"] == true,
+    "Trade migration must split directions and preserve history and explicit display choices")
+  addon.db = originalDB
+end
 local developmentProfile = {
   inventory = { inventoryLogEnabled = true, autoRepair = true },
   inventoryLog = setmetatable({}, { __index = { enabled = false, entriesToKeep = 3000 } }),

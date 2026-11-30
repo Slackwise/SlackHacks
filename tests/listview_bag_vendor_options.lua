@@ -240,20 +240,20 @@ assert(logGroup.name == "Inventory Log" and logGroup.order < inventoryOptions.li
   and SlackHacks.dbDefaults.profile.inventoryLog.enabled == false)
 assert(logGroup.args.entriesToKeep.get() == "3000" and logGroup.args.entriesToKeep.validate(nil, "12") == true
   and logGroup.args.entriesToKeep.validate(nil, "1.5") ~= true and logGroup.args.entriesToKeep.disabled())
-for _, action in ipairs(SlackHacks.InventoryLog.ACTIONS) do
-  assert(logGroup.args.actionsToLog.args[action.id].get())
+local sourceOptions = logGroup.args.actionsToLog.args
+local expectedSources = { "Loot", "Quest", "Gather", "Vendor", "Auction House", "Mail", "Bank", "Guild Bank",
+  "Destroyed", "Trade" }
+assert(#SlackHacks.InventoryLog.SOURCES == #expectedSources, "The recording controls must list exactly the requested sources")
+for _, source in ipairs(expectedSources) do assert(sourceOptions[source], "Missing recording source: " .. source) end
+for _, source in ipairs(SlackHacks.InventoryLog.SOURCES) do
+  assert(sourceOptions[source.id].get() and sourceOptions[source.id].name == source.id)
 end
-assert(logGroup.args.actionsToLog.args.Purchased.get(), "Vendor purchases must be selectable and enabled by default")
-assert(logGroup.args.actionsToLog.args.Mail.get() and logGroup.args.actionsToLog.args.Sent.get()
-  and logGroup.args.actionsToLog.args.Mail.name == "Mail Received"
-  and logGroup.args.actionsToLog.args.Sent.name == "Mail Sent"
-  and not logGroup.args.actionsToLog.args.Mailed, "Mail recording options must have clear names and stable keys")
-assert(not logGroup.args.actionsToLog.args.Used and not logGroup.args.actionsToLog.args.Unknown
-  and logGroup.args.actionsToLog.args.Created.get(),
-  "Used and Unknown must not be recording options; Created must remain enabled by default")
-logGroup.args.actionsToLog.args.Sold.set(nil, false)
-assert(not logGroup.args.actionsToLog.args.Sold.get() and logGroup.args.actionsToLog.args.Looted.get(),
-  "Recording checkboxes must capture independent action keys")
+assert(not sourceOptions.Created and not sourceOptions.Sold and not sourceOptions.Purchased
+  and not sourceOptions.Unknown and not sourceOptions.Used,
+  "Recording options must expose sources, not individual or retired actions")
+sourceOptions.Vendor.set(nil, false)
+assert(not sourceOptions.Vendor.get() and sourceOptions.Loot.get(),
+  "Recording checkboxes must capture independent source keys")
 local originalRequestClear, requestedClear = SlackHacks.InventoryLog.RequestClearLog, false
 --- Capture the clear action without creating native frames.
 function SlackHacks.InventoryLog:RequestClearLog() requestedClear = true end
@@ -841,7 +841,9 @@ local dbFrame = { scripts = {}, RegisterEvent = function() end }
 function dbFrame:SetScript(event, handler) self.scripts[event] = handler end
 CreateFrame = function() return dbFrame end
 assert(loadfile("Libs/Ace3/AceDB-3.0/AceDB-3.0.lua"))()
-local saved = { profiles = { Default = { inventoryLog = { actionsToLog = { Mailed = false, Sent = true } }, listviewBag = {
+local saved = { profiles = { Default = { inventoryLog = { actionsToLog = {
+  Mailed = false, Sent = true, Sold = false, Purchased = false,
+} }, listviewBag = {
   enabled = true, categoryFilters = { special = false }, trashItems = { retained = true },
 } } } }
 local aceDB = LibStub("AceDB-3.0")
@@ -850,6 +852,10 @@ SlackHacks.db = aceDB:New(saved, SlackHacks.dbDefaults, true)
 local mailSettings = SlackHacks.InventoryLog:GetSettings().actionsToLog
 assert(mailSettings.Mail == false and mailSettings.Sent == true and rawget(mailSettings, "Mailed") == nil,
   "Real AceDB defaults must not override migrated mail opt-outs or an explicit Sent preference")
+assert(SlackHacks.InventoryLog:GetSettings().sourcesToLog.Vendor == false
+  and SlackHacks.InventoryLog:GetSettings().sourcesToLog.Mail ~= false,
+  "Real AceDB must migrate disabled and mixed recording choices to their source groups")
+SlackHacks.InventoryLog:GetSettings().sourcesToLog.Vendor = true
 local savedBag = SlackHacks.db.profile.listviewBag
 assert(not savedBag.categoryFilters.special and savedBag.trashItems.retained
   and not savedBag.essentialItems.arrows and not savedBag.essentialItems.soulShards
@@ -877,6 +883,8 @@ assert(savedBag.essentialItems[6948] == false and savedBag.essentialItems.arrows
   and SlackHacks.db.char.listviewBag.protectedItems.characterOnly
   and SlackHacks.db.char.listviewBag.mailByProfile.Default.mailAssignments.characterOnly == 3,
   "Custom settings must persist across logout without changing existing profile settings")
+assert(SlackHacks.InventoryLog:GetSettings().sourcesToLog.Vendor ~= false,
+  "Re-enabling a source must survive AceDB removing default-valued settings at logout")
 SlackHacks.db.RegisterCallback(module, "OnProfileReset", "OnRecipientProfileReset")
 SlackHacks.db.RegisterCallback(module, "OnProfileCopied", "OnRecipientProfileReset")
 SlackHacks.db.RegisterCallback(module, "OnProfileDeleted", "OnRecipientProfileReset")

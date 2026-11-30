@@ -839,7 +839,7 @@ CONFIG_MIGRATIONS = {
     migrateListviewBagOpening()
   end,
   -- Config v20, ships in addon v45.
-  --- Clear shared flags and preserve bank-action preferences when guild deposits are separated.
+  --- Clear shared flags and migrate inventory-log settings to source controls.
   [20] = function()
     local cleared = false
     --- Preserve an existing Banked choice without overriding an explicit Guild Banked choice.
@@ -854,7 +854,10 @@ CONFIG_MIGRATIONS = {
     ---@param profile table|nil Saved profile.
     local function clearProfile(profile)
       local log = type(profile) == "table" and rawget(profile, "inventoryLog")
-      if type(log) == "table" then splitBankActions(rawget(log, "actionsToLog")) end
+      if type(log) == "table" then
+        splitBankActions(rawget(log, "actionsToLog"))
+        Self.InventoryLog:MigrateRecordingSources(profile)
+      end
       local bag = type(profile) == "table" and rawget(profile, "listviewBag")
       if type(bag) ~= "table" then return end
       for _, field in ipairs({
@@ -869,11 +872,14 @@ CONFIG_MIGRATIONS = {
     end
     for _, profile in pairs(Self.db.profiles or {}) do clearProfile(profile) end
     clearProfile(Self.db.profile)
-    --- Preserve each character's bank display filter without modifying historical entries.
+    --- Preserve each character's display filters and migrate identifiable historical actions.
     ---@param character table|nil Saved character.
     local function migrateCharacter(character)
       local log = type(character) == "table" and rawget(character, "inventoryLog")
-      if type(log) == "table" then splitBankActions(rawget(log, "actions")) end
+      if type(log) == "table" then
+        splitBankActions(rawget(log, "actions"))
+        Self.InventoryLog:MigrateCharacterSettings(character)
+      end
     end
     for _, character in pairs(Self.db.sv and Self.db.sv.char or {}) do migrateCharacter(character) end
     migrateCharacter(Self.db.char)
