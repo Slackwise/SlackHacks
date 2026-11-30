@@ -138,6 +138,7 @@ for index = 1, 6 do
   SlackHacks.SELF_VENDOR_MODES[index] = { key = "mode" .. index, name = "Mode", description = "Mode" }
 end
 SlackHacks.Self.Talents = { MAX_SPECS = 0 }
+SlackHacks.MOUNT_ACTIONS = {}
 SlackHacks.db = { profile = { dialog = { enabled = true, questItemButton = false } } }
 local retail, forever = false, true
 local isOwner = false

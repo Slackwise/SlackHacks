@@ -1,5 +1,13 @@
 # SlackHacks Changelog
 
+## v41
+
+### Changes
+- Maintenance update and bug fixes
+
+### Mounts
+- Added character-specific mount defaults, prioritized general-mount situations, and dedicated service, flying override, and random favorite keybindings.
+
 ## v40
 
 ### Inventory
