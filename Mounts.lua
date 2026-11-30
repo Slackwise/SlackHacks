@@ -404,7 +404,7 @@ local function searchState(owner, kind)
   return states[owner][kind]
 end
 
---- Registers an AceGUI edit box that refreshes search results as the user types.
+--- Registers an AceGUI edit box that preserves focus when options refresh while typing.
 function module:RegisterSearchControl()
   local gui = LibStub("AceGUI-3.0")
   local controlType = "SlackHacksMountSearch"
@@ -431,10 +431,10 @@ function module:RegisterSearchControl()
     function widget:SetCallback(event, callback)
       setCallback(self, event, callback)
       if event == "OnEnterPressed" then
-        --- Commits the search text through AceConfig.
+        --- Commits the current text through AceConfig.
         ---@param control table Edit box widget.
         ---@param _ string Callback event.
-        ---@param value string Current search.
+        ---@param value string Current text.
         setCallback(self, "OnTextChanged", function(control, _, value)
           if not control.editbox:HasFocus() then return end
           local option = control:GetUserData("option")
@@ -599,6 +599,7 @@ local function situationOptions(situation)
   local args = {
     name = {
       type = "input", name = "Name", order = 1, width = "double",
+      dialogControl = "SlackHacksMountSearch", arg = searchState(situation, "name"),
       --- Reads the group name.
       ---@return string name
       get = function() return situation.name end,
@@ -709,6 +710,63 @@ local function refreshSituations()
   LibStub("AceConfigRegistry-3.0"):NotifyChange("SlackHacks")
 end
 
+--- Closes the editor without committing its draft.
+local function closeSituationEditor()
+  LibStub("AceConfigDialog-3.0"):Close(EDITOR_APP)
+end
+
+--- Commits the editor draft without changing the group's current priority.
+local function saveSituationEditor()
+  local current = editor
+  if current.saved then return end
+  local list = settings().situations
+  local index = current.original and situationIndex(current.original)
+  if current.original and not index then
+    prn("the situation no longer exists; changes were not saved.")
+    return
+  end
+  index = index or (#list + 1)
+  list[index] = current.draft
+  current.saved = true
+  selectedSituation = current.draft
+  closeSituationEditor()
+  refreshSituations()
+end
+
+--- Adds editor-only controls to AceGUI's reusable frame and restores it on release.
+---@param window table AceConfigDialog frame widget.
+local function configureSituationWindow(window)
+  local frame = window.frame
+  if not frame.slackHacksSituationClose then
+    local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
+    close:SetPoint("TOPRIGHT", frame, "TOPRIGHT", -5, -5)
+    close:SetScript("OnClick", closeSituationEditor)
+    frame.slackHacksSituationClose = close
+
+    local save = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
+    save:SetPoint("BOTTOMRIGHT", frame, "BOTTOMRIGHT", -137, 17)
+    save:SetSize(100, 20)
+    save:SetText(SAVE)
+    save:SetScript("OnClick", saveSituationEditor)
+    frame.slackHacksSituationSave = save
+  end
+  frame.slackHacksSituationClose:Show()
+  frame.slackHacksSituationSave:Show()
+  local status = window.statustext:GetParent()
+  -- Leave room for Save next to AceGUI's existing footer Close button.
+  status:ClearAllPoints()
+  status:SetPoint("BOTTOMLEFT", 15, 15)
+  status:SetPoint("BOTTOMRIGHT", -242, 15)
+  --- Restores the pooled AceGUI frame for other configuration windows.
+  window:SetCallback("OnRelease", function()
+    frame.slackHacksSituationClose:Hide()
+    frame.slackHacksSituationSave:Hide()
+    status:ClearAllPoints()
+    status:SetPoint("BOTTOMLEFT", 15, 15)
+    status:SetPoint("BOTTOMRIGHT", -132, 15)
+  end)
+end
+
 --- Opens a new or existing situation in a separate draft editor.
 ---@param situation table|nil Existing situation, or nil for a new one.
 function module:OpenSituationEditor(situation)
@@ -721,6 +779,7 @@ function module:OpenSituationEditor(situation)
   editor = { original = situation, draft = situation and CopyTable(situation) or { name = "", conditions = {} } }
   dialog:SetDefaultSize(EDITOR_APP, 600, 700)
   dialog:Open(EDITOR_APP)
+  configureSituationWindow(dialog.OpenFrames[EDITOR_APP])
 end
 
 --- Builds the separate editor, whose changes are committed only by Save.
@@ -729,28 +788,6 @@ function module:GetSituationEditorOptions()
   local current = editor
   local options = situationOptions(current.draft)
   options.name = current.original and "Edit Situation" or "New Situation"
-  options.args.save = {
-    type = "execute", name = "Save", order = 100, width = "half",
-    --- Commits the draft without changing the group's current priority.
-    func = function()
-      local list = settings().situations
-      local index = current.original and situationIndex(current.original)
-      if current.original and not index then
-        prn("the situation no longer exists; changes were not saved.")
-        return
-      end
-      index = index or (#list + 1)
-      list[index] = current.draft
-      selectedSituation = current.draft
-      LibStub("AceConfigDialog-3.0"):Close(EDITOR_APP)
-      refreshSituations()
-    end,
-  }
-  options.args.cancel = {
-    type = "execute", name = "Cancel", order = 101, width = "half",
-    --- Discards the draft.
-    func = function() LibStub("AceConfigDialog-3.0"):Close(EDITOR_APP) end,
-  }
   return options
 end
 
@@ -917,7 +954,7 @@ function module:GetOptions(bindingOption)
   end
   situations.description = {
     type = "description", order = 0, width = "full",
-    name = "General Mount and the match-target fallback use the first matching group with a usable mount, then the swimming, flying, or ground default, then a random favorite. Service bindings ignore these groups and use their default or a random usable mount with that service.",
+    name = "The below created situations override the General Mount binding if ALL conditions are met. The list is processed top-to-bottom until a matching condition is met. If none is met, the default General Mount is summoned.",
   }
   situations.list = {
     type = "select", name = "Situations", order = 1, width = "full",

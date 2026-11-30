@@ -519,23 +519,78 @@ local registry = {
   ---@param name string Application name.
   NotifyChange = function(_, name) notifications[#notifications + 1] = name end,
 }
+SAVE = "Save"
+--- Creates a native button for the editor window.
+---@param _ string Frame type.
+---@param _ string|nil Frame name.
+---@param parent table Parent frame.
+---@param template string Blizzard button template.
+---@return table button Mocked button.
+function CreateFrame(_, _, parent, template)
+  local button = { parent = parent, template = template, scripts = {} }
+  --- Captures an anchor.
+  ---@param ... any Anchor arguments.
+  function button:SetPoint(...) self.point = { ... } end
+  --- Captures the button size.
+  ---@param width number Width.
+  ---@param height number Height.
+  function button:SetSize(width, height) self.width, self.height = width, height end
+  --- Captures button text.
+  ---@param text string Text.
+  function button:SetText(text) self.text = text end
+  --- Captures a script.
+  ---@param name string Script name.
+  ---@param callback function Callback.
+  function button:SetScript(name, callback) self.scripts[name] = callback end
+  --- Shows the button.
+  function button:Show() self.shown = true end
+  --- Hides the button.
+  function button:Hide() self.shown = false end
+  return button
+end
+local status = { points = {} }
+--- Clears mocked footer anchors.
+function status:ClearAllPoints() self.points = {} end
+--- Captures a footer anchor.
+---@param point string Anchor point.
+---@param ... any Anchor arguments.
+function status:SetPoint(point, ...) self.points[point] = { ... } end
+local editorWindow = { frame = {}, events = {}, statustext = {} }
+--- Returns the mocked footer status frame.
+---@return table status Footer status frame.
+function editorWindow.statustext:GetParent() return status end
+--- Records a window callback.
+---@param event string Event name.
+---@param callback function Callback.
+function editorWindow:SetCallback(event, callback) self.events[event] = callback end
+--- Reports whether the editor is open.
+---@return boolean shown
+function editorWindow:IsShown() return self.shown end
+--- Focuses the existing editor.
+function editorWindow:Show() self.shown = true end
 local dialog = { OpenFrames = {} }
 --- Accepts the editor's default size.
 function dialog:SetDefaultSize() end
 --- Opens the mocked editor.
 ---@param name string Application name.
 function dialog:Open(name)
-  self.OpenFrames[name] = {
-    --- Reports whether the editor is open.
-    ---@return boolean shown
-    IsShown = function() return true end,
-    --- Focuses the existing editor.
-    Show = function() end,
-  }
+  self.OpenFrames[name] = editorWindow
+  editorWindow:Show()
 end
 --- Closes the mocked editor.
 ---@param name string Application name.
-function dialog:Close(name) self.OpenFrames[name] = nil end
+function dialog:Close(name)
+  local window = self.OpenFrames[name]
+  if window then
+    window.shown = false
+    window.events.OnRelease()
+    self.OpenFrames[name] = nil
+  end
+end
+--- Clicks the editor's fixed footer Save button.
+local function saveEditor() editorWindow.frame.slackHacksSituationSave.scripts.OnClick() end
+--- Clicks the editor's top-right close button.
+local function closeEditor() editorWindow.frame.slackHacksSituationClose.scripts.OnClick() end
 --- Supplies the mocked libraries.
 ---@param name string Library name.
 ---@return table library
@@ -577,6 +632,13 @@ widget:SetDisabled(false)
 widget.children[2].children[1]:Fire("OnClick")
 assert(#settings.situations == 0)
 local situation = registered.SlackHacksMountSituation().args
+assert(situation.name.dialogControl == "SlackHacksMountSearch")
+assert(not situation.save and not situation.cancel)
+local closeButton, saveButton = editorWindow.frame.slackHacksSituationClose, editorWindow.frame.slackHacksSituationSave
+assert(closeButton.template == "UIPanelCloseButton" and closeButton.shown and closeButton.point[1] == "TOPRIGHT")
+assert(saveButton.template == "UIPanelButtonTemplate" and saveButton.shown
+  and saveButton.text == "Save" and saveButton.point[1] == "BOTTOMRIGHT")
+assert(status.points.BOTTOMRIGHT[1] == -242)
 assert(not situation.difficulty)
 assert(not situation.guildMode)
 assert(situation.group.values[1] == "In Party" and situation.group.values[2] == "In Raid Group"
@@ -594,8 +656,11 @@ situation.mountResults.set(nil, 2)
 situation.swimming.set(nil, true)
 assert(#settings.situations == 0)
 assert(not situation.friendMode and not situation.friendSearch and not situation.friends)
-situation.save.func()
+saveEditor()
 assert(settings.situations[1].name == "Swimming" and settings.situations[1].mountID == 2)
+assert(not closeButton.shown and not saveButton.shown and status.points.BOTTOMRIGHT[1] == -132)
+saveEditor()
+assert(#settings.situations == 1)
 assert(settings.situations[1].conditions.group.party and not settings.situations[1].conditions.group.allGuild)
 assert(list.get() == 1 and list.values()[1] == "Swimming")
 module:OpenSituationEditor(settings.situations[1])
@@ -603,16 +668,16 @@ situation = registered.SlackHacksMountSituation().args
 situation.name.set(nil, "Changed")
 situation.group.set(nil, 1, false)
 assert(settings.situations[1].name == "Swimming" and settings.situations[1].conditions.group.party)
-situation.cancel.func()
+closeEditor()
 module:OpenSituationEditor(settings.situations[1])
 situation = registered.SlackHacksMountSituation().args
 situation.name.set(nil, "Edited")
-situation.save.func()
+saveEditor()
 assert(settings.situations[1].name == "Edited" and settings.situations[1].conditions.group.party)
 module:OpenSituationEditor()
 situation = registered.SlackHacksMountSituation().args
 situation.name.set(nil, "Second")
-situation.save.func()
+saveEditor()
 assert(list.get() == 2)
 module:MoveSituation(-1)
 assert(list.get() == 1 and settings.situations[2].name == "Edited")
@@ -674,17 +739,17 @@ module:OpenSituationEditor(settings.situations[1])
 situation = registered.SlackHacksMountSituation().args
 module:ConfirmDeleteSituation()
 StaticPopupDialogs[confirmation.id].OnAccept(nil, confirmation.data)
-situation.save.func()
+saveEditor()
 assert(#settings.situations == 0 and state.messages[#state.messages]:find("no longer exists", 1, true))
 dialog:Close("SlackHacksMountSituation")
 module:OpenSituationEditor()
 situation = registered.SlackHacksMountSituation().args
-situation.cancel.func()
+closeEditor()
 assert(#settings.situations == 0)
 C_Weather = nil
 module:OpenSituationEditor()
 assert(not registered.SlackHacksMountSituation().args.weather)
-registered.SlackHacksMountSituation().args.cancel.func()
+closeEditor()
 C_Weather = weatherAPI
 
 -- Validate the actual generated option shape using the bundled AceConfig registry.
