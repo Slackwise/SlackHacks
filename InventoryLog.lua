@@ -290,6 +290,9 @@ function module:Record(item, action, count, direction, counterparty, details)
     lootSource = details and details.lootSource, lootLocation = details and details.lootLocation,
     questID = details and details.questID, questName = details and details.questName }
   table.insert(ledger().entries, entry)
+  if details and details.lootEntries then
+    details.lootEntries[#details.lootEntries + 1] = entry
+  end
 end
 
 --- Commit server-confirmed transfers and offset the baseline to prevent duplicate delta records.
@@ -550,6 +553,22 @@ local function lootSourceName(sources)
   return #names > 0 and table.concat(names, ", ") or nil
 end
 
+--- Retry an unresolved loot source after combat and update any already-recorded entries.
+---@param details table Loot details shared with pending inventory correlations.
+local function retryLootSourceAfterCombat(details)
+  details.lootEntries = {}
+  --- Resolve the captured sources and update any records created during combat.
+  runAfterCombat(function()
+    local name = lootSourceName(details.sources)
+    if name then
+      details.lootSource = name
+      for _, entry in ipairs(details.lootEntries) do entry.lootSource = name end
+      if #details.lootEntries > 0 then module:Refresh() end
+    end
+    details.lootEntries = nil
+  end)
+end
+
 --- Capture the native subzone and zone at loot time, omitting unavailable or duplicate names.
 ---@return string|nil location Loot location.
 local function lootLocation()
@@ -616,7 +635,12 @@ function module:OnLootSlotCleared(event, slot)
     if item.sources and not item.lootSource then
       item.lootSource = lootSourceName(item.sources)
     end
-    if item.action then self:Expect(item.action, item.link, item.count, 1, nil, item) end
+    if item.action then
+      local candidate = self:Expect(item.action, item.link, item.count, 1, nil, item)
+      if candidate and item.sources and not item.lootSource and InCombatLockdown() then
+        retryLootSourceAfterCombat(item)
+      end
+    end
     loot[slot] = nil
   end
   self:QueueReconcile()

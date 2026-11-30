@@ -42,6 +42,7 @@ local inbox = {}
 local lootUnits, guidTokens, zone, subzone = {}, {}, nil, nil
 local cursor, lootItems, lootSources = nil, {}, {}
 local frames, callbacks, modules = {}, {}, {}
+local inCombat, afterCombat = false, {}
 local popup, notices = nil, {}
 local tradePartner = "Trade Partner-Realm"
 StaticPopupDialogs = {}
@@ -77,6 +78,15 @@ SlackHacks = setmetatable({ db = {
     listviewBag = { customEssentialItems = {}, flagFilters = {} } },
 } }, { __index = _G })
 SlackHacks.Self = SlackHacks
+--- Report whether combat lockdown is active.
+---@return boolean active Combat state.
+function InCombatLockdown() return inCombat end
+--- Capture callbacks queued for the end of combat.
+---@param callback function Deferred action.
+function SlackHacks.runAfterCombat(callback)
+  assert(inCombat, "Loot source retries must only be queued in combat")
+  afterCombat[#afterCombat + 1] = callback
+end
 --- Report addon-wide enable state independently of child module preferences.
 ---@return boolean enabled Addon preference.
 function SlackHacks:IsEnabled() return self.rootEnabled ~= false end
@@ -536,6 +546,7 @@ end
 local function reset(count)
   bags, equipped, mail, offered, received = { [0] = { stack(link, count) } }, {}, {}, {}, {}
   inbox = {}
+  inCombat, afterCombat = false, {}
   lootUnits, guidTokens, zone, subzone = {}, {}, nil, nil
   if MailFrame then MailFrame:Hide() end
   cursor = nil
@@ -1225,6 +1236,86 @@ log:OnLootSlotCleared("LOOT_SLOT_CLEARED", 1)
 bags[0][1].stackCount = 6
 log:Reconcile()
 assert(#data.entries == 0, "A secret loot source GUID must not be inspected or classified speculatively")
+
+reset(5)
+inCombat = true
+lootItems, lootSources = { { link = link, count = 2 } }, { corpseGUID }
+lootUnits.target = { guid = secretLootValue, name = "Restricted Target" }
+log:OnLootOpened("LOOT_READY")
+log:OnLootSlotCleared("LOOT_SLOT_CLEARED", 1)
+assert(#afterCombat == 1, "An unresolved combat loot source must be queued once")
+bags[0][1].stackCount = 6
+log:Reconcile()
+bags[0][1].stackCount = 7
+log:Reconcile()
+assert(#data.entries == 2 and not data.entries[1].lootSource and not data.entries[2].lootSource)
+inCombat = false
+lootUnits.target = { guid = corpseGUID, name = "Recovered Wolf" }
+afterCombat[1]()
+assert(data.entries[1].lootSource == "Recovered Wolf" and data.entries[2].lootSource == "Recovered Wolf",
+  "Post-combat identification must update every entry from the same loot slot")
+
+reset(5)
+inCombat = true
+lootItems, lootSources = { { link = link, count = 1 } }, { corpseGUID }
+log:OnLootOpened("LOOT_READY")
+log:OnLootSlotCleared("LOOT_SLOT_CLEARED", 1)
+inCombat = false
+lootUnits.mouseover = { guid = corpseGUID, name = "Early Recovery" }
+afterCombat[1]()
+bags[0][1].stackCount = 6
+log:Reconcile()
+check(1, "Looted", 1, 1)
+assert(data.entries[1].lootSource == "Early Recovery",
+  "A post-combat retry before inventory reconciliation must populate the later entry")
+
+reset(5)
+inCombat = true
+lootItems, lootSources = { { link = link, count = 1 } }, { corpseGUID }
+log:OnLootOpened("LOOT_READY")
+log:OnLootSlotCleared("LOOT_SLOT_CLEARED", 1)
+bags[0][1].stackCount = 6
+log:Reconcile()
+inCombat = false
+lootUnits.target = { guid = secondCorpse, name = "Unrelated Target" }
+afterCombat[1]()
+assert(#data.entries == 1 and not data.entries[1].lootSource,
+  "A post-combat retry must leave the source blank if the corpse is no longer available")
+
+reset(5)
+inCombat = true
+lootItems, lootSources = { { link = link, count = 2 } }, { { corpseGUID, 1, secondCorpse, 1 } }
+lootUnits.target = { guid = corpseGUID, name = "Forest Wolf" }
+log:OnLootOpened("LOOT_READY")
+log:OnLootSlotCleared("LOOT_SLOT_CLEARED", 1)
+bags[0][1].stackCount = 7
+log:Reconcile()
+assert(not data.entries[1].lootSource and #afterCombat == 1)
+inCombat = false
+lootUnits.mouseover = { guid = secondCorpse, name = "Forest Boar" }
+afterCombat[1]()
+assert(data.entries[1].lootSource == "Forest Wolf, Forest Boar",
+  "Post-combat area loot attribution must identify every corpse")
+
+reset(5)
+inCombat = true
+lootItems, lootSources = { { link = link, count = 1 } }, { corpseGUID }
+lootUnits.target = { guid = corpseGUID, name = "Already Known" }
+log:OnLootOpened("LOOT_READY")
+log:OnLootSlotCleared("LOOT_SLOT_CLEARED", 1)
+bags[0][1].stackCount = 6
+log:Reconcile()
+assert(#afterCombat == 0 and data.entries[1].lootSource == "Already Known",
+  "A resolved combat loot source must not queue a redundant retry")
+
+reset(5)
+lootItems, lootSources = { { link = link, count = 1 } }, { corpseGUID }
+log:OnLootOpened("LOOT_READY")
+log:OnLootSlotCleared("LOOT_SLOT_CLEARED", 1)
+bags[0][1].stackCount = 6
+log:Reconcile()
+assert(#afterCombat == 0 and not data.entries[1].lootSource,
+  "Unresolved loot outside combat must not queue a retry")
 
 reset(5)
 issecretvalue = nil
