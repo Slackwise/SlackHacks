@@ -490,16 +490,23 @@ local function advanceQuickSell(active, skipped)
   end
 end
 
---- Report a vendor-value skip in red while preserving the item's normal chat-link color.
+--- Report a near-vendor price skip in red while preserving the item's normal chat-link color.
 ---@param active table Active posting job.
----@param price number Selected per-item auction buyout.
+---@param price number Final per-item posting price, including any equipment undercut.
 ---@param vendorPrice number Per-item vendor value.
 local function skipVendorPrice(active, price, vendorPrice)
   local item = active.items[active.index]
   prn(RED_FONT_COLOR:WrapTextInColorCode(("Quick Sell skipped %d x "):format(item.count)) .. item.link
-    .. RED_FONT_COLOR:WrapTextInColorCode((": AH price %s each is at or below vendor value %s each."):format(
+    .. RED_FONT_COLOR:WrapTextInColorCode((": posting price %s each does not exceed vendor value %s each by more than 1 copper."):format(
       GetMoneyString(price), GetMoneyString(vendorPrice))))
   advanceQuickSell(active, true)
+end
+
+--- Validate an exact native buyout amount without rounding or substituting a price.
+---@param price any Native listing price.
+---@return boolean valid Whether the price is a nonnegative, finite integer.
+local function validBuyout(price)
+  return type(price) == "number" and price >= 0 and price < math.huge and price == math.floor(price)
 end
 
 --- Accept only completed live results, using Blizzard's native item-variant selection.
@@ -529,16 +536,25 @@ local function onPostResult(event, resultKey)
     current.waiting, current.more = false, true
     return
   end
-  local result
+  local price
   if commodity then
-    result = api.GetCommoditySearchResultInfo(current.key.itemID, 1)
+    -- Use the live minimum even if the native list is currently sorted in another order.
+    for index = 1, api.GetNumCommoditySearchResults(current.key.itemID) do
+      local result = api.GetCommoditySearchResultInfo(current.key.itemID, index)
+      local unitPrice = result and result.unitPrice
+      if not validBuyout(unitPrice) then
+        finishQuickSell(active, "Quick Sell stopped because the Auction House returned an invalid listing price.")
+        return
+      end
+      price = not price and unitPrice or math.min(price, unitPrice)
+    end
   else
     -- Native selection handles item levels, uncommon items, pets, and bid-only listings.
-    result = AuctionHouseItemSellFrameMixin.GetBestEntry({
+    local result = AuctionHouseItemSellFrameMixin.GetBestEntry({
       itemLocation = current.location, listDisplayedItemKey = current.key,
     })
+    price = result and result.buyoutAmount
   end
-  local price = result and (commodity and result.unitPrice or result.buyoutAmount)
   local vendorPrice = select(11, C_Item.GetItemInfo(active.items[active.index].link))
   if type(vendorPrice) ~= "number" or vendorPrice < 0 or vendorPrice >= math.huge
     or vendorPrice ~= math.floor(vendorPrice) then
@@ -551,11 +567,19 @@ local function onPostResult(event, resultKey)
     advanceQuickSell(active, true)
     return
   end
-  if type(price) ~= "number" or price < 0 or price ~= math.floor(price) or price >= math.huge then
+  if not validBuyout(price) then
     finishQuickSell(active, "Quick Sell stopped because the Auction House returned an invalid listing price.")
     return
   end
-  if price <= vendorPrice then skipVendorPrice(active, price, vendorPrice); return end
+  if current.equipment then price = price - 1 end
+  if price <= vendorPrice + 1 then skipVendorPrice(active, price, vendorPrice); return end
+  if current.equipment and api.SupportsCopperValues and not api.SupportsCopperValues()
+    and price % COPPER_PER_SILVER ~= 0 then
+    prn("Quick Sell skipped " .. active.items[active.index].link
+      .. ": this client cannot post the exact one-copper equipment undercut.")
+    advanceQuickSell(active, true)
+    return
+  end
   current.price, current.waiting = price, false
   active.ready = true
   postProgress.note:SetText("Next: " .. active.items[active.index].link .. " - " .. GetMoneyString(price))
@@ -580,7 +604,7 @@ local function awaitNextPost(active, current, delay)
     if current.more then
       if current.commodity then api.RequestMoreCommoditySearchResults(current.key.itemID)
       else api.RequestMoreItemSearchResults(current.key) end
-    elseif current.byItemID then
+    elseif current.equipment then
       api.SendSellSearchQuery(current.key, current.sorts, false)
     else
       api.SendSearchQuery(current.key, current.sorts, false)
@@ -629,7 +653,7 @@ prepareNextPost = function(active)
     return
   end
   active.current = { location = location, key = key, commodity = commodity,
-    byItemID = not commodity and keyInfo.isEquipment, deadline = GetTime() + 30,
+    equipment = not commodity and keyInfo.isEquipment, deadline = GetTime() + 30,
     sorts = sorts }
   postProgress.note:SetText("Checking live price: " .. item.link)
   awaitNextPost(active, active.current)
@@ -687,9 +711,9 @@ postCurrentItem = function(active)
   if not api.ShouldAutoPopulatePrice() or type(vendorPrice) ~= "number"
     or vendorPrice < 0 or vendorPrice >= math.huge or vendorPrice ~= math.floor(vendorPrice)
     or not price then
-    return stop("a live price above vendor value could not be verified.")
+    return stop("a live price with the required margin above vendor value could not be verified.")
   end
-  if price <= vendorPrice then skipVendorPrice(active, price, vendorPrice); return end
+  if price <= vendorPrice + 1 then skipVendorPrice(active, price, vendorPrice); return end
   local commodity = active.current.commodity
   if api.GetItemCommodityStatus(location) ~= (commodity and Enum.ItemCommodityStatus.Commodity
     or Enum.ItemCommodityStatus.Item) then
@@ -759,7 +783,7 @@ local function quickSellProgressWindow()
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     GameTooltip:SetText("Post Next")
     GameTooltip:AddLine("Blizzard requires a click for each auction posting.", 1, 1, 1, true)
-    GameTooltip:AddLine("Live prices must be above vendor value; items without a matching buyout are skipped.",
+    GameTooltip:AddLine("Final posting prices must be at least 2 copper above vendor value; items without a matching buyout are skipped.",
       1, 1, 1, true)
     GameTooltip:Show()
   end)
@@ -791,7 +815,8 @@ function auction.QuickSell(items, refresh)
     "GetAvailablePostCount", "PostItem", "ConfirmPostItem", "PostCommodity", "ConfirmPostCommodity",
     "CalculateItemDeposit", "CalculateCommodityDeposit", "ShouldAutoPopulatePrice",
     "GetItemKeyFromItem", "GetItemKeyInfo", "SendSearchQuery", "SendSellSearchQuery",
-    "HasFullCommoditySearchResults", "HasFullItemSearchResults", "GetCommoditySearchResultInfo",
+    "HasFullCommoditySearchResults", "HasFullItemSearchResults",
+    "GetNumCommoditySearchResults", "GetCommoditySearchResultInfo",
     "GetNumItemSearchResults", "GetItemSearchResultInfo",
     "RequestMoreCommoditySearchResults", "RequestMoreItemSearchResults",
   }

@@ -3881,17 +3881,26 @@ local function openFiltersMenu(anchor, root, log)
   local function refresh()
     if log then log:Refresh() else updateFiltersLabel(); renderRows() end
   end
-  --- Enable every visible filter without changing other bag settings.
-  local function checkAll()
-    if not log then bag.flagFilters.unflagged = true end
-    for _, status in ipairs(statuses) do bag.flagFilters[status.id] = true end
+  --- Set every visible filter without changing recording preferences or other settings.
+  ---@param checked boolean Whether to select every visible filter.
+  local function setAll(checked)
+    if not log then bag.flagFilters.unflagged = checked end
+    for _, status in ipairs(statuses) do bag.flagFilters[status.id] = checked end
     for _, binding in ipairs(BINDING_FILTERS) do
-      if not binding.retailOnly or isRetail() then bag.bindingFilters[binding.id] = true end
+      if not binding.retailOnly or isRetail() then bag.bindingFilters[binding.id] = checked end
     end
     for _, category in ipairs(log and INVENTORY_LOG_CATEGORIES or ITEM_CATEGORIES) do
-      bag.categoryFilters[category.id] = true
+      bag.categoryFilters[category.id] = checked
     end
     refresh()
+  end
+  --- Enable every visible filter.
+  local function checkAll()
+    setAll(true)
+  end
+  --- Uncheck every visible filter.
+  local function uncheckAll()
+    setAll(false)
   end
   --- Toggle a filter and refresh the displayed rows.
   ---@param filters table Saved filter values.
@@ -3903,6 +3912,7 @@ local function openFiltersMenu(anchor, root, log)
   if root then
     local checkAllButton = root:CreateButton("Show All", checkAll)
     checkAllButton:SetResponse(MenuResponse.Refresh)
+    root:CreateButton("Uncheck All", uncheckAll):SetResponse(MenuResponse.Refresh)
     root:CreateTitle(log and "Actions" or "Flags")
     if not log then
       root:CreateCheckbox("Unflagged", function() return bag.flagFilters.unflagged ~= false end,
@@ -3932,6 +3942,7 @@ local function openFiltersMenu(anchor, root, log)
   else
     local menu = {
       { text = "Show All", notCheckable = true, keepShownOnClick = true, func = checkAll },
+      { text = "Uncheck All", notCheckable = true, keepShownOnClick = true, func = uncheckAll },
     }
     menu[#menu + 1] = { text = log and "Actions" or "Flags", isTitle = true, notCheckable = true }
     if not log then

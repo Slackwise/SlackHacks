@@ -121,6 +121,8 @@ for _, action in ipairs(SlackHacks.InventoryLog.ACTIONS) do
   assert(logGroup.args.actionsToLog.args[action.id].get())
 end
 assert(logGroup.args.actionsToLog.args.Purchased.get(), "Vendor purchases must be selectable and enabled by default")
+assert(logGroup.args.actionsToLog.args.Mail.get() and logGroup.args.actionsToLog.args.Sent.get()
+  and not logGroup.args.actionsToLog.args.Mailed, "Mail and Sent must replace the combined Mailed option")
 assert(not logGroup.args.actionsToLog.args.Used and not logGroup.args.actionsToLog.args.Unknown
   and logGroup.args.actionsToLog.args.Created.get(),
   "Used and Unknown must not be recording options; Created must remain enabled by default")
@@ -704,12 +706,15 @@ local dbFrame = { scripts = {}, RegisterEvent = function() end }
 function dbFrame:SetScript(event, handler) self.scripts[event] = handler end
 CreateFrame = function() return dbFrame end
 assert(loadfile("Libs/Ace3/AceDB-3.0/AceDB-3.0.lua"))()
-local saved = { profiles = { Default = { listviewBag = {
+local saved = { profiles = { Default = { inventoryLog = { actionsToLog = { Mailed = false, Sent = true } }, listviewBag = {
   enabled = true, categoryFilters = { special = false }, trashItems = { retained = true },
 } } } }
 local aceDB = LibStub("AceDB-3.0")
 local oldDB = SlackHacks.db
 SlackHacks.db = aceDB:New(saved, SlackHacks.dbDefaults, true)
+local mailSettings = SlackHacks.InventoryLog:GetSettings().actionsToLog
+assert(mailSettings.Mail == false and mailSettings.Sent == true and rawget(mailSettings, "Mailed") == nil,
+  "Real AceDB defaults must not override migrated mail opt-outs or an explicit Sent preference")
 local savedBag = SlackHacks.db.profile.listviewBag
 assert(not savedBag.categoryFilters.special and savedBag.trashItems.retained
   and not savedBag.essentialItems.arrows and not savedBag.essentialItems.soulShards

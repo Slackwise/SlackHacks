@@ -757,16 +757,16 @@ CONFIG_MIGRATIONS = {
     end
   end,
   -- Config v18, ships in addon v38.
-  --- Initialize the opt-in ledger and retire removed filters without losing history.
+  --- Initialize the opt-in ledger, split Mail/Sent actions, and retire removed filters without losing history.
   [18] = function()
-    --- Preserve the former Inventory checkbox when moving to standalone module settings.
+    --- Preserve the former Inventory checkbox and combined Mailed recording choices.
     ---@param profile table Saved profile.
     local function migrateProfile(profile)
       Self.InventoryLog:MigrateProfileSettings(profile)
     end
     for _, profile in pairs(Self.db.profiles or {}) do migrateProfile(profile) end
     migrateProfile(Self.db.profile)
-    --- Preserve character history while retiring obsolete ledger filters.
+    --- Preserve character history and filters while splitting received Mail from outgoing Sent.
     ---@param character table Saved character data.
     local function migrateCharacter(character)
       Self.InventoryLog:MigrateCharacterSettings(character)
