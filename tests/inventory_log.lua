@@ -42,7 +42,8 @@ local inbox = {}
 local lootUnits, guidTokens, zone, subzone = {}, {}, nil, nil
 local cursor, lootItems, lootSources = nil, {}, {}
 local frames, callbacks, modules = {}, {}, {}
-local inCombat, afterCombat = false, {}
+local inCombat = false
+local aceHook, nativeHookCount = nil, 0
 local popup, notices = nil, {}
 local tradePartner = "Trade Partner-Realm"
 StaticPopupDialogs = {}
@@ -81,11 +82,10 @@ SlackHacks.Self = SlackHacks
 --- Report whether combat lockdown is active.
 ---@return boolean active Combat state.
 function InCombatLockdown() return inCombat end
---- Capture callbacks queued for the end of combat.
+--- Reject shared callbacks that cannot be cancelled by the module lifecycle.
 ---@param callback function Deferred action.
 function SlackHacks.runAfterCombat(callback)
-  assert(inCombat, "Loot source retries must only be queued in combat")
-  afterCombat[#afterCombat + 1] = callback
+  error("Inventory Log must own and cancel its combat retries")
 end
 --- Report addon-wide enable state independently of child module preferences.
 ---@return boolean enabled Addon preference.
@@ -373,11 +373,15 @@ function SlackHacks:NewModule(name)
   function result:CancelTimer(timer) timer.cancelled = true end
   --- Remove event registrations when disabled.
   function result:UnregisterAllEvents() self.events = {} end
+  --- Remove temporary event handling once pending work completes.
+  ---@param event string Native event.
+  function result:UnregisterEvent(event) self.events[event] = nil end
   --- Cancel all module timers when disabled.
   function result:CancelAllTimers()
     for _, timer in ipairs(self.timers) do timer.cancelled = true end
     if self.repeating then self.repeating.cancelled = true end
   end
+  if name == "InventoryLog" then aceHook:Embed(result) end
   return result
 end
 --- Record AceDB profile lifecycle callbacks.
@@ -385,9 +389,29 @@ function SlackHacks.db.RegisterCallback(receiver, event, method) callbacks[event
 SlackHacks.db.UnregisterAllCallbacks = noop
 --- Capture post-hooks without executing or replacing protected APIs.
 function hooksecurefunc(target, name, callback)
-  if type(target) == "string" then hooks[target] = name
-  else hooks[target] = hooks[target] or {}; hooks[target][name] = callback end
+  nativeHookCount = nativeHookCount + 1
+  if type(target) == "string" then
+    local previous = hooks[target]
+    --- Dispatch Blizzard's permanent secure hook chain, including deactivated AceHook wrappers.
+    ---@param ... any Native request arguments.
+    hooks[target] = function(...)
+      if previous then previous(...) end
+      name(...)
+    end
+  else
+    hooks[target] = hooks[target] or {}
+    local previous = hooks[target][name]
+    --- Dispatch native object-method hooks without replacing earlier wrappers.
+    ---@param ... any Native request arguments.
+    hooks[target][name] = function(...)
+      if previous then previous(...) end
+      callback(...)
+    end
+  end
 end
+--- Allow the real AceHook library to inspect the mocked native functions.
+---@return boolean secure Whether the mocked function is protected.
+function issecurevariable() return false end
 C_Item = {}
 local questTitles = { [277] = "An Example Quest", [98310] = "Gleaning Our Future", [98282] = "Alchemical Hazards" }
 local questTitleLoads = {}
@@ -548,11 +572,24 @@ C_Spell = {}
 --- Supply localized native gathering spell names.
 function C_Spell.GetSpellName(spellID) return tostring(spellID) end
 
+do
+  local registry = LibStub
+  LibStub = nil
+  assert(loadfile("Libs\\Ace3\\LibStub\\LibStub.lua"))()
+  assert(loadfile("Libs\\Ace3\\AceHook-3.0\\AceHook-3.0.lua"))()
+  aceHook = LibStub("AceHook-3.0")
+  LibStub = registry
+end
 assert(loadfile("ListviewBag.lua"))()
 assert(loadfile("InventoryLog.lua"))()
 local log = SlackHacks.InventoryLog
 log:OnInitialize()
 assert(not log:IsEnabled() and not log.active, "The opt-in Ace3 module must start disabled")
+assert(not next(log.events) and not next(log.timers) and nativeHookCount == 0,
+  "A disabled module must not register native events, timers, or request hooks at startup")
+log:Enable()
+assert(not log.active and not log:IsObserving() and not next(log.events) and nativeHookCount == 0,
+  "An Ace3 enable attempt with logging turned off must fully disable again without installing observers")
 log:Open()
 assert(not frames.SlackHacksInventoryLogFrame and not log:IsLoggingEnabled()
   and popup.id == "SLACKHACKS_ENABLE_INVENTORY_LOG",
@@ -570,7 +607,7 @@ end
 local function reset(count)
   bags, equipped, mail, offered, received = { [0] = { stack(link, count) } }, {}, {}, {}, {}
   inbox = {}
-  inCombat, afterCombat = false, {}
+  inCombat = false
   lootUnits, guidTokens, zone, subzone = {}, {}, nil, nil
   if MailFrame then MailFrame:Hide() end
   cursor = nil
@@ -1299,7 +1336,8 @@ lootItems, lootSources = { { link = link, count = 2 } }, { corpseGUID }
 lootUnits.target = { guid = secretLootValue, name = "Restricted Target" }
 log:OnLootOpened("LOOT_READY")
 log:OnLootSlotCleared("LOOT_SLOT_CLEARED", 1)
-assert(#afterCombat == 1, "An unresolved combat loot source must be queued once")
+assert(log.events.PLAYER_REGEN_ENABLED == "OnCombatEnded",
+  "An unresolved combat loot source must use a module-owned event")
 bags[0][1].stackCount = 6
 log:Reconcile()
 bags[0][1].stackCount = 7
@@ -1307,7 +1345,8 @@ log:Reconcile()
 assert(#data.entries == 2 and not data.entries[1].lootSource and not data.entries[2].lootSource)
 inCombat = false
 lootUnits.target = { guid = corpseGUID, name = "Recovered Wolf" }
-afterCombat[1]()
+log:OnCombatEnded()
+assert(not log.events.PLAYER_REGEN_ENABLED, "A completed combat retry must unregister its event")
 assert(data.entries[1].lootSource == "Recovered Wolf" and data.entries[2].lootSource == "Recovered Wolf",
   "Post-combat identification must update every entry from the same loot slot")
 
@@ -1318,7 +1357,7 @@ log:OnLootOpened("LOOT_READY")
 log:OnLootSlotCleared("LOOT_SLOT_CLEARED", 1)
 inCombat = false
 lootUnits.mouseover = { guid = corpseGUID, name = "Early Recovery" }
-afterCombat[1]()
+log:OnCombatEnded()
 bags[0][1].stackCount = 6
 log:Reconcile()
 check(1, "Looted", 1, 1)
@@ -1334,7 +1373,7 @@ bags[0][1].stackCount = 6
 log:Reconcile()
 inCombat = false
 lootUnits.target = { guid = secondCorpse, name = "Unrelated Target" }
-afterCombat[1]()
+log:OnCombatEnded()
 assert(#data.entries == 1 and not data.entries[1].lootSource,
   "A post-combat retry must leave the source blank if the corpse is no longer available")
 
@@ -1346,10 +1385,10 @@ log:OnLootOpened("LOOT_READY")
 log:OnLootSlotCleared("LOOT_SLOT_CLEARED", 1)
 bags[0][1].stackCount = 7
 log:Reconcile()
-assert(not data.entries[1].lootSource and #afterCombat == 1)
+assert(not data.entries[1].lootSource and log.events.PLAYER_REGEN_ENABLED == "OnCombatEnded")
 inCombat = false
 lootUnits.mouseover = { guid = secondCorpse, name = "Forest Boar" }
-afterCombat[1]()
+log:OnCombatEnded()
 assert(data.entries[1].lootSource == "Forest Wolf, Forest Boar",
   "Post-combat area loot attribution must identify every corpse")
 
@@ -1361,7 +1400,7 @@ log:OnLootOpened("LOOT_READY")
 log:OnLootSlotCleared("LOOT_SLOT_CLEARED", 1)
 bags[0][1].stackCount = 6
 log:Reconcile()
-assert(#afterCombat == 0 and data.entries[1].lootSource == "Already Known",
+assert(not log.events.PLAYER_REGEN_ENABLED and data.entries[1].lootSource == "Already Known",
   "A resolved combat loot source must not queue a redundant retry")
 
 reset(5)
@@ -1370,8 +1409,59 @@ log:OnLootOpened("LOOT_READY")
 log:OnLootSlotCleared("LOOT_SLOT_CLEARED", 1)
 bags[0][1].stackCount = 6
 log:Reconcile()
-assert(#afterCombat == 0 and not data.entries[1].lootSource,
+assert(not log.events.PLAYER_REGEN_ENABLED and not data.entries[1].lootSource,
   "Unresolved loot outside combat must not queue a retry")
+
+reset(5)
+do
+  inCombat = true
+  lootItems, lootSources = { { link = link, count = 1 } }, { corpseGUID }
+  log:OnLootOpened("LOOT_READY")
+  log:OnLootSlotCleared("LOOT_SLOT_CLEARED", 1)
+  bags[0][1].stackCount = 6
+  log:Reconcile()
+  local entry = data.entries[1]
+  log:QueueReconcile()
+  local timerCount = #log.timers
+  log:Disable()
+  assert(log:GetSettings().enabled and not log:IsObserving() and not next(log.events),
+    "Disabling Ace3 must stop observation even when the saved logging preference remains enabled")
+  assert(log.repeating.cancelled, "Disabling must cancel retention maintenance")
+  for _, timer in ipairs(log.timers) do
+    assert(timer.cancelled, "Disabling must cancel every pending reconciliation timer")
+  end
+  local getSettings = log.GetSettings
+  --- Reject any settings reads or logging work from disabled callbacks.
+  function log:GetSettings() error("Disabled observation must return before reading settings") end
+  for target, hook in pairs(hooks) do
+    if type(target) == "table" then
+      for _, callback in pairs(hook) do callback() end
+    else
+      hook()
+    end
+  end
+  for _, method in ipairs({ "OnCombatEnded", "OnLootOpened", "OnLootSlotCleared", "OnCursorChanged",
+    "OnQuestDataLoaded", "OnQuestLootReceived", "OnSpellSucceeded", "OnItemCreated", "OnTradeUpdated",
+    "OnAuctionSellChanged", "OnInfoMessage", "OnMailSuccess", "OnMailFailed", "OnInboxUpdate",
+    "OnInteraction", "OnAcquiredBagUpdate", "ResetTracking", "QueueReconcile", "Reconcile", "Refresh",
+    "Purge", "Expect", "Record", "ConfirmTransfers" }) do
+    log[method](log)
+  end
+  log.GetSettings = getSettings
+  assert(#data.entries == 1 and data.entries[1] == entry and #log.timers == timerCount,
+    "Disabled callbacks must neither mutate history nor schedule more work")
+  inCombat = false
+  lootUnits.target = { guid = corpseGUID, name = "Available After Disable" }
+  log:Enable()
+  log:OnCombatEnded()
+  assert(log:IsObserving() and not entry.lootSource and not log.events.PLAYER_REGEN_ENABLED,
+    "Re-enabling must discard the previous session's combat retries without changing saved history")
+  assert(not log.repeating.cancelled, "Re-enabling must restore maintenance")
+  hooks.BuyMerchantItem(1, 1)
+  bags[0][1].stackCount = 7
+  log:Reconcile()
+  check(2, "Purchased", 1, 1)
+end
 
 reset(5)
 issecretvalue = nil

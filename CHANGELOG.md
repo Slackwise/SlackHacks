@@ -10,6 +10,7 @@
 
 #### InventoryLog
 - Fixed the item tooltip scanner remaining active in the background after inventory scans, including looting.
+- Disabling Inventory Log now deactivates its request hooks and cancels pending loot-source retries as well as events and timers.
 
 ## v44
 

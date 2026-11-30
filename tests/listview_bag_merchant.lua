@@ -187,13 +187,17 @@ assert(#actions == 10 and actions[10] == "native", "A disabled Ace module must n
 function CreateAtlasMarkup() return "" end
 assert(loadfile("Core.lua"))()
 SlackHacks.db.profile.inventory = { autoSellGreyItems = true, autoRepair = false }
-local vendorContext = false
+local vendorContext, loggingActive = false, true
 local originalUseItem, originalSellJunk = C_Container.UseContainerItem, C_MerchantFrame.SellAllJunkItems
 local inventoryLog = SlackHacks.InventoryLog
 SlackHacks.InventoryLog = setmetatable({}, { __index = inventoryLog })
+--- Model an active logger for the merchant event-ordering checks.
+---@return boolean active Whether vendor context should be forwarded.
+function SlackHacks.InventoryLog:IsObserving() return loggingActive end
 --- Capture vendor context before either automatic seller invokes a protected sale.
 ---@param event string Merchant-open event.
 function SlackHacks.InventoryLog:OnInteraction(event)
+  assert(loggingActive, "Merchant handlers must not forward events to a disabled logger")
   assert(event == "MERCHANT_SHOW")
   vendorContext = true
 end
@@ -238,6 +242,14 @@ SlackHacks:MERCHANT_SHOW("MERCHANT_SHOW")
 module:MERCHANT_SHOW()
 assert(table.concat(actions, ",") == "native", "The independent grey option must work when the bag module is disabled")
 C_Container.UseContainerItem, C_MerchantFrame.SellAllJunkItems = originalUseItem, originalSellJunk
+loggingActive, vendorContext = false, false
+module.IsEnabled = function() return true end
+actions = {}
+slots[1].isLocked, slots[8].isLocked = false, false
+SlackHacks:MERCHANT_SHOW("MERCHANT_SHOW")
+module:MERCHANT_SHOW()
+assert(not vendorContext and table.concat(actions, ",") == "Marked,Grey",
+  "Both merchant handlers must leave a disabled logger untouched without stopping automatic sales")
 SlackHacks.InventoryLog = inventoryLog
 
 -- A separately protected soulbound copy must not be sold with an identical marked copy.

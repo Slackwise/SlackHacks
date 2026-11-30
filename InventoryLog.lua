@@ -1,5 +1,5 @@
 setfenv(1, _G.SlackHacks)
-local module = Self:NewModule("InventoryLog", "AceEvent-3.0", "AceTimer-3.0")
+local module = Self:NewModule("InventoryLog", "AceEvent-3.0", "AceTimer-3.0", "AceHook-3.0")
 Self.InventoryLog = module
 
 module.ACTIONS = {}
@@ -17,6 +17,7 @@ local merchantOpen, bankOpen, guildBankOpen, tradeOpen = false, false, false, fa
 local loot, tradeItems, outgoingMail = {}, {}, {}
 local inbox = {}
 local questTitleRequests = {}
+local lootSourceRetries = {}
 local legacyAuctionLink, legacyAuctionRequest, outgoingMailRecipient
 local lastCursorLink, gatheringUntil, gatheringKind, reconcileTimer
 local window
@@ -97,6 +98,12 @@ end
 ---@return boolean enabled Whether to observe inventory changes.
 function module:IsLoggingEnabled()
   return self:GetSettings().enabled == true
+end
+
+--- Report whether the module's current lifecycle permits inventory observation.
+---@return boolean active Whether observation is running, independently of saved preferences.
+function module:IsObserving()
+  return observing
 end
 
 --- Extract a variant identity without hyperlink presentation or viewer-dependent item fields.
@@ -389,7 +396,10 @@ end
 
 --- Establish a fresh baseline without reporting existing possessions.
 function module:ResetTracking()
+  if not observing then return end
   if reconcileTimer then self:CancelTimer(reconcileTimer); reconcileTimer = nil end
+  self:UnregisterEvent("PLAYER_REGEN_ENABLED")
+  lootSourceRetries = {}
   pending, metadataCache, snapshot, auctionRequests = {}, {}, nil, {}
   loot, tradeItems, outgoingMail = {}, {}, {}
   inbox = {}
@@ -494,6 +504,7 @@ end
 
 --- Periodically keep only the newest entries, allowing overflow between maintenance passes.
 function module:Purge()
+  if not observing then return end
   local entries = ledger().entries
   local retention = self:GetSettings().entriesToKeep
   local excess = #entries - retention
@@ -505,7 +516,7 @@ end
 
 --- Remember the item on the cursor before a possible confirmed deletion.
 function module:OnCursorChanged()
-  if not self:IsLoggingEnabled() then return end
+  if not observing or not self:IsLoggingEnabled() then return end
   local kind, _, link = GetCursorInfo()
   if kind == "item" then lastCursorLink = link end
   self:QueueReconcile()
@@ -557,16 +568,26 @@ end
 ---@param details table Loot details shared with pending inventory correlations.
 local function retryLootSourceAfterCombat(details)
   details.lootEntries = {}
-  --- Resolve the captured sources and update any records created during combat.
-  runAfterCombat(function()
+  lootSourceRetries[#lootSourceRetries + 1] = details
+  module:RegisterEvent("PLAYER_REGEN_ENABLED", "OnCombatEnded")
+end
+
+--- Resolve queued loot sources once after combat, while this observation session is still active.
+function module:OnCombatEnded()
+  if not observing or InCombatLockdown() then return end
+  self:UnregisterEvent("PLAYER_REGEN_ENABLED")
+  local retries, changed = lootSourceRetries, false
+  lootSourceRetries = {}
+  for _, details in ipairs(retries) do
     local name = lootSourceName(details.sources)
     if name then
       details.lootSource = name
       for _, entry in ipairs(details.lootEntries) do entry.lootSource = name end
-      if #details.lootEntries > 0 then module:Refresh() end
+      changed = changed or #details.lootEntries > 0
     end
     details.lootEntries = nil
-  end)
+  end
+  if changed then self:Refresh() end
 end
 
 --- Capture the native subzone and zone at loot time, omitting unavailable or duplicate names.
@@ -582,7 +603,7 @@ end
 --- Capture loot identities, source names, and location before cleared slots disappear.
 ---@param event string Native loot-ready/open event.
 function module:OnLootOpened(event)
-  if not self:IsLoggingEnabled() then return end
+  if not observing or not self:IsLoggingEnabled() then return end
   if event == "LOOT_OPENED" and next(loot) then return end
   loot = {}
   for slot = 1, GetNumLootItems() do
@@ -630,6 +651,7 @@ end
 ---@param event string Native event.
 ---@param slot number Cleared loot slot.
 function module:OnLootSlotCleared(event, slot)
+  if not observing then return end
   local item = loot[slot]
   if item then
     if item.sources and not item.lootSource then
@@ -716,6 +738,7 @@ end
 ---@param questID number Loaded quest ID.
 ---@param success boolean Whether the request succeeded.
 function module:OnQuestDataLoaded(event, questID, success)
+  if not observing then return end
   if questTitleRequests[questID] ~= true then return end
   questTitleRequests[questID] = false
   local title = success and questTitle(questID)
@@ -731,7 +754,7 @@ end
 
 --- Capture both sides and the partner of a trade before the native window clears them.
 function module:OnTradeUpdated()
-  if not self:IsLoggingEnabled() or not tradeOpen then return end
+  if not observing or not self:IsLoggingEnabled() or not tradeOpen then return end
   tradeItems = { player = attachments("player"), target = attachments("target"),
     counterparty = tradeItems.counterparty or unitFullName("NPC") }
   self:QueueReconcile()
@@ -739,7 +762,7 @@ end
 
 --- Remember the selected legacy auction variant before posting clears its sell-slot data.
 function module:OnAuctionSellChanged()
-  if not self:IsLoggingEnabled() then return end
+  if not observing or not self:IsLoggingEnabled() then return end
   local itemID, guid = select(10, GetAuctionSellItemInfo())
   if not itemID and not guid then self:QueueReconcile(); return end
   legacyAuctionLink = guid and C_Item.GetItemLinkByGUID and C_Item.GetItemLinkByGUID(guid)
@@ -760,6 +783,7 @@ end
 ---@param messageType number Native message identifier.
 ---@param message string Localized message.
 function module:OnInfoMessage(event, messageType, message)
+  if not observing then return end
   if message ~= ERR_TRADE_COMPLETE then return end
   self:ConfirmTransfers("Traded", tradeItems.player or {}, -1, tradeItems.counterparty)
   self:ConfirmTransfers("Traded", tradeItems.target or {}, 1, tradeItems.counterparty)
@@ -769,6 +793,7 @@ end
 
 --- Attribute outgoing attachments after the server confirms mail delivery.
 function module:OnMailSuccess()
+  if not observing then return end
   local sent, recipient = outgoingMail, outgoingMailRecipient
   outgoingMail, outgoingMailRecipient = {}, nil
   self:ConfirmTransfers("Sent", sent, -1, recipient)
@@ -777,6 +802,7 @@ end
 
 --- Release submitted-mail escrow after failure; returning draft items are not new acquisitions.
 function module:OnMailFailed()
+  if not observing then return end
   outgoingMail, outgoingMailRecipient = {}, nil
   self:QueueReconcile()
 end
@@ -784,9 +810,10 @@ end
 --- Cache inbox senders and attachments before native pickup requests remove their information.
 ---@param event string|nil Native mailbox event, or nil for a baseline or pickup-time refresh.
 function module:OnInboxUpdate(event)
+  if not observing then return end
   local previous = inbox
   inbox = {}
-  if not observing or event == "MAIL_CLOSED" or not GetInboxNumItems or not GetInboxItemLink
+  if event == "MAIL_CLOSED" or not GetInboxNumItems or not GetInboxItemLink
     or not GetInboxItem then return end
   if event ~= "MAIL_SHOW" and not (MailFrame and MailFrame:IsShown()) then return end
   local messageCount = GetInboxNumItems()
@@ -812,7 +839,7 @@ end
 --- Track merchant context and refresh accessible bank/trade holdings at native interaction boundaries.
 ---@param event string Native open/close event.
 function module:OnInteraction(event)
-  if not self:IsLoggingEnabled() then return end
+  if not observing or not self:IsLoggingEnabled() then return end
   if event == "MERCHANT_SHOW" then
     -- Automatic sales can run during this event before Blizzard shows MerchantFrame.
     merchantOpen = true
@@ -848,24 +875,22 @@ end
 
 --- Observe protected requests without initiating any protected action ourselves.
 function module:InstallHooks()
-  if self.hooksInstalled then return end
-  self.hooksInstalled = true
   --- Remember sold quantities from the last stable bag slots.
   ---@param bag number Bag identifier.
   ---@param slot number Slot identifier.
   ---@param onSelf boolean|nil True when explicitly using rather than selling the item.
   local function sold(bag, slot, onSelf)
-    if onSelf or not module:IsLoggingEnabled()
+    if not observing or onSelf or not module:IsLoggingEnabled()
       or not (merchantOpen or (MerchantFrame and MerchantFrame:IsShown())) then return end
     local item = snapshot and snapshot.slots[bag .. ":" .. slot]
     if item then module:Expect("Sold", item.link, item.count, -1, item.item) end
   end
-  hooksecurefunc(C_Container, "UseContainerItem", sold)
+  self:SecureHook(C_Container, "UseContainerItem", sold)
   if BuyMerchantItem then
     --- Attribute only confirmed gains, using the requested units or the vendor's default bundle.
     ---@param index number Merchant item index.
     ---@param quantity number|nil Explicit units; nil buys the displayed bundle.
-    hooksecurefunc("BuyMerchantItem", function(index, quantity)
+    self:SecureHook("BuyMerchantItem", function(index, quantity)
       if not observing or not module:IsLoggingEnabled() then return end
       local link = GetMerchantItemLink(index)
       if quantity == nil then
@@ -886,8 +911,8 @@ function module:InstallHooks()
   end
   if C_MerchantFrame and C_MerchantFrame.SellAllJunkItems then
     --- Observe Blizzard's bulk sale without bypassing its own eligibility checks.
-    hooksecurefunc(C_MerchantFrame, "SellAllJunkItems", function()
-      if not module:IsLoggingEnabled() or not snapshot
+    self:SecureHook(C_MerchantFrame, "SellAllJunkItems", function()
+      if not observing or not module:IsLoggingEnabled() or not snapshot
         or not (merchantOpen or (MerchantFrame and MerchantFrame:IsShown())) then return end
       for _, item in pairs(snapshot.items) do
         if item.quality == 0 then module:Expect("Sold", item.link, item.count, -1) end
@@ -896,7 +921,8 @@ function module:InstallHooks()
   end
   if DeleteCursorItem then
     --- Confirm deletion through the matching negative delta.
-    hooksecurefunc("DeleteCursorItem", function()
+    self:SecureHook("DeleteCursorItem", function()
+      if not observing then return end
       local item = snapshot and snapshot.items[itemIdentity(lastCursorLink)]
       if item then module:Expect("Destroyed", item.link, item.count, -1) end
       module:QueueReconcile()
@@ -905,7 +931,7 @@ function module:InstallHooks()
   if SendMail then
     --- Keep the submitted recipient and draft until MAIL_SEND_SUCCESS confirms delivery.
     ---@param recipient string Mail recipient passed to Blizzard's send request.
-    hooksecurefunc("SendMail", function(recipient)
+    self:SecureHook("SendMail", function(recipient)
       if observing and module:IsLoggingEnabled() then
         outgoingMail = attachments("mail")
         outgoingMailRecipient = recipient
@@ -941,15 +967,15 @@ function module:InstallHooks()
     --- Observe a single native attachment pickup, including the legacy default attachment.
     ---@param index number Inbox message index.
     ---@param slot number|nil Attachment index.
-    hooksecurefunc("TakeInboxItem", function(index, slot) receivedMail(index, slot or 1) end)
+    self:SecureHook("TakeInboxItem", function(index, slot) receivedMail(index, slot or 1) end)
   end
-  if AutoLootMailItem then hooksecurefunc("AutoLootMailItem", receivedMail) end
+  if AutoLootMailItem then self:SecureHook("AutoLootMailItem", receivedMail) end
   --- Capture auction requests; failed/cancelled requests have no matching item loss.
   ---@param location table Native item location.
   ---@param duration number Listing duration.
   ---@param quantity number Requested quantity.
   local function auctioned(location, duration, quantity)
-    if not module:IsLoggingEnabled() or not snapshot or not location:IsBagAndSlot() then return end
+    if not observing or not module:IsLoggingEnabled() or not snapshot or not location:IsBagAndSlot() then return end
     local bag, slot = location:GetBagAndSlot()
     local item = snapshot.slots[bag .. ":" .. slot]
     if item then
@@ -961,7 +987,7 @@ function module:InstallHooks()
   ---@param duration number Listing duration.
   ---@param quantity number Confirmed quantity.
   local function auctionConfirmed(location, duration, quantity)
-    if not module:IsLoggingEnabled() or not location:IsBagAndSlot() then return end
+    if not observing or not module:IsLoggingEnabled() or not location:IsBagAndSlot() then return end
     local bag, slot = location:GetBagAndSlot()
     local candidate = auctionRequests[bag .. ":" .. slot]
     if candidate and candidate.remaining == quantity then
@@ -973,7 +999,7 @@ function module:InstallHooks()
   if C_AuctionHouse then
     for _, method in ipairs({ "PostItem", "PostCommodity", "ConfirmPostItem", "ConfirmPostCommodity" }) do
       if C_AuctionHouse[method] then
-        hooksecurefunc(C_AuctionHouse, method, method:match("^Confirm") and auctionConfirmed or auctioned)
+        self:SecureHook(C_AuctionHouse, method, method:match("^Confirm") and auctionConfirmed or auctioned)
       end
     end
   end
@@ -986,7 +1012,7 @@ function module:InstallHooks()
     ---@param numStacks number Number of listings.
     ---@param confirmed boolean|nil Whether this is a delayed native confirmation.
     local function legacyPosted(minimumBid, buyout, duration, stackSize, numStacks, confirmed)
-      if not module:IsLoggingEnabled() or not legacyAuctionLink then return end
+      if not observing or not module:IsLoggingEnabled() or not legacyAuctionLink then return end
       local quantity = stackSize * numStacks
       if confirmed and legacyAuctionRequest and legacyAuctionRequest.link == legacyAuctionLink
         and legacyAuctionRequest.remaining == quantity then
@@ -995,8 +1021,8 @@ function module:InstallHooks()
         legacyAuctionRequest = module:Expect("Auctioned", legacyAuctionLink, quantity, -1)
       end
     end
-    if PostAuction then hooksecurefunc("PostAuction", legacyPosted) end
-    if StartAuction then hooksecurefunc("StartAuction", legacyPosted) end
+    if PostAuction then self:SecureHook("PostAuction", legacyPosted) end
+    if StartAuction then self:SecureHook("StartAuction", legacyPosted) end
   end
 end
 
@@ -1011,7 +1037,7 @@ end
 
 --- Start observation and periodic maintenance independently of replacement bags.
 function module:OnEnable()
-  if not self:IsLoggingEnabled() then self:SetEnabledState(false); return end
+  if not self:IsLoggingEnabled() then self:Disable(); return end
   self:InstallHooks()
   for _, event in ipairs({ "BAG_UPDATE_DELAYED", "PLAYER_EQUIPMENT_CHANGED", "MAIL_SEND_INFO_UPDATE",
     "TRADE_PLAYER_ITEM_CHANGED", "TRADE_TARGET_ITEM_CHANGED", "TRADE_ACCEPT_UPDATE" }) do
@@ -1049,10 +1075,16 @@ end
 function module:OnDisable()
   -- AceAddon preserves a child's desired enabledState when its parent shuts down.
   observing = false
-  merchantOpen = false
-  questTitleRequests = {}
   self:UnregisterAllEvents()
   self:CancelAllTimers()
+  -- Blizzard secure hooks cannot be removed; AceHook stops dispatching their observation callbacks.
+  self:UnhookAll()
+  merchantOpen, bankOpen, guildBankOpen, tradeOpen = false, false, false, false
+  pending, metadataCache, auctionRequests = {}, {}, {}
+  loot, tradeItems, outgoingMail = {}, {}, {}
+  lootSourceRetries, questTitleRequests = {}, {}
+  legacyAuctionLink, legacyAuctionRequest, outgoingMailRecipient = nil, nil, nil
+  lastCursorLink, gatheringUntil, gatheringKind = nil, nil, nil
   reconcileTimer, snapshot, inbox = nil, nil, {}
   if window then window:Hide() end
 end
@@ -1233,7 +1265,7 @@ end
 
 --- Refresh visible results without disturbing the user's scroll position.
 function module:Refresh()
-  if not window or not window:IsShown() then return end
+  if not observing or not window or not window:IsShown() then return end
   for _, entry in ipairs(ledger().entries) do
     if entry.action == "Quest" and not entry.questName then entry.questName = questTitle(entry.questID) end
     if not entry.name or not entry.category or not entry.stackSize then
