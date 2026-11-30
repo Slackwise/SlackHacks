@@ -1997,6 +1997,20 @@ options = {
       order = 6,
       args = {
         overview = goldModuleOverview("Small quality-of-life features for managing your inventory."),
+        hideBagsFrame = {
+          name = "Hide Bags Frame",
+          desc = "Hides the Blizzard Backpack and Bag icons/frame. " ..
+            "(Useful if you only use keyboard shortcuts to open your bags.)",
+          type = "toggle",
+          descStyle = "inline",
+          width = "full",
+          get = function() return db.profile.inventory.hideBagsFrame end,
+          set = function(_, value)
+            db.profile.inventory.hideBagsFrame = value
+            applyHideBagsFrame()
+          end,
+          order = 1
+        },
         autoSellGreyItems = {
           name = "Auto-Sell |cffff4040ALL|r Grey Items",
           desc = "Use Blizzard's grey-item sale when visiting a merchant. This sells all grey items, including protected items, unless Listview Bag's Auto-Sell Junk is enabled.",
@@ -2047,20 +2061,6 @@ options = {
               order = 3
             }
           },
-        },
-        hideBagsFrame = {
-          name = "Hide Bags Frame",
-          desc = "Hides the Blizzard Backpack and Bag icons/frame. " ..
-            "(Useful if you only use keyboard shortcuts to open your bags.)",
-          type = "toggle",
-          descStyle = "inline",
-          width = "full",
-          get = function() return db.profile.inventory.hideBagsFrame end,
-          set = function(_, value)
-            db.profile.inventory.hideBagsFrame = value
-            applyHideBagsFrame()
-          end,
-          order = 4.5
         },
         inventoryLog = {
           type = "group",
