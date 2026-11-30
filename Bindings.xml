@@ -8,6 +8,30 @@
   <Binding name="SLACKHACKS_MOUNT" category="BINDING_HEADER_SLACKHACKS">
     SlackHacks.mount()
   </Binding>
+  <Binding name="SLACKHACKS_GENERAL_MOUNT" category="BINDING_HEADER_SLACKHACKS">
+    SlackHacks.Mounts:Summon("general")
+  </Binding>
+  <Binding name="SLACKHACKS_OVERRIDE_FLYING_MOUNT" category="BINDING_HEADER_SLACKHACKS">
+    SlackHacks.Mounts:Summon("overrideFlying")
+  </Binding>
+  <Binding name="SLACKHACKS_REPAIR_MOUNT" category="BINDING_HEADER_SLACKHACKS">
+    SlackHacks.Mounts:Summon("repair")
+  </Binding>
+  <Binding name="SLACKHACKS_TRANSMOG_MOUNT" category="BINDING_HEADER_SLACKHACKS">
+    SlackHacks.Mounts:Summon("transmog")
+  </Binding>
+  <Binding name="SLACKHACKS_MAIL_MOUNT" category="BINDING_HEADER_SLACKHACKS">
+    SlackHacks.Mounts:Summon("mail")
+  </Binding>
+  <Binding name="SLACKHACKS_AUCTION_MOUNT" category="BINDING_HEADER_SLACKHACKS">
+    SlackHacks.Mounts:Summon("auction")
+  </Binding>
+  <Binding name="SLACKHACKS_RANDOM_FAVORITE_MOUNT" category="BINDING_HEADER_SLACKHACKS">
+    SlackHacks.Mounts:Summon("randomFavorite")
+  </Binding>
+  <Binding name="SLACKHACKS_TARGET_MOUNT" category="BINDING_HEADER_SLACKHACKS">
+    SlackHacks.Mounts:Summon("target")
+  </Binding>
   <Binding name="SLACKHACKS_SETBINDINGS" category="BINDING_HEADER_SLACKHACKS">
     SlackHacks.setBindings()
   </Binding>

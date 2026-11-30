@@ -1,0 +1,552 @@
+-- Run with Lua 5.1 from the addon root: lua tests/mounts.lua
+
+local state = {
+  enabled = false, combat = false, mounted = false, vehicle = false, flyable = false, swimming = false,
+  instanceType = "none", difficulty = 0, grouped = false, raid = false, hour = 12,
+  flagged = false, warmode = false, weather = 0, spec = 1, equipment = 10, outfit = 20,
+  target = false, targetPlayer = true, auras = {}, units = {}, messages = {},
+}
+local module = {}
+SlackHacks = setmetatable({ db = { char = { mounts = { enabled = false, defaults = {}, situations = {} } } } },
+  { __index = _G })
+SlackHacks.Self = SlackHacks
+
+--- Returns the mocked AceAddon module.
+---@param name string Module name.
+---@return table module
+function SlackHacks:NewModule(name) assert(name == "Mounts"); return module end
+--- Enables the mocked module.
+function module:Enable() state.enabled = true end
+--- Disables the mocked module.
+function module:Disable() state.enabled = false end
+--- Reads the mocked module state.
+---@return boolean enabled
+function module:IsEnabled() return state.enabled end
+--- Sets the initial mocked module state.
+---@param enabled boolean Enabled state.
+function module:SetEnabledState(enabled) state.enabled = enabled end
+--- Records user-facing errors.
+---@param message string Error message.
+function SlackHacks.prn(message) state.messages[#state.messages + 1] = message end
+--- Reads the mocked flight availability.
+---@return boolean flyable
+function SlackHacks.isActuallyFlyableArea() return state.flyable end
+--- Reads the mocked combat state.
+---@return boolean combat
+function InCombatLockdown() return state.combat end
+--- Reads the mocked mounted state.
+---@return boolean mounted
+function IsMounted() return state.mounted end
+--- Reads the mocked vehicle state.
+---@return boolean vehicle
+function UnitUsingVehicle() return state.vehicle end
+--- Records dismounting.
+function Dismount() state.dismounted = true end
+--- Records leaving a vehicle.
+function VehicleExit() state.exited = true end
+--- Reads the mocked swimming state.
+---@return boolean swimming
+function IsSwimming() return state.swimming end
+--- Reads the mocked instance.
+---@return string, string, number name, type, difficulty
+function GetInstanceInfo() return "Instance", state.instanceType, state.difficulty end
+--- Reads the mocked server hour.
+---@return number hour
+function GetGameTime() return state.hour end
+--- Reads the mocked group state.
+---@return boolean grouped
+function IsInGroup() return state.grouped end
+--- Reads the mocked raid state.
+---@return boolean raid
+function IsInRaid() return state.raid end
+--- Counts mocked group members.
+---@return number count
+function GetNumGroupMembers() return #state.units end
+--- Counts mocked party members.
+---@return number count
+function GetNumSubgroupMembers() return state.groupCount or #state.units end
+--- Looks up a mocked group member.
+---@param unit string Unit token.
+---@return table|nil member
+local function groupMember(unit)
+  local index = tonumber(unit:match("%d+"))
+  return index and state.units[index]
+end
+--- Checks mocked unit existence.
+---@param unit string Unit token.
+---@return boolean exists
+function UnitExists(unit) return unit == "target" and state.target or groupMember(unit) ~= nil end
+--- Checks the mocked player's unit token.
+---@param unit string Unit token.
+---@return boolean same
+function UnitIsUnit(unit) local member = groupMember(unit); return member and member.player or false end
+--- Checks whether the target is a player.
+---@return boolean player
+function UnitIsPlayer() return state.targetPlayer end
+--- Checks the mocked player's guild membership.
+---@return boolean guild
+function IsInGuild() return state.inGuild end
+--- Checks a mocked group member's guild membership.
+---@param unit string Unit token.
+---@return boolean guild
+function UnitIsInMyGuild(unit) local member = groupMember(unit); return member and member.guild or false end
+--- Reads the mocked PvP flag.
+---@return boolean flagged
+function UnitIsPVP() return state.flagged end
+--- Reads the mocked active specialization.
+---@return number index
+function GetSpecialization() return state.spec end
+--- Counts mocked specializations.
+---@return number count
+function GetNumSpecializations() return 2 end
+--- Returns a mocked specialization.
+---@param index number Specialization index.
+---@return number, string id, name
+function GetSpecializationInfo(index) return index + 100, "Spec " .. index end
+--- Marks a test sentinel as a restricted client value.
+---@param value any Value to inspect.
+---@return boolean secret
+function issecretvalue(value) return value == "SECRET" end
+
+local mounts = {
+  [1] = { name = "Horse", spell = 101, usable = true, collected = true, favorite = true, mountType = 230 },
+  [2] = { name = "Dragon", spell = 102, usable = true, collected = true, favorite = true, mountType = 424 },
+  [280] = { name = "Mammoth", spell = 61425, usable = true, collected = true },
+  [460] = { name = "Yak", spell = 103, usable = true, collected = true },
+  [1039] = { name = "Brutosaur", spell = 104, usable = true, collected = true },
+  [2237] = { name = "Packmaster", spell = 105, usable = true, collected = true },
+  [2265] = { name = "Gilded Brutosaur", spell = 106, usable = true, collected = true },
+  [2948] = { name = "Golden Cataclysm", spell = 107, usable = true, collected = true, mountType = 436 },
+  [9999] = { name = "Uncollected", spell = 108, usable = true, collected = false, favorite = true, mountType = 248 },
+}
+C_MountJournal = {
+  --- Lists mock mount journal IDs.
+  ---@return table ids
+  GetMountIDs = function() return { 1, 2, 280, 460, 1039, 2237, 2265, 2948, 9999 } end,
+  --- Returns mock mount journal information.
+  ---@param id number Mount ID.
+  ---@return string|nil, number|nil, nil, boolean, boolean, nil, boolean|nil, nil, nil, boolean, boolean
+  GetMountInfoByID = function(id)
+    local mount = mounts[id]
+    if not mount then return nil end
+    return mount.name, mount.spell, nil, false, mount.usable, nil, mount.favorite, nil, nil, mount.hidden, mount.collected
+  end,
+  --- Returns the mocked mount's journal type.
+  ---@param id number Mount ID.
+  ---@return nil, nil, nil, nil, number|nil type
+  GetMountInfoExtraByID = function(id) return nil, nil, nil, nil, mounts[id].mountType end,
+  --- Checks mock location-specific mount usability.
+  ---@param id number Mount ID.
+  ---@param checkIndoors boolean Whether indoors is checked.
+  ---@return boolean usable
+  GetMountUsabilityByID = function(id, checkIndoors)
+    assert(checkIndoors)
+    return mounts[id].usable and not state.blocked
+  end,
+  --- Finds a mount for a mocked aura spell.
+  ---@param spell number Spell ID.
+  ---@return number|nil id
+  GetMountFromSpell = function(spell)
+    for id, mount in pairs(mounts) do if mount.spell == spell then return id end end
+  end,
+  --- Records a summon.
+  ---@param id number Mount ID.
+  SummonByID = function(id) state.summoned = id end,
+}
+C_UnitAuras = {
+  --- Returns a mock target aura.
+  ---@param _ string Target unit.
+  ---@param index number Aura index.
+  ---@return table|nil aura
+  GetAuraDataByIndex = function(_, index) return state.auras[index] end,
+}
+C_Secrets = {
+  --- Reports whether a mock aura index is inaccessible.
+  ---@param _ string Target unit.
+  ---@param index number Aura index.
+  ---@return boolean secret
+  ShouldUnitAuraIndexBeSecret = function(_, index) return state.secretIndex == index end,
+}
+C_PvP = {
+  --- Reads the mocked active War Mode state.
+  ---@return boolean active
+  IsWarModeActive = function() return state.warmode end,
+}
+Enum = { WeatherType = { Clear = 0, Rain = 1, Snow = 2, Sandstorm = 3 } }
+C_Weather = {
+  --- Returns the mocked weather.
+  ---@return table weather
+  GetCurrentWeather = function() return { type = state.weather } end,
+}
+C_EquipmentSet = {
+  --- Lists the mocked equipment sets.
+  ---@return table ids
+  GetEquipmentSetIDs = function() return { 10, 11 } end,
+  --- Returns the mocked equipment set and equipped state.
+  ---@param id number Set ID.
+  ---@return string, nil, number, boolean name, icon, id, equipped
+  GetEquipmentSetInfo = function(id) return "Set " .. id, nil, id, state.equipment == id end,
+}
+C_TransmogOutfitInfo = {
+  --- Returns the mocked active outfit.
+  ---@return number id
+  GetActiveOutfitID = function() return state.outfit end,
+  --- Lists the mocked outfits.
+  ---@return table outfits
+  GetOutfitsInfo = function() return { { outfitID = 20, name = "Outfit" } } end,
+}
+assert(loadfile("Mounts.lua"))()
+local settings = SlackHacks.db.char.mounts
+module:OnInitialize()
+assert(not module:IsEnabled())
+module:SetEnabled(true)
+assert(settings.enabled and module:IsEnabled())
+
+local search = module:GetMounts("repair", "a")
+assert(search[280] and search[460] and search[2237] and search[1039] and search[2948])
+assert(not search[1] and not search[2265] and not search[9999])
+assert(module:GetMounts("mail", "GILDED")[2265])
+
+local first = { name = "First", mountID = 1, conditions = { flight = { flyable = true } } }
+local second = { name = "Second", mountID = 2, conditions = { swimming = true } }
+settings.situations = { first, second }
+settings.defaults.ground, settings.defaults.flying, settings.defaults.swimming = 1, 2, 460
+settings.defaults.repair = 280
+state.flyable, state.swimming = true, true
+assert(module:FindGeneralMount() == 1)
+mounts[1].usable = false
+assert(module:FindGeneralMount() == 2)
+state.swimming = false
+assert(module:FindGeneralMount() == 2)
+mounts[1].usable, state.swimming = true, true
+state.target = false
+module:Summon("target")
+assert(state.summoned == 1)
+for _, item in ipairs({ { "repair", 280 }, { "transmog", 460 }, { "mail", 2265 }, { "auction", 1039 } }) do
+  settings.defaults[item[1]] = item[2]
+  module:Summon(item[1])
+  assert(state.summoned == item[2])
+end
+local randomService = math.random
+--- Selects the last eligible service mount to make fallback checks deterministic.
+---@param count number Number of candidates.
+---@return number index
+math.random = function(count) return count end
+for _, item in ipairs({ { "repair", 2948 }, { "transmog", 2237 }, { "mail", 2948 }, { "auction", 2265 } }) do
+  settings.defaults[item[1]] = nil
+  module:Summon(item[1])
+  assert(state.summoned == item[2])
+end
+settings.defaults.repair, mounts[280].usable = 280, false
+module:Summon("repair")
+assert(state.summoned == 2948)
+settings.defaults.mail, mounts[2948].collected = 280, false
+module:Summon("mail")
+assert(state.summoned == 2265)
+mounts[2265].hidden, state.summoned = true, nil
+module:Summon("mail")
+assert(not state.summoned and state.messages[#state.messages]:find("no usable mail mount", 1, true))
+math.random = randomService
+mounts[280].usable, mounts[2948].collected, mounts[2265].hidden = true, true, nil
+settings.defaults.repair, settings.defaults.mail = 280, nil
+
+local c = {
+  flight = { flyable = true }, swimming = true, location = { dungeon = true },
+  group = { party = true, allGuild = true },
+  pvp = { warmode = true }, weather = { rain = true }, time = { morning = true },
+  specializations = { [101] = true }, equipment = { [10] = true }, outfits = { [20] = true },
+}
+state.flyable, state.swimming, state.instanceType, state.difficulty = true, true, "party", 8
+state.grouped, state.inGuild = true, true
+state.units = { { guild = true } }
+state.warmode, state.weather, state.hour = true, 1, 6
+assert(module:MatchesSituation({ conditions = c }))
+state.hour = 12; assert(not module:MatchesSituation({ conditions = c })); state.hour = 6
+c.difficulty = { [8] = true }
+state.difficulty = 23; assert(module:MatchesSituation({ conditions = c }))
+state.difficulty = "SECRET"; assert(module:MatchesSituation({ conditions = c })); state.difficulty = 8
+c.difficulty = nil
+state.outfit = 21; assert(not module:MatchesSituation({ conditions = c })); state.outfit = 20
+state.units[2] = { guild = false }
+assert(not module:MatchesSituation({ conditions = c }))
+c.group.allGuild = nil; assert(module:MatchesSituation({ conditions = c }))
+c.group.allGuild = true
+state.groupCount = 3
+assert(not module:MatchesSituation({ conditions = c }))
+state.groupCount = nil
+state.units[2].guild = true
+c.friendMode, c.friends = "selected", { ["wow:old-friend"] = true }
+assert(module:MatchesSituation({ conditions = c }))
+c.friendMode, c.friends = nil, nil
+local guildOnly = { conditions = { group = { allGuild = true } } }
+assert(module:MatchesSituation(guildOnly))
+state.inGuild = false; assert(not module:MatchesSituation(guildOnly)); state.inGuild = true
+state.grouped = false; assert(not module:MatchesSituation(guildOnly)); state.grouped = true
+state.raid = true
+state.units = { { player = true, guild = true }, { guild = true }, { guild = true } }
+assert(module:MatchesSituation(guildOnly))
+assert(module:MatchesSituation({ conditions = { group = { raid = true, allGuild = true } } }))
+assert(not module:MatchesSituation({ conditions = { group = { party = true, allGuild = true } } }))
+state.units[3].guild = false
+assert(not module:MatchesSituation(guildOnly))
+state.units[3].guild, state.units[2].player = true, "SECRET"
+assert(not module:MatchesSituation(guildOnly))
+state.raid, state.units = false, { { guild = true }, { guild = true } }
+assert(module:MatchesSituation({ conditions = { location = { delve = true } } }) == false)
+state.instanceType, state.difficulty = "scenario", 208
+assert(module:MatchesSituation({ conditions = { location = { delve = true } } }))
+state.difficulty = "SECRET"
+assert(not module:MatchesSituation({ conditions = { location = { delve = true } } }))
+for _, item in ipairs({
+  { "raid", "raid" }, { "arena", "arena" }, { "pvp", "battleground" },
+}) do
+  state.instanceType = item[1]
+  assert(module:MatchesSituation({ conditions = { location = { [item[2]] = true } } }))
+  assert(not module:MatchesSituation({ conditions = { location = { dungeon = true } } }))
+end
+state.equipment = 11
+assert(not module:MatchesSituation({ conditions = { equipment = { [10] = true } } }))
+state.equipment = 10
+state.spec = 2
+assert(not module:MatchesSituation({ conditions = { specializations = { [101] = true } } }))
+state.spec = 1
+state.warmode, state.flagged = false, false
+assert(not module:MatchesSituation({ conditions = { pvp = { flagged = true, warmode = true } } }))
+state.flagged = true
+assert(module:MatchesSituation({ conditions = { pvp = { flagged = true } } }))
+state.flagged, state.warmode = false, true
+for _, item in ipairs({ { 5, "night" }, { 6, "morning" }, { 12, "midday" }, { 18, "evening" }, { 21, "night" } }) do
+  state.hour = item[1]
+  assert(module:MatchesSituation({ conditions = { time = { [item[2]] = true } } }))
+end
+local weatherAPI = C_Weather
+C_Weather = nil
+assert(not module:MatchesSituation({ conditions = { weather = { clear = true } } }))
+C_Weather = weatherAPI
+state.weather = nil
+assert(module:MatchesSituation({ conditions = { weather = { clear = true } } }))
+state.weather = 1
+state.flyable = "SECRET"
+assert(not module:MatchesSituation({ conditions = { flight = { flyable = true } } }))
+state.swimming = "SECRET"
+assert(not module:MatchesSituation({ conditions = { swimming = true } }))
+state.flyable, state.swimming = true, true
+
+state.target, state.targetPlayer = true, true
+state.auras = { { spellId = 999 }, { spellId = 102 } }
+state.secretIndex = 1
+assert(module:FindTargetMount() == 2)
+state.secretIndex, state.targetPlayer = nil, false
+assert(module:FindTargetMount() == nil)
+state.targetPlayer = true
+settings.situations = {}
+state.swimming, state.flyable = false, false
+assert(module:FindGeneralMount() == 1)
+state.flyable = true
+assert(module:FindGeneralMount() == 2)
+state.swimming = true
+assert(module:FindGeneralMount() == 460)
+state.flyable = false
+assert(module:FindGeneralMount() == 460)
+state.flyable = true
+mounts[460].usable = false
+assert(module:FindGeneralMount() == nil)
+module:Summon("general")
+assert(state.summoned == 0)
+mounts[460].usable = true
+state.swimming = "SECRET"
+assert(module:FindGeneralMount() == nil)
+state.swimming, state.flyable = false, "SECRET"
+assert(module:FindGeneralMount() == nil)
+state.swimming, state.flyable = true, true
+state.summoned = nil
+module:Summon("target")
+assert(state.summoned == 2)
+state.target = false
+module:Summon("general")
+assert(state.summoned == 460)
+module:Summon("target")
+assert(state.summoned == 460)
+settings.defaults.swimming = nil
+module:Summon("general")
+assert(state.summoned == 0)
+module:Summon("target")
+assert(state.summoned == 0)
+state.blocked = true; state.summoned = nil
+module:Summon("repair")
+assert(not state.summoned and state.messages[#state.messages]:find("no usable repair mount", 1, true))
+state.blocked = false
+settings.situations = { { mountID = 1, conditions = {} } }
+settings.defaults.flying = 2
+state.flyable, state.swimming = false, true
+module:Summon("overrideFlying")
+assert(state.summoned == 2)
+module:Summon("randomFavorite")
+assert(state.summoned == 0)
+mounts[2].usable = false; state.summoned = nil
+module:Summon("overrideFlying")
+assert(not state.summoned and state.messages[#state.messages]:find("configured flying mount", 1, true))
+mounts[2].usable = true
+settings.defaults.flying = nil
+mounts[280].favorite, mounts[280].mountType, mounts[280].usable = true, 248, false
+module:Summon("overrideFlying")
+assert(state.summoned == 2)
+mounts[2948].favorite = true
+local random = math.random
+--- Selects the second favorite while verifying the number of eligible mounts.
+---@param count number Number of candidates.
+---@return number index
+math.random = function(count) assert(count == 2); return 2 end
+module:Summon("overrideFlying")
+assert(state.summoned == 2948)
+math.random = random
+mounts[2948].favorite, mounts[2].favorite = false, "SECRET"
+state.summoned = nil
+module:Summon("overrideFlying")
+assert(not state.summoned and state.messages[#state.messages]:find("no usable favorite flying mount", 1, true))
+local extraAPI = C_MountJournal.GetMountInfoExtraByID
+C_MountJournal.GetMountInfoExtraByID = nil
+module:Summon("overrideFlying")
+assert(not state.summoned and state.messages[#state.messages]:find("cannot identify", 1, true))
+C_MountJournal.GetMountInfoExtraByID = extraAPI
+mounts[2].favorite, settings.situations = true, {}
+mounts[280].favorite, mounts[280].mountType, mounts[280].usable = nil, nil, true
+state.mounted = true; module:Summon("general"); assert(state.dismounted); state.mounted = false
+state.vehicle = true; module:Summon("general"); assert(state.exited); state.vehicle = false
+state.combat = true; state.summoned = nil; module:Summon("general"); assert(not state.summoned); state.combat = false
+module:SetEnabled(false); module:Summon("general"); assert(not state.summoned)
+
+--- Provides a minimal keybinding control to validate the module's AceConfig options.
+---@param action string Binding action.
+---@param label string Binding label.
+---@param slot number Key slot.
+---@param order number Display order.
+---@return table option
+local function bindingOption(action, label, slot, order)
+  return { type = "keybinding", name = label .. slot, order = order }
+end
+local options = module:GetOptions(bindingOption)
+for _, key in ipairs({ "ground", "flying", "swimming", "repair", "transmog", "mail", "auction" }) do
+  assert(options.args.defaults.args[key .. "Search"] and options.args.defaults.args[key .. "Results"])
+end
+assert(not options.args.defaults.args.generalSearch)
+options.args.defaults.args.groundResults.set(nil, 280)
+assert(settings.defaults.ground == 280)
+options.args.defaults.args.groundClear.func()
+assert(settings.defaults.ground == nil)
+for _, action in ipairs(SlackHacks.MOUNT_ACTIONS) do
+  assert(options.args.keybindings.args[action.key .. "1"])
+  assert(options.args.keybindings.args[action.key .. "2"])
+end
+local bindings = options.args.keybindings.args
+assert(bindings.general2.order < bindings.overrideFlying1.order
+  and bindings.overrideFlying2.order < bindings.repair1.order
+  and bindings.randomFavorite2.order < bindings.target1.order)
+options.args.situations.args.add.func()
+options = module:GetOptions(bindingOption)
+local situation = options.args.situations.args.situation1.args
+assert(not situation.difficulty)
+assert(not situation.guildMode)
+assert(situation.group.values[1] == "In Party" and situation.group.values[2] == "In Raid Group"
+  and situation.group.values[3] == "All Guild Group")
+situation.group.set(nil, 3, true)
+assert(situation.group.get(nil, 3) and settings.situations[1].conditions.group.allGuild)
+situation.group.set(nil, 1, true)
+assert(situation.group.get(nil, 1) and settings.situations[1].conditions.group.party)
+situation.group.set(nil, 3, false)
+assert(not situation.group.get(nil, 3) and settings.situations[1].conditions.group.party)
+situation.name.set(nil, "Swimming")
+situation.mountSearch.set(nil, "dragon")
+assert(situation.mountResults.values()[2] == "Dragon")
+situation.mountResults.set(nil, 2)
+situation.swimming.set(nil, true)
+assert(settings.situations[1].name == "Swimming" and settings.situations[1].mountID == 2)
+assert(not situation.friendMode and not situation.friendSearch and not situation.friends)
+options.args.situations.args.add.func()
+options = module:GetOptions(bindingOption)
+options.args.situations.args.situation2.args.up.func()
+assert(settings.situations[2].name == "Swimming")
+options = module:GetOptions(bindingOption)
+options.args.situations.args.situation1.args.remove.func()
+assert(#settings.situations == 1 and settings.situations[1].name == "Swimming")
+C_Weather = nil
+assert(not module:GetOptions(bindingOption).args.situations.args.situation1.args.weather)
+C_Weather = weatherAPI
+
+-- Validate the actual generated option shape using the bundled AceConfig registry.
+dofile("Libs/Ace3/LibStub/LibStub.lua")
+dofile("Libs/Ace3/CallbackHandler-1.0/CallbackHandler-1.0.lua")
+dofile("Libs/Ace3/AceConfig-3.0/AceConfigRegistry-3.0/AceConfigRegistry-3.0.lua")
+LibStub("AceConfigRegistry-3.0"):ValidateOptionsTable(module:GetOptions(bindingOption), "Mounts")
+
+-- Exercise the actual defaults through AceDB, including logout cleanup and profile changes.
+--- Supplies the mocked addon version.
+---@return string version
+SlackHacks.getAddonVersion = function() return "test" end
+SlackHacks.Talents = { MAX_SPECS = 0 }
+SlackHacks.Enum = { SelfVendorMode = {
+  FLASK = 1, OIL = 2, AUGMENT_RUNES = 3, VANTUS_RUNE = 4, CONSUMABLES = 5, AUGMENTS = 6,
+} }
+SlackHacks.SELF_VENDOR_MODES = {}
+for index = 1, 6 do
+  SlackHacks.SELF_VENDOR_MODES[index] = { key = "mode" .. index, name = "Mode", description = "Mode" }
+end
+assert(loadfile("Options.lua"))()
+local logout
+--- Supplies AceDB's event frame.
+---@return table frame
+function CreateFrame()
+  return {
+    --- Accepts the logout event registration.
+    RegisterEvent = function() end,
+    --- Captures AceDB's logout handler.
+    ---@param _ table Frame.
+    ---@param _ string Script name.
+    ---@param callback function Logout handler.
+    SetScript = function(_, _, callback) logout = callback end,
+  }
+end
+--- Supplies the test faction.
+---@return string faction
+function UnitFactionGroup() return "Alliance" end
+--- Supplies the test locale.
+---@return string locale
+function GetLocale() return "enUS" end
+--- Supplies the test class.
+---@return string, string name, class
+function UnitClass() return "Class", "CLASS" end
+--- Supplies the test race.
+---@return string, string name, race
+function UnitRace() return "Race", "RACE" end
+--- Supplies the test character's name.
+---@return string name
+function UnitNameUnmodified() return "Test" end
+--- Supplies the test realm.
+---@return string realm
+function GetRealmName() return "Realm" end
+--- Supplies the test region name.
+---@return string region
+function GetCurrentRegionName() return "US" end
+--- Supplies the test region ID.
+---@return number region
+function GetCurrentRegion() return 1 end
+strlenutf8 = string.len
+dofile("Libs/Ace3/AceDB-3.0/AceDB-3.0.lua")
+local saved = { char = {
+  ["Test - Realm"] = { existingSetting = "keep" },
+  ["Other - Realm"] = { mounts = { enabled = true, defaults = { ground = 280 }, situations = {} } },
+} }
+local db = LibStub("AceDB-3.0"):New(saved, SlackHacks.dbDefaults, true)
+assert(not db.char.mounts.enabled and db.char.existingSetting == "keep")
+db.char.mounts.enabled = true
+db.char.mounts.defaults.flying = 2
+db.char.mounts.situations[1] = { name = "Saved", mountID = 1, conditions = { swimming = true } }
+db:SetProfile("Another")
+assert(db.char.mounts.enabled and db.char.mounts.defaults.flying == 2)
+logout(nil, "PLAYER_LOGOUT")
+assert(saved.char["Other - Realm"].mounts.defaults.ground == 280)
+db = LibStub("AceDB-3.0"):New(saved, SlackHacks.dbDefaults, true)
+assert(db.char.mounts.enabled and db.char.mounts.defaults.flying == 2)
+assert(db.char.mounts.situations[1].conditions.swimming and db.char.existingSetting == "keep")
+
+print("Mounts tests passed.")

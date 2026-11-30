@@ -35,6 +35,11 @@ If you don't believe me, profile this addon yourself. Take a look at the compres
   * **Dragonriding Overrides:** Apply context-sensitive bindings for Skyward Ascent, Surge Forward, Whirling Surge, and Aerial Halt on Skyriding mounts.
   * **System Keybinds:** Reload UI, restart sound, enter Quick Keybind Mode, or open Click Casting.
 
+### Mounts
+* Choose character-specific mount defaults and prioritized situational mounts for the general and match-target bindings. Service bindings use their own defaults or a random usable mount with that service.
+* Use dedicated bindings to override situational choices with a flying mount or summon a random favorite.
+* Weather conditions are available only on clients that report weather. Time-of-day conditions use server time.
+
 ### Graphics
 Adjust hidden graphics settings not present in the default interface menus:
 * **Ground Foliage:** Density, fade distance, and draw distance.

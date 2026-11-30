@@ -6,7 +6,7 @@
 ## AddonCompartmentFuncOnEnter: SlackHacks_OnAddonCompartmentEnter
 ## AddonCompartmentFuncOnLeave: SlackHacks_OnAddonCompartmentLeave
 ## Author: Slack — Moon Guard
-## Version: 40
+## Version: 41
 ## X-Website: https://github.com/Slackwise/SlackHacks
 ## X-Feedback: https://github.com/Slackwise
 ## SavedVariables: SlackHacksDB
@@ -42,6 +42,7 @@ CharSheet.lua
 GuildieList.lua
 FriendsList.lua
 InfoDisplay.lua
+Mounts.lua
 Options.lua
 Mount.lua
 CustomConfigs.lua
