@@ -99,6 +99,7 @@ end
 
 --- Merge personal configuration overrides from `SLACKWISE_CONFIG` into the addon DB.
 function setSlackwiseOptions()
+  do return end -- Disabled for now as I test
   if not isSlackwise() then return end
   applyCustomConfig(SLACKWISE_CONFIG)
 end
