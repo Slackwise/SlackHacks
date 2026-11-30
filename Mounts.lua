@@ -584,11 +584,10 @@ local function conditionOptions(conditions, key, name, order, values)
   }
 end
 
---- Builds the editable controls for one ordered situation.
----@param situation table Saved situation.
----@param index number Position in the priority list.
----@return table group Inline AceConfig group.
-local function situationOptions(situation, index)
+--- Builds the editable controls for a situation draft.
+---@param situation table Situation draft.
+---@return table group AceConfig group.
+local function situationOptions(situation)
   local c = situation.conditions
   local args = {
     name = {
@@ -600,34 +599,6 @@ local function situationOptions(situation, index)
       ---@param _ table Option path.
       ---@param value string Group name.
       set = function(_, value) situation.name = value end,
-    },
-    up = {
-      type = "execute", name = "Move Up", order = 2, width = "half",
-      --- Checks whether the group can move up.
-      ---@return boolean disabled
-      disabled = function() return index == 1 end,
-      --- Moves this group earlier in the priority list.
-      func = function()
-        local list = settings().situations
-        list[index], list[index - 1] = list[index - 1], list[index]
-      end,
-    },
-    down = {
-      type = "execute", name = "Move Down", order = 3, width = "half",
-      --- Checks whether the group can move down.
-      ---@return boolean disabled
-      disabled = function() return index == #settings().situations end,
-      --- Moves this group later in the priority list.
-      func = function()
-        local list = settings().situations
-        list[index], list[index + 1] = list[index + 1], list[index]
-      end,
-    },
-    remove = {
-      type = "execute", name = "Remove", order = 4, width = "half",
-      confirm = true, confirmText = "Remove this situational mount group?",
-      --- Removes the group without changing the others.
-      func = function() table.remove(settings().situations, index) end,
     },
     flight = conditionOptions(c, "flight", "Flight Area", 10,
       { nonflyable = "Non-Flyable Area", flyable = "Flyable Area" }),
@@ -675,8 +646,186 @@ local function situationOptions(situation, index)
       { clear = "Clear", rain = "Rain", snow = "Snow", sandstorm = "Sandstorm" })
   end
   addMountSearch(args, "mount", "Mount", "general", searchState(situation, "mount"), situation, "mountID", 5)
-  return { type = "group", name = situation.name ~= "" and situation.name or ("Situation " .. index),
-    inline = true, order = index, args = args }
+  return { type = "group", name = "Situational Mount", args = args }
+end
+
+local selectedSituation
+local editor
+local situationListScroll = {}
+local EDITOR_APP = "SlackHacksMountSituation"
+
+--- Finds a situation by identity, even after its priority changes.
+---@param situation table|nil Situation to find.
+---@return number|nil index Current position.
+local function situationIndex(situation)
+  for index, entry in ipairs(settings().situations) do
+    if entry == situation then return index end
+  end
+end
+
+--- Refreshes the main options page after a list or editor change.
+local function refreshSituations()
+  LibStub("AceConfigRegistry-3.0"):NotifyChange("SlackHacks")
+end
+
+--- Opens a new or existing situation in a separate draft editor.
+---@param situation table|nil Existing situation, or nil for a new one.
+function module:OpenSituationEditor(situation)
+  local dialog = LibStub("AceConfigDialog-3.0")
+  local open = dialog.OpenFrames[EDITOR_APP]
+  if open and open:IsShown() then
+    open:Show()
+    return
+  end
+  editor = { original = situation, draft = situation and CopyTable(situation) or { name = "", conditions = {} } }
+  dialog:SetDefaultSize(EDITOR_APP, 600, 700)
+  dialog:Open(EDITOR_APP)
+end
+
+--- Builds the separate editor, whose changes are committed only by Save.
+---@return table options AceConfig editor options.
+function module:GetSituationEditorOptions()
+  local current = editor
+  local options = situationOptions(current.draft)
+  options.name = current.original and "Edit Situation" or "New Situation"
+  options.args.save = {
+    type = "execute", name = "Save", order = 100, width = "half",
+    --- Commits the draft without changing the group's current priority.
+    func = function()
+      local list = settings().situations
+      local index = current.original and situationIndex(current.original)
+      if current.original and not index then
+        prn("the situation no longer exists; changes were not saved.")
+        return
+      end
+      index = index or (#list + 1)
+      list[index] = current.draft
+      selectedSituation = current.draft
+      LibStub("AceConfigDialog-3.0"):Close(EDITOR_APP)
+      refreshSituations()
+    end,
+  }
+  options.args.cancel = {
+    type = "execute", name = "Cancel", order = 101, width = "half",
+    --- Discards the draft.
+    func = function() LibStub("AceConfigDialog-3.0"):Close(EDITOR_APP) end,
+  }
+  return options
+end
+
+--- Registers the AceGUI list and the separate situation editor.
+function module:RegisterSituationControls()
+  local gui = LibStub("AceGUI-3.0")
+  local controlType = "SlackHacksSituationList"
+  if not gui:GetWidgetVersion(controlType) then
+    --- Creates a scrollable priority list with its action buttons.
+    ---@return table widget AceGUI select control.
+    gui:RegisterWidgetType(controlType, function()
+      local widget = gui:Create("SimpleGroup")
+      local acquire = widget.OnAcquire
+      widget.type = controlType
+      --- Initializes the fixed-height list container.
+      function widget:OnAcquire()
+        acquire(self)
+        self:SetAutoAdjustHeight(false)
+        self:SetHeight(170)
+      end
+      --- Accepts the select label; list entries provide their own labels.
+      ---@param _ string Label.
+      function widget:SetLabel(_) end
+      --- Stores the ordered select entries.
+      ---@param values table Situation names indexed by priority.
+      function widget:SetList(values) self.values = values end
+      --- Stores the selected priority.
+      ---@param value number|nil Selected index.
+      function widget:SetValue(value) self.value = value end
+      --- Populates the list and buttons after AceConfig supplies the disabled state.
+      ---@param disabled boolean Whether the module is disabled.
+      function widget:SetDisabled(disabled)
+        self:ReleaseChildren()
+        self:SetLayout("Flow")
+        local list = gui:Create("ScrollFrame")
+        list:SetLayout("List")
+        list:SetStatusTable(situationListScroll)
+        list:SetRelativeWidth(0.68)
+        list:SetHeight(165)
+        self:AddChild(list)
+        for index, name in ipairs(self.values) do
+          local row = gui:Create("InteractiveLabel")
+          row:SetFullWidth(true)
+          row:SetText((index == self.value and "|cffffff00" or "|cffffffff") .. index .. ". " .. name .. "|r")
+          row:SetDisabled(disabled)
+          --- Selects this priority in the main options page.
+          row:SetCallback("OnClick", function() self:Fire("OnValueChanged", index) end)
+          list:AddChild(row)
+        end
+        local actions = gui:Create("SimpleGroup")
+        actions:SetRelativeWidth(0.3)
+        actions:SetLayout("List")
+        local buttons = {
+          --- Opens a blank draft.
+          { "New", disabled, function() module:OpenSituationEditor() end },
+          --- Opens the selected group as a draft.
+          { "Edit", disabled or not self.value, function() module:OpenSituationEditor(selectedSituation) end },
+          --- Raises the selected group's priority.
+          { "Up", disabled or not self.value or self.value == 1, function() module:MoveSituation(-1) end },
+          --- Lowers the selected group's priority.
+          { "Down", disabled or not self.value or self.value == #self.values, function() module:MoveSituation(1) end },
+          --- Confirms deletion of the selected group.
+          { "Delete", disabled or not self.value, function() module:ConfirmDeleteSituation() end },
+        }
+        for _, entry in ipairs(buttons) do
+          local button = gui:Create("Button")
+          button:SetFullWidth(true)
+          button:SetText(entry[1])
+          button:SetDisabled(entry[2])
+          button:SetCallback("OnClick", entry[3])
+          actions:AddChild(button)
+        end
+        self:AddChild(actions)
+      end
+      return widget
+    end, 1)
+  end
+  --- Supplies the active draft to AceConfig.
+  ---@return table options Editor options.
+  LibStub("AceConfigRegistry-3.0"):RegisterOptionsTable(EDITOR_APP, function()
+    return module:GetSituationEditorOptions()
+  end)
+end
+
+--- Moves the selected situation one position without changing its contents.
+---@param direction number Either -1 or 1.
+function module:MoveSituation(direction)
+  local list = settings().situations
+  local index = situationIndex(selectedSituation)
+  local destination = index and index + direction
+  if not destination or destination < 1 or destination > #list then return end
+  list[index], list[destination] = list[destination], list[index]
+  refreshSituations()
+end
+
+--- Requests confirmation before deleting the selected situation.
+function module:ConfirmDeleteSituation()
+  if not situationIndex(selectedSituation) then return end
+  local id = "SLACKHACKS_DELETE_MOUNT_SITUATION"
+  StaticPopupDialogs[id] = {
+    text = "Delete this situational mount group?",
+    button1 = YES, button2 = NO, timeout = 0, whileDead = true, hideOnEscape = true,
+    --- Deletes the originally selected group if it still exists.
+    ---@param _ table Popup frame.
+    ---@param situation table Situation selected when confirmation opened.
+    OnAccept = function(_, situation)
+      local index = situationIndex(situation)
+      if not index then return end
+      table.remove(settings().situations, index)
+      if selectedSituation == situation then selectedSituation = nil end
+      refreshSituations()
+    end,
+  }
+  if not StaticPopup_Show(id, nil, nil, selectedSituation) then
+    prn("could not open the confirmation to delete the situation.")
+  end
 end
 
 --- Builds the Mounts options page using the addon's shared game-binding controls.
@@ -701,16 +850,26 @@ function module:GetOptions(bindingOption)
     type = "description", order = 0, width = "full",
     name = "General Mount and the match-target fallback use the first matching group with a usable mount, then the swimming, flying, or ground default, then a random favorite. Service bindings ignore these groups and use their default or a random usable mount with that service.",
   }
-  situations.add = {
-    type = "execute", name = "Add Situation", order = 0.1,
-    --- Adds a new lowest-priority situation for this character.
-    func = function()
-      s.situations[#s.situations + 1] = { name = "", conditions = {} }
+  situations.list = {
+    type = "select", name = "Situations", order = 1, width = "full",
+    dialogControl = "SlackHacksSituationList",
+    --- Lists groups in priority order, including unnamed groups.
+    ---@return table values Situation names.
+    values = function()
+      local values = {}
+      for index, situation in ipairs(s.situations) do
+        values[index] = situation.name and situation.name ~= "" and situation.name or ("Situation " .. index)
+      end
+      return values
     end,
+    --- Returns the selected group's current position.
+    ---@return number|nil index Selected priority.
+    get = function() return situationIndex(selectedSituation) end,
+    --- Selects a group without changing its priority.
+    ---@param _ table Option path.
+    ---@param index number Selected priority.
+    set = function(_, index) selectedSituation = s.situations[index] end,
   }
-  for index, situation in ipairs(s.situations) do
-    situations["situation" .. index] = situationOptions(situation, index)
-  end
   return {
     type = "group", name = "Mounts", order = 11,
     args = {

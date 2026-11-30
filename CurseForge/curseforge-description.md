@@ -37,6 +37,7 @@ If you don't believe me, profile this addon yourself. Take a look at the compres
 
 ### Mounts
 * Choose character-specific mount defaults and prioritized situational mounts for the general and match-target bindings. Service bindings use their own defaults or a random usable mount with that service.
+* Manage situational groups in a priority list and create or edit each group in a separate window.
 * Use dedicated bindings to override situational choices with a flying mount or summon a random favorite.
 * Weather conditions are available only on clients that report weather. Time-of-day conditions use server time.
 
