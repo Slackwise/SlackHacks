@@ -91,6 +91,11 @@ the pushed version tag **before building or uploading**. Dry runs perform these
 read-only remote checks too, but do not build, retrieve secrets, or upload.
 The CurseForge `--list-versions` command remains available without a release.
 
+To retry only CurseForge after development has moved on, use a separate worktree
+at the release tag and run `perl scripts/deploy-curseforge.pl` there. The tagged
+commit must still match the pushed production tip; the deployer will not rerun
+GitHub or publish uncommitted development changes.
+
 Release notes are read from the `## v<VERSION>` section of `CHANGELOG.md` (or
 of the file named by `CHANGELOG_FILE`), without the heading. A missing file,
 missing section, or empty section is an error.

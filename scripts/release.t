@@ -619,6 +619,8 @@ test 'release deploys pushed prod, restores dev on failure, and retries the same
     like($first->{stderr}, qr/exit code 97/);
     is(branch($repo), 'dev');
     my $tag = git($repo, 'rev-parse', 'v1');
+    my $preview = script($repo, 'release.pl', ['--dry-run']);
+    like($preview->{stdout}, qr/Resuming existing release/, 'dry run permits retrying the latest tag');
     my $second = script($repo, 'release.pl', [], 0);
     isnt($second->{status}, 0);
     like($second->{stdout}, qr/Resuming existing release/);

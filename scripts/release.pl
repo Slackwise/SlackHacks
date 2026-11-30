@@ -208,11 +208,11 @@ sub latest_tagged_version {
 }
 
 sub release_requirements_met {
-    my ($version, $latest, $tag_prefix, $changelog_file) = @_;
+    my ($version, $latest, $tag_prefix, $changelog_file, $tag_exists) = @_;
     my @problems;
     if ($version !~ /^\d+$/) {
         push @problems, "TOC version '$version' is not a numeric release version.";
-    } elsif (defined $latest && $version <= $latest) {
+    } elsif (defined $latest && ($version < $latest || ($version == $latest && !$tag_exists))) {
         push @problems, "TOC version $version has not been bumped past the latest tagged version $latest.";
     }
 
@@ -241,8 +241,9 @@ if ($rerelease && length $remote_tag_oid && !length git_output('tag', '--list', 
     git_output('fetch', '--no-tags', 'origin', "refs/tags/$tag_name:refs/tags/$tag_name");
 }
 my $latest_tagged_version = latest_tagged_version($tag_prefix);
+my $tag_exists = length git_output('tag', '--list', $tag_name);
 my @requirement_problems = release_requirements_met(
-    $version, $latest_tagged_version, $tag_prefix, $changelog_file
+    $version, $latest_tagged_version, $tag_prefix, $changelog_file, $tag_exists
 );
 
 if (@requirement_problems) {
@@ -283,10 +284,6 @@ if (@requirement_problems) {
 # ------------------------------------------------------------------------------
 # Step 3: Check if Tag Already Exists
 # ------------------------------------------------------------------------------
-my $existing_tag = `git tag -l "$tag_name" 2>/dev/null`;
-$existing_tag =~ s/^\s+|\s+$//g if defined $existing_tag;
-
-my $tag_exists = defined $existing_tag && $existing_tag eq $tag_name;
 my $resuming = $tag_exists && !$rerelease;
 my $previous_commit = $tag_exists ? git_output('rev-parse', "refs/tags/$tag_name^{commit}") : undef;
 
