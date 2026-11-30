@@ -8,8 +8,12 @@
 - Item flags are now per character. Existing flags and mail queues are cleared; reflag items, including protected items, before automatic selling.
 - Fixed the native backpack and all-bags shortcuts opening invisible bags after a Listview Bag click.
 - Reduced loot-time work by skipping unnecessary flag scans and reading native tooltip data without building tooltips.
+- Deferred bag updates and automatic merchant actions briefly so interaction and loot windows can open first.
 
 #### InventoryLog
+- Guild-bank deposits are now recorded separately as Guild Banked, with independent recording and display filters.
+- Personal- and guild-bank withdrawals are now recorded separately, with independent recording and display filters.
+- Mail actions are now labeled Mail Received and Mail Sent.
 - Fixed the item tooltip scanner remaining active in the background after inventory scans, including looting.
 - Disabling Inventory Log now deactivates its request hooks and cancels pending loot-source retries as well as events and timers.
 

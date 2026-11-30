@@ -99,13 +99,13 @@ local history = { { link = "item:101", action = "Sold", quantity = 2, category =
   { link = "item:105", action = "Mailed", quantity = 2, direction = -1, counterparty = "Recipient-Realm" },
   { link = "item:106", action = "Mailed", quantity = 3, direction = 1, counterparty = "Untrusted Legacy Name" },
   { link = "item:107", action = "Mailed", quantity = 1, counterparty = "Older Recipient-Realm" } }
-local activeCharacter = { inventoryLog = { entries = history, actions = { Sold = false, Mailed = false, Mail = true },
+local activeCharacter = { inventoryLog = { entries = history, actions = { Sold = false, Banked = false, Mailed = false, Mail = true },
   categories = { special = false, consumables = false } } }
 activeCharacter.inventoryLog.actions.Unknown, activeCharacter.inventoryLog.actions.Used = false, false
 local otherCharacter = { reminders = { keep = true } }
 local oldProfile = { inventory = { autoRepair = true, autoSellGreyItems = true } }
 local optedIn = { inventory = { inventoryLogEnabled = true },
-  inventoryLog = { actionsToLog = { Unknown = true, Used = false, Sold = false, Mailed = false, Sent = true } } }
+  inventoryLog = { actionsToLog = { Unknown = true, Used = false, Sold = false, Banked = false, Mailed = false, Sent = true } } }
 addon.db = { global = { configVersion = 17 }, char = activeCharacter, profile = oldProfile,
   profiles = { Default = oldProfile, Other = optedIn }, sv = { char = { One = activeCharacter, Two = otherCharacter } } }
 addon.migrateConfig()
@@ -134,6 +134,27 @@ assert(activeCharacter.inventoryLog.actions.Mailed == nil and activeCharacter.in
   and optedIn.inventoryLog.actionsToLog.Mailed == nil and optedIn.inventoryLog.actionsToLog.Mail == false
   and optedIn.inventoryLog.actionsToLog.Sent == true,
   "Legacy mail choices must apply to both new actions without overriding explicit Mail or Sent settings")
+assert(activeCharacter.inventoryLog.actions["Guild Banked"] == false
+  and optedIn.inventoryLog.actionsToLog["Guild Banked"] == false,
+  "Older migration paths must also preserve the Banked preferences for guild deposits")
+do
+  local originalDB = addon.db
+  local first = { inventoryLog = { actionsToLog = { Banked = false } } }
+  local explicit = { inventoryLog = { actionsToLog = { Banked = false, ["Guild Banked"] = true } } }
+  local firstCharacter = { inventoryLog = { actions = { Banked = false },
+    entries = { { action = "Banked", link = "item:101" } } } }
+  local secondCharacter = { inventoryLog = { actions = { Banked = true, ["Guild Banked"] = false } } }
+  addon.db = { global = { configVersion = 19 }, profile = first, profiles = { First = first, Second = explicit },
+    char = firstCharacter, sv = { char = { One = firstCharacter, Two = secondCharacter } } }
+  addon.migrateConfig()
+  assert(first.inventoryLog.actionsToLog["Guild Banked"] == false
+    and explicit.inventoryLog.actionsToLog["Guild Banked"] == true
+    and firstCharacter.inventoryLog.actions["Guild Banked"] == false
+    and secondCharacter.inventoryLog.actions["Guild Banked"] == false
+    and firstCharacter.inventoryLog.entries[1].action == "Banked",
+    "Migration must preserve explicit bank preferences and leave indistinguishable historical entries unchanged")
+  addon.db = originalDB
+end
 local developmentProfile = {
   inventory = { inventoryLogEnabled = true, autoRepair = true },
   inventoryLog = setmetatable({}, { __index = { enabled = false, entriesToKeep = 3000 } }),

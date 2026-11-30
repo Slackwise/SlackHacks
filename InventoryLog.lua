@@ -2,10 +2,12 @@ setfenv(1, _G.SlackHacks)
 local module = Self:NewModule("InventoryLog", "AceEvent-3.0", "AceTimer-3.0", "AceHook-3.0")
 Self.InventoryLog = module
 
+-- Keep saved action IDs stable while using clearer labels in the ledger and settings.
+local actionNames = { Mail = "Mail Received", Sent = "Mail Sent" }
 module.ACTIONS = {}
 for _, action in ipairs({ "Quest", "Looted", "Gathered", "Created", "Purchased", "Sold", "Auctioned", "Destroyed",
-  "Banked", "Mail", "Sent", "Traded" }) do
-  module.ACTIONS[#module.ACTIONS + 1] = { id = action, name = action }
+  "Banked", "Bank Withdrawn", "Guild Banked", "Guild Bank Withdrawn", "Mail", "Sent", "Traded" }) do
+  module.ACTIONS[#module.ACTIONS + 1] = { id = action, name = actionNames[action] or action }
 end
 
 local CORRELATION_SECONDS = 5
@@ -175,10 +177,59 @@ local function attachments(kind)
   return items
 end
 
+--- Read visible bank quantities without rescanning player bags or equipped items.
+---@param playerBags table Player bag identifiers to exclude.
+---@param lastBag number Highest player bag identifier.
+---@return table bank Quantities indexed by item identity.
+local function readBank(playerBags, lastBag)
+  local bank = {}
+  if bankOpen then
+    local bankBags = { [BANK_CONTAINER or -1] = true }
+    if REAGENTBANK_CONTAINER then bankBags[REAGENTBANK_CONTAINER] = true end
+    for bag = lastBag + 1, lastBag + (NUM_BANKBAGSLOTS or 7) do bankBags[bag] = true end
+    if C_Bank and C_Bank.FetchViewableBankTypes and C_Bank.FetchPurchasedBankTabIDs then
+      for _, bankType in ipairs(C_Bank.FetchViewableBankTypes()) do
+        for _, bag in ipairs(C_Bank.FetchPurchasedBankTabIDs(bankType)) do bankBags[bag] = true end
+      end
+    end
+    for bag in pairs(bankBags) do
+      if not playerBags[bag] then
+        for slot = 1, C_Container.GetContainerNumSlots(bag) do
+          local info = C_Container.GetContainerItemInfo(bag, slot)
+          if info and info.hyperlink then
+            local identity = itemIdentity(info.hyperlink)
+            bank[identity] = (bank[identity] or 0) + info.stackCount
+          end
+        end
+      end
+    end
+  end
+  return bank
+end
+
+--- Read accessible guild-bank quantities separately from personal and account banks.
+---@return table bank Guild-bank quantities indexed by item identity.
+local function readGuildBank()
+  local bank = {}
+  if guildBankOpen and GetNumGuildBankTabs then
+    for tab = 1, GetNumGuildBankTabs() do
+      for slot = 1, 98 do
+        local link = GetGuildBankItemLink(tab, slot)
+        if link then
+          local count = select(2, GetGuildBankItemInfo(tab, slot))
+          local identity = itemIdentity(link)
+          bank[identity] = (bank[identity] or 0) + count
+        end
+      end
+    end
+  end
+  return bank
+end
+
 --- Read a stable total of bags, equipped items, and uncommitted outgoing attachments.
 ---@return table state Totals, bag-slot identities, and visible bank quantities.
 local function readInventory()
-  local state = { items = {}, slots = {}, bank = {} }
+  local state = { items = {}, slots = {} }
   local playerBags = {}
   local lastBag = 0
   for _, bag in ipairs(Self.ListviewBag:GetInventoryBagIDs()) do
@@ -222,39 +273,7 @@ local function readInventory()
       addItem(state.items, snapshot and snapshot.items[itemIdentity(item.link)] or item, item.count)
     end
   end
-  if bankOpen then
-    local bankBags = { [BANK_CONTAINER or -1] = true }
-    if REAGENTBANK_CONTAINER then bankBags[REAGENTBANK_CONTAINER] = true end
-    for bag = lastBag + 1, lastBag + (NUM_BANKBAGSLOTS or 7) do bankBags[bag] = true end
-    if C_Bank and C_Bank.FetchViewableBankTypes and C_Bank.FetchPurchasedBankTabIDs then
-      for _, bankType in ipairs(C_Bank.FetchViewableBankTypes()) do
-        for _, bag in ipairs(C_Bank.FetchPurchasedBankTabIDs(bankType)) do bankBags[bag] = true end
-      end
-    end
-    for bag in pairs(bankBags) do
-      if not playerBags[bag] then
-        for slot = 1, C_Container.GetContainerNumSlots(bag) do
-          local info = C_Container.GetContainerItemInfo(bag, slot)
-          if info and info.hyperlink then
-            local identity = itemIdentity(info.hyperlink)
-            state.bank[identity] = (state.bank[identity] or 0) + info.stackCount
-          end
-        end
-      end
-    end
-  end
-  if guildBankOpen and GetNumGuildBankTabs then
-    for tab = 1, GetNumGuildBankTabs() do
-      for slot = 1, 98 do
-        local link = GetGuildBankItemLink(tab, slot)
-        if link then
-          local count = select(2, GetGuildBankItemInfo(tab, slot))
-          local identity = itemIdentity(link)
-          state.bank[identity] = (state.bank[identity] or 0) + count
-        end
-      end
-    end
-  end
+  state.bank, state.guildBank = readBank(playerBags, lastBag), readGuildBank()
   return state
 end
 
@@ -339,10 +358,17 @@ function module:Reconcile()
       if delta ~= 0 then
         local direction, remaining = delta > 0 and 1 or -1, math.abs(delta)
         local item = direction > 0 and after or before
+        -- A transfer changes bank and player inventory in opposite directions.
         local bankGain = (current.bank[identity] or 0) - (snapshot.bank[identity] or 0)
-        if direction < 0 and bankGain > 0 then
-          local count = math.min(remaining, bankGain)
-          self:Record(item, "Banked", count, direction)
+        if bankGain * direction < 0 then
+          local count = math.min(remaining, math.abs(bankGain))
+          self:Record(item, direction < 0 and "Banked" or "Bank Withdrawn", count, direction)
+          remaining = remaining - count
+        end
+        local guildGain = (current.guildBank[identity] or 0) - (snapshot.guildBank[identity] or 0)
+        if guildGain * direction < 0 and remaining > 0 then
+          local count = math.min(remaining, math.abs(guildGain))
+          self:Record(item, direction < 0 and "Guild Banked" or "Guild Bank Withdrawn", count, direction)
           remaining = remaining - count
         end
         for _, candidate in ipairs(pending) do
@@ -848,18 +874,39 @@ function module:OnInteraction(event)
   elseif event == "BANKFRAME_OPENED" or event == "GUILDBANKFRAME_OPENED" then
     if event == "BANKFRAME_OPENED" then bankOpen = true else guildBankOpen = true end
     -- Opening a bank must not make all of its pre-existing contents look like new deposits.
-    if snapshot then snapshot.bank = readInventory().bank end
+    if snapshot then
+      if event == "BANKFRAME_OPENED" then
+        local playerBags, lastBag = {}, 0
+        for _, bag in ipairs(Self.ListviewBag:GetInventoryBagIDs()) do
+          playerBags[bag], lastBag = true, math.max(lastBag, bag)
+        end
+        snapshot.bank = readBank(playerBags, lastBag)
+      else
+        snapshot.guildBank = readGuildBank()
+      end
+    end
   elseif event == "BANKFRAME_CLOSED" or event == "GUILDBANKFRAME_CLOSED" then
     self:Reconcile()
-    if event == "BANKFRAME_CLOSED" then bankOpen = false else guildBankOpen = false end
-    if snapshot then snapshot.bank = {} end
+    if event == "BANKFRAME_CLOSED" then
+      bankOpen = false
+      if snapshot then snapshot.bank = {} end
+    else
+      guildBankOpen = false
+      if snapshot then snapshot.guildBank = {} end
+    end
   elseif event == "TRADE_SHOW" then
     tradeOpen = true
     tradeItems = { counterparty = unitFullName("NPC") }
   elseif event == "TRADE_CLOSED" then
     tradeOpen = false
   end
+
   self:QueueReconcile()
+end
+
+--- Reconcile guild-bank updates with nearby player bag changes.
+function module:OnGuildBankUpdate()
+  if observing and guildBankOpen then self:QueueReconcile() end
 end
 
 --- Renew a confirmed request, restoring it if it expired while the native dialog was open.
@@ -1049,6 +1096,7 @@ function module:OnEnable()
   end
   self:RegisterEvent("PLAYER_ENTERING_WORLD", "ResetTracking")
   self:RegisterEvent("BAG_UPDATE", "OnAcquiredBagUpdate")
+  self:RegisterEvent("GUILDBANKBAGSLOTS_CHANGED", "OnGuildBankUpdate")
   self:RegisterEvent("CHAT_MSG_LOOT", "OnItemCreated")
   self:RegisterEvent("CURSOR_CHANGED", "OnCursorChanged")
   self:RegisterEvent("LOOT_READY", "OnLootOpened")
@@ -1246,7 +1294,7 @@ local function renderViewport()
         row.action:SetPoint("LEFT", 208, hasLootDetails and (source and 7.5 or 5) or secondary and 5 or 0)
         row.action:SetFont(font, hasLootDetails and 7 or 9)
         row.action:SetHeight(hasLootDetails and 8 or 12)
-        row.action:SetText(entry.action)
+        row.action:SetText(actionNames[entry.action] or entry.action)
         row.counterparty:ClearAllPoints()
         row.counterparty:SetPoint("LEFT", 208, hasLootDetails and 0 or -6)
         row.counterparty:SetFont(font, hasLootDetails and 6 or 7)

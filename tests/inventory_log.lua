@@ -38,6 +38,7 @@ do
 end
 
 local now, bags, equipped, mail, offered, received, hooks = 100, {}, {}, {}, {}, {}, {}
+local guildBank = {}
 local inbox = {}
 local lootUnits, guidTokens, zone, subzone = {}, {}, nil, nil
 local cursor, lootItems, lootSources = nil, {}, {}
@@ -447,6 +448,26 @@ C_Container = { UseContainerItem = noop }
 function C_Container.GetContainerNumSlots(bag) return #(bags[bag] or {}) end
 --- Supply a current bag stack.
 function C_Container.GetContainerItemInfo(bag, slot) return (bags[bag] or {})[slot] end
+--- Supply accessible guild-bank tab count.
+---@return number tabs Guild-bank tabs.
+function GetNumGuildBankTabs() return #guildBank end
+--- Supply an accessible guild-bank slot hyperlink.
+---@param tab number Guild-bank tab.
+---@param slot number Slot within the tab.
+---@return string|nil link Item hyperlink.
+function GetGuildBankItemLink(tab, slot)
+  local item = guildBank[tab] and guildBank[tab][slot]
+  return item and item.hyperlink
+end
+--- Supply the native guild-bank stack count.
+---@param tab number Guild-bank tab.
+---@param slot number Slot within the tab.
+---@return nil icon Unused icon.
+---@return number|nil count Stack count.
+function GetGuildBankItemInfo(tab, slot)
+  local item = guildBank[tab] and guildBank[tab][slot]
+  return nil, item and item.stackCount
+end
 --- Supply equipped items, which must not be mistaken for losses.
 function GetInventoryItemLink(unit, slot) return equipped[slot] end
 --- Supply equipped item quantities.
@@ -606,6 +627,7 @@ end
 ---@param count number Initial quantity.
 local function reset(count)
   bags, equipped, mail, offered, received = { [0] = { stack(link, count) } }, {}, {}, {}, {}
+  guildBank = {}
   inbox = {}
   inCombat = false
   lootUnits, guidTokens, zone, subzone = {}, {}, nil, nil
@@ -1176,13 +1198,125 @@ assert(#data.entries == 2 and data.entries[1].counterparty == "Late Partner-Real
 
 reset(5)
 bags[-1] = { stack(link, 100) }
+local readBagSlots, readEquipped = C_Container.GetContainerNumSlots, GetInventoryItemLink
+--- Reject rescanning player bags while capturing the bank's opening baseline.
+---@param bag number Bag identifier.
+---@return number slots Bank capacity.
+C_Container.GetContainerNumSlots = function(bag)
+  assert(bag < 0 or bag > NUM_BAG_SLOTS + NUM_REAGENTBAG_SLOTS,
+    "Opening the bank must not synchronously rescan player bags")
+  return readBagSlots(bag)
+end
+--- Reject rescanning equipment while capturing the bank's opening baseline.
+GetInventoryItemLink = function() error("Opening the bank must not rescan equipped items") end
 log:OnInteraction("BANKFRAME_OPENED")
+C_Container.GetContainerNumSlots, GetInventoryItemLink = readBagSlots, readEquipped
 bags[0][1].stackCount, bags[-1][1].stackCount = 3, 102
 log:Reconcile()
 check(1, "Banked", 2, -1)
 bags[0][1].stackCount = 2
 log:Reconcile()
 assert(#data.entries == 1, "A merely open bank must not record unrelated losses as deposits")
+
+reset(8)
+guildBank = { { stack(link, 100), stack(variant, 5) } }
+log:Reconcile()
+local guildTimerCount = #log.timers
+log:OnGuildBankUpdate()
+assert(#log.timers == guildTimerCount, "Guild-bank updates must be ignored when the guild bank is closed")
+log:OnInteraction("GUILDBANKFRAME_OPENED")
+assert(log.events.GUILDBANKBAGSLOTS_CHANGED == "OnGuildBankUpdate",
+  "Guild-bank slot updates must schedule correlation with inventory changes")
+log:Reconcile()
+guildTimerCount = #log.timers
+bags[0][1].stackCount, guildBank[1][1].stackCount = 6, 102
+log:OnGuildBankUpdate()
+assert(#log.timers == guildTimerCount + 1, "An open guild-bank update must schedule reconciliation")
+log:Reconcile()
+check(1, "Guild Banked", 2, -1)
+assert(#data.entries == 1, "Pre-existing guild-bank contents must not count as a deposit")
+bags[0][1].stackCount, guildBank[1][2].stackCount = 5, 6
+log:Reconcile()
+assert(#data.entries == 1, "A different guild-bank item variant must not match the lost stack")
+log:OnInteraction("GUILDBANKFRAME_CLOSED")
+
+reset(8)
+bags[-1], guildBank = { stack(link, 20) }, { { stack(link, 30) } }
+log:OnInteraction("BANKFRAME_OPENED")
+log:OnInteraction("GUILDBANKFRAME_OPENED")
+bags[0][1].stackCount, bags[-1][1].stackCount, guildBank[1][1].stackCount = 3, 22, 33
+log:Reconcile()
+check(1, "Banked", 2, -1)
+check(2, "Guild Banked", 3, -1)
+log:OnInteraction("GUILDBANKFRAME_CLOSED")
+bags[0][1].stackCount, bags[-1][1].stackCount = 2, 23
+log:Reconcile()
+check(3, "Banked", 1, -1)
+assert(#data.entries == 3, "Closing one bank must preserve the other bank's baseline")
+log:OnInteraction("BANKFRAME_CLOSED")
+
+reset(5)
+guildBank = { { stack(link, 1) } }
+log:OnInteraction("GUILDBANKFRAME_OPENED")
+log:GetSettings().actionsToLog["Guild Banked"] = false
+bags[0][1].stackCount, guildBank[1][1].stackCount = 4, 2
+log:Reconcile()
+assert(#data.entries == 0, "Guild-bank recording must be independently configurable")
+log:GetSettings().actionsToLog["Guild Banked"] = true
+bags[0][1].stackCount, guildBank[1][1].stackCount = 3, 3
+log:Reconcile()
+check(1, "Guild Banked", 1, -1)
+data.actions["Guild Banked"] = false
+assert(#log:GetFilteredEntries("") == 0, "Guild-bank records must have an independent display filter")
+log:OnInteraction("GUILDBANKFRAME_CLOSED")
+
+reset(5)
+bags[-1], guildBank = { stack(link, 20), stack(variant, 6) }, { { stack(link, 30) } }
+log:GetSettings().actionsToLog["Banked"] = false
+log:GetSettings().actionsToLog["Guild Banked"] = false
+log:OnInteraction("BANKFRAME_OPENED")
+log:OnInteraction("GUILDBANKFRAME_OPENED")
+bags[0][1].stackCount, bags[-1][1].stackCount, guildBank[1][1].stackCount = 9, 17, 27
+log:Reconcile()
+check(1, "Bank Withdrawn", 3, 1)
+check(2, "Guild Bank Withdrawn", 1, 1)
+assert(#data.entries == 2, "Withdrawals must not exceed the matching player inventory gain")
+bags[0][1].stackCount, bags[-1][2].stackCount = 10, 5
+log:Reconcile()
+assert(#data.entries == 2, "An unrelated gain must not match a different banked item variant")
+bags[0][1].stackCount = 11
+log:Reconcile()
+assert(#data.entries == 2, "A merely open bank must not record unrelated gains as withdrawals")
+log:OnInteraction("GUILDBANKFRAME_CLOSED")
+log:OnInteraction("BANKFRAME_CLOSED")
+
+reset(5)
+bags[-1], guildBank = { stack(link, 20) }, { { stack(link, 30) } }
+log:OnInteraction("BANKFRAME_OPENED")
+log:OnInteraction("GUILDBANKFRAME_OPENED")
+log:GetSettings().actionsToLog["Banked"] = false
+log:GetSettings().actionsToLog["Bank Withdrawn"] = false
+bags[0][1].stackCount, bags[-1][1].stackCount = 6, 19
+log:Reconcile()
+assert(#data.entries == 0, "Personal-bank withdrawal recording must be independently configurable")
+log:GetSettings().actionsToLog["Bank Withdrawn"] = true
+bags[0][1].stackCount, bags[-1][1].stackCount = 7, 18
+log:Reconcile()
+check(1, "Bank Withdrawn", 1, 1)
+log:GetSettings().actionsToLog["Guild Banked"] = false
+bags[0][1].stackCount, guildBank[1][1].stackCount = 8, 29
+log:Reconcile()
+check(2, "Guild Bank Withdrawn", 1, 1)
+log:GetSettings().actionsToLog["Guild Bank Withdrawn"] = false
+bags[0][1].stackCount, guildBank[1][1].stackCount = 9, 28
+log:Reconcile()
+assert(#data.entries == 2, "Guild-bank withdrawal recording must be independently configurable")
+data.actions["Bank Withdrawn"] = false
+assert(#log:GetFilteredEntries("") == 1, "The personal-bank withdrawal display filter must be independent")
+data.actions["Guild Bank Withdrawn"] = false
+assert(#log:GetFilteredEntries("") == 0, "The guild-bank withdrawal display filter must be independent")
+log:OnInteraction("GUILDBANKFRAME_CLOSED")
+log:OnInteraction("BANKFRAME_CLOSED")
 
 reset(5)
 lootItems, lootSources = { { link = link, count = 2 } }, { "Creature-0-1-2-3-4-5" }
@@ -1479,7 +1613,7 @@ do
   for _, method in ipairs({ "OnCombatEnded", "OnLootOpened", "OnLootSlotCleared", "OnCursorChanged",
     "OnQuestDataLoaded", "OnQuestLootReceived", "OnSpellSucceeded", "OnItemCreated", "OnTradeUpdated",
     "OnAuctionSellChanged", "OnInfoMessage", "OnMailSuccess", "OnMailFailed", "OnInboxUpdate",
-    "OnInteraction", "OnAcquiredBagUpdate", "ResetTracking", "QueueReconcile", "Reconcile", "Refresh",
+    "OnInteraction", "OnGuildBankUpdate", "OnAcquiredBagUpdate", "ResetTracking", "QueueReconcile", "Reconcile", "Refresh",
     "Purge", "Expect", "Record", "ConfirmTransfers" }) do
     log[method](log)
   end
@@ -1829,9 +1963,9 @@ assert(titles.Actions and titles.Binding and titles.Categories and not titles.Fl
   and selections.Quest and selections.Traded and not selections.Unflagged and not selections.Essentials
   and not selections.Unknown and not selections.Used,
   "Retired actions and Listview Bag-only categories must not appear in ledger filters")
-assert(selections.Mail and selections.Sent and not selections.Mailed,
-  "Received Mail and outgoing Sent must have separate display filters")
-selections.Mail.select()
+assert(selections["Mail Received"] and selections["Mail Sent"] and not selections.Mail and not selections.Sent,
+  "Received and sent mail must have clearly named independent display filters")
+selections["Mail Received"].select()
 assert(data.actions.Mail == false and data.actions.Sent == nil and log:GetSettings().actionsToLog.Mail ~= false,
   "Hiding Mail must not hide Sent or disable mail recording")
 data.actions.Mail = nil
@@ -2048,10 +2182,14 @@ SlackHacks.ListviewBag:OpenInventoryLogFilters({}, nil, log)
 assert(legacyFilters[1].text == "Show All" and legacyFilters[2].text == "Uncheck All"
   and legacyFilters[3].text == "Actions" and legacyFilters[4].text == "Quest"
   and log.filtersMenu ~= SlackHacks.ListviewBag.filtersMenu)
+local legacyMailLabels = {}
 for _, entry in ipairs(legacyFilters) do
   assert(entry.text ~= "Essentials" and entry.text ~= "Unknown" and entry.text ~= "Used",
     "The legacy ledger filter must not offer retired actions or Listview Bag Essentials")
+  legacyMailLabels[entry.text] = true
 end
+assert(legacyMailLabels["Mail Received"] and legacyMailLabels["Mail Sent"],
+  "The legacy ledger filter must use the same mail labels")
 legacyFilters[2].func()
 for _, entry in ipairs(legacyFilters) do
   if entry.checked then
@@ -2127,7 +2265,7 @@ log:Record({ link = link }, "Sent", 1, -1, "Long Mail Recipient-Realm")
 log:Record({ link = link }, "Traded", 1, 1, "Trade Partner-Realm")
 log:Open()
 assert(panel.rows[1].action.text == "Traded" and panel.rows[1].counterparty.text == "Trade Partner-Realm"
-  and panel.rows[2].action.text == "Sent" and panel.rows[2].counterparty.text == "Long Mail Recipient-Realm"
+  and panel.rows[2].action.text == "Mail Sent" and panel.rows[2].counterparty.text == "Long Mail Recipient-Realm"
   and panel.rows[1].counterparty.fontSize < panel.rows[1].action.fontSize
   and panel.rows[1].counterparty.points.LEFT[2] < panel.rows[1].action.points.LEFT[2],
   "Transfer counterparties must appear beneath the action without changing its filter key")
@@ -2161,8 +2299,9 @@ panel.rows[1].scripts.OnEnter(panel.rows[1])
 assert(GameTooltip.lines[2] == "Traded to: Trade Partner-Realm")
 log:Record({ link = link }, "Mail", 5, 1, "Mail Sender-Realm")
 log:Refresh()
-assert(panel.rows[1].action.text == "Mail" and panel.rows[1].counterparty.text == "Mail Sender-Realm"
+assert(panel.rows[1].action.text == "Mail Received" and panel.rows[1].counterparty.text == "Mail Sender-Realm"
   and panel.rows[1].counterparty.shown
+  and panel.rows[1].action:GetStringWidth() <= panel.rows[1].action:GetWidth()
   and panel.rows[1].counterparty.points.LEFT[2] < panel.rows[1].action.points.LEFT[2],
   "Incoming mail must show its sender beneath Mail")
 panel.rows[1].scripts.OnEnter(panel.rows[1])
@@ -2170,7 +2309,7 @@ assert(GameTooltip.lines[1] == "Quantity: +5" and GameTooltip.lines[2] == "Mail 
   and #GameTooltip.lines == 2, "Incoming mail tooltips must identify the sender")
 log:Record({ link = link }, "Mail", 1, 1)
 log:Refresh()
-assert(panel.rows[1].action.text == "Mail" and not panel.rows[1].counterparty.shown,
+assert(panel.rows[1].action.text == "Mail Received" and not panel.rows[1].counterparty.shown,
   "Older incoming mail without a sender must not invent one or retain a recycled row's name")
 panel.rows[1].scripts.OnEnter(panel.rows[1])
 assert(GameTooltip.lines[2] == "Mail received (sender unavailable)",

@@ -15,6 +15,8 @@ function SlackHacks.db.RegisterCallback() end
 SlackHacks.Self = SlackHacks
 Enum = { ItemClass = {}, ItemQuality = { Common = 1 } }
 UIParent = {}
+--- Run unrelated interaction deferrals immediately in the existing UI fixture.
+C_Timer = { After = function(_, callback) callback() end }
 C_AuctionHouse = {}
 C_Item = { GetItemInfo = function() return nil, nil, nil, nil, nil, nil, nil, 1 end }
 --- Allow auction eligibility checks in interaction tests.

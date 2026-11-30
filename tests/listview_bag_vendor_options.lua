@@ -245,7 +245,9 @@ for _, action in ipairs(SlackHacks.InventoryLog.ACTIONS) do
 end
 assert(logGroup.args.actionsToLog.args.Purchased.get(), "Vendor purchases must be selectable and enabled by default")
 assert(logGroup.args.actionsToLog.args.Mail.get() and logGroup.args.actionsToLog.args.Sent.get()
-  and not logGroup.args.actionsToLog.args.Mailed, "Mail and Sent must replace the combined Mailed option")
+  and logGroup.args.actionsToLog.args.Mail.name == "Mail Received"
+  and logGroup.args.actionsToLog.args.Sent.name == "Mail Sent"
+  and not logGroup.args.actionsToLog.args.Mailed, "Mail recording options must have clear names and stable keys")
 assert(not logGroup.args.actionsToLog.args.Used and not logGroup.args.actionsToLog.args.Unknown
   and logGroup.args.actionsToLog.args.Created.get(),
   "Used and Unknown must not be recording options; Created must remain enabled by default")

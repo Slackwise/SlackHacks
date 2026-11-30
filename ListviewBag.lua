@@ -3617,6 +3617,7 @@ local function buildDisplayRows()
 end
 
 renderRows = function()
+  if junk.deferInteractionWork then return end
   if not frame or not frame:IsShown() then return end
   layoutHeaders()
 
@@ -5008,6 +5009,28 @@ end
 
 -- Keep related opening state together because this module is close to Lua's local-variable limit.
 local bagOpening = { hookedButtons = {} }
+--- Coalesce expensive bag work until after an interaction or loot window can be displayed.
+function bagOpening.deferRendering()
+  if junk.deferInteractionWork then return end
+  junk.deferInteractionWork = true
+  local generation = bagOpening.renderGeneration or 0
+  C_Timer.After(0.1, function()
+    if generation ~= (bagOpening.renderGeneration or 0) then return end
+    junk.deferInteractionWork = nil
+    if not isModuleEnabled() then return end
+    if bagOpening.reconcilePending then
+      bagOpening.reconcilePending, bagOpening.refreshPending = nil, nil
+      module:OnBagUpdateDelayed()
+    elseif bagOpening.refreshPending then
+      bagOpening.refreshPending = nil
+      module:Refresh()
+    else
+      renderRows()
+      if frame and frame:IsShown() then updateFooter() end
+      updateMerchantJunkButton()
+    end
+  end)
+end
 --- Refresh native key overrides, deferring protected changes during combat.
 local function updateListViewBindings()
   if not bagKeyBindingButton or InCombatLockdown() then return end
@@ -5090,6 +5113,7 @@ function bagOpening.hookInteractionBagOpen()
     elseif owner == MailFrame then event = "MAIL_SHOW"
     elseif owner == AuctionHouseFrame or owner == AuctionFrame then event = "AUCTION_HOUSE_SHOW" end
     if settings().interactions.all or event and bagOpening.interactionEnabled(event) then
+      bagOpening.deferRendering()
       hideDefaultBags()
       frame:Show()
     end
@@ -5150,7 +5174,7 @@ function bagOpening.hookBagButtons()
 end
 
 local function refreshFooter()
-  if frame and frame:IsShown() then
+  if not junk.deferInteractionWork and frame and frame:IsShown() then
     updateFooter()
   end
 end
@@ -5347,7 +5371,7 @@ local function buildFrame()
   frame:SetScript("OnShow", function()
     layoutFrame()
     renderRows()
-    updateFooter()
+    if not junk.deferInteractionWork then updateFooter() end
     updateViewControls()
   end)
   frame:SetScript("OnHide", function()
@@ -5508,6 +5532,7 @@ end
 
 --- Extend the native junk button's enabled state to include sellable marked items.
 updateMerchantJunkButton = function()
+  if junk.deferInteractionWork then return end
   if not merchantOpen or not isModuleEnabled() or not _G.MerchantSellAllJunkButton
     or not C_MerchantFrame or not C_MerchantFrame.GetNumJunkItems then return end
   local hasItems = C_MerchantFrame.GetNumJunkItems() > 0 or forEachSellableTrashSlot() > 0
@@ -5628,6 +5653,8 @@ function module:OnEnable()
   self:RegisterEvent("BAG_UPDATE_DELAYED", "OnBagUpdateDelayed")
   self:RegisterEvent("INVENTORY_SEARCH_UPDATE", "Refresh")
   self:RegisterEvent("GET_ITEM_INFO_RECEIVED", "OnBagUpdateDelayed")
+  self:RegisterEvent("LOOT_READY", "OnLootWindowOpen")
+  self:RegisterEvent("LOOT_OPENED", "OnLootWindowOpen")
   self:RegisterEvent("ITEM_DATA_LOAD_RESULT", "OnSlotItemDataLoaded")
   self:RegisterEvent("PLAYER_EQUIPMENT_CHANGED", "Refresh")
   self:RegisterEvent("UNIT_INVENTORY_CHANGED", "OnSupplyInventoryChanged")
@@ -5662,6 +5689,10 @@ function module:OnEnable()
 end
 
 function module:OnDisable()
+  bagOpening.renderGeneration = (bagOpening.renderGeneration or 0) + 1
+  bagOpening.merchantGeneration = (bagOpening.merchantGeneration or 0) + 1
+  junk.deferInteractionWork = nil
+  bagOpening.reconcilePending, bagOpening.refreshPending = nil, nil
   slotItemLoads = {}
   trackedCursorItem = nil
   if bankDeposit.button then bankDeposit.button:Hide() end
@@ -5686,6 +5717,7 @@ end
 --- Open the merchant view and announce vendor context before automatically selling junk.
 function module:MERCHANT_SHOW()
   if not isModuleEnabled() then return end
+  bagOpening.deferRendering()
   if Self.InventoryLog and Self.InventoryLog:IsObserving() then
     Self.InventoryLog:OnInteraction("MERCHANT_SHOW")
   end
@@ -5694,7 +5726,16 @@ function module:MERCHANT_SHOW()
   hookMerchantJunkButton()
   bagOpening.openForInteraction("MERCHANT_SHOW")
   if settings().autoSellMarkedItems then
-    sellMarkedTrashItems(true)
+    local bag = settings()
+    bagOpening.merchantGeneration = (bagOpening.merchantGeneration or 0) + 1
+    local generation = bagOpening.merchantGeneration
+    --- Sell only if this is still the same merchant visit and profile.
+    C_Timer.After(0.2, function()
+      if generation == bagOpening.merchantGeneration and merchantOpen and isModuleEnabled()
+        and settings() == bag and bag.autoSellMarkedItems and MerchantFrame and MerchantFrame:IsShown() then
+        sellMarkedTrashItems(true)
+      end
+    end)
   end
   updateMerchantJunkButton()
   renderRows()
@@ -5702,19 +5743,29 @@ end
 
 function module:MERCHANT_CLOSED()
   merchantOpen = false
+  bagOpening.merchantGeneration = (bagOpening.merchantGeneration or 0) + 1
   renderRows()
 end
 
 --- Open for other supported interactions only when All interactions is selected.
 ---@param event string Interaction-open event.
 function module:OnOtherBagInteractionOpen(event)
-  if isModuleEnabled() then bagOpening.openForInteraction(event) end
+  if isModuleEnabled() then
+    bagOpening.deferRendering()
+    bagOpening.openForInteraction(event)
+  end
+end
+
+--- Allow the native loot window to appear before refreshing the list-view inventory.
+function module:OnLootWindowOpen()
+  if isModuleEnabled() then bagOpening.deferRendering() end
 end
 
 --- Keep the list view open and refresh guards when an item-interaction window opens.
 ---@param event string Interaction-open event.
 function module:OnBagInteractionOpen(event)
   if not isModuleEnabled() then return end
+  bagOpening.deferRendering()
   if event == "MAIL_SHOW" then
     mailOpen = true
     installMailHooks()
@@ -5911,6 +5962,10 @@ end
 ---@return nil
 function module:OnBagUpdateDelayed()
   if not isModuleEnabled() then return end
+  if junk.deferInteractionWork then
+    bagOpening.reconcilePending = true
+    return
+  end
   local removed = junk.reconcileOneTimeFlags(settings())
   self:Refresh()
   if removed then
@@ -5927,6 +5982,10 @@ function module:OnSupplyInventoryChanged(event, unit)
 end
 
 function module:Refresh()
+  if junk.deferInteractionWork then
+    bagOpening.refreshPending = true
+    return
+  end
   if not frame then return end
   renderRows()
   updateMerchantJunkButton()

@@ -27,6 +27,8 @@ local notices = {}
 function SlackHacks.prn(message) notices[#notices + 1] = message end
 Enum = { ItemClass = {}, ItemQuality = { Common = 1 }, BagIndex = { Backpack = 0 } }
 UIParent = {}
+--- Run unrelated interaction deferrals immediately in the existing UI fixture.
+C_Timer = { After = function(_, callback) callback() end }
 C_AddOns = { LoadAddOn = function() end }
 
 --- Supply the addon module required to load the bag implementation.
@@ -178,6 +180,8 @@ local function upvalue(fn, name, replacement)
 end
 
 local buildFrame = upvalue(SlackHacks.ListviewBag.OnEnable, "buildFrame")
+--- Isolate this legacy UI fixture from interaction timer and footer setup.
+upvalue(SlackHacks.ListviewBag.OnEnable, "bagOpening").deferRendering = function() end
 local createFooter = upvalue(buildFrame, "createFooter")
 local openFiltersMenu = upvalue(createFooter, "openFiltersMenu")
 local renderRows = upvalue(openFiltersMenu, "renderRows", function() refreshes = refreshes + 1 end)
