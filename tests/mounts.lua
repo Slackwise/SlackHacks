@@ -351,6 +351,12 @@ missingSituation.conditions.outfits[99] = true
 state.outfit = 20
 module:Summon("general")
 assert(state.summoned == 1 and #state.messages == messages)
+missingSituation.conditions = { equipment = { [10] = true, [99] = true }, outfits = { [20] = true } }
+state.outfitDeleted, state.outfit = true, 21
+module:Summon("general")
+assert(state.summoned == 2 and #state.messages == messages + 1)
+assert(not state.messages[#state.messages]:find("equipment set", 1, true))
+messages = #state.messages
 missingSituation.conditions = { equipment = { [99] = true }, outfits = { [20] = true } }
 state.outfitDeleted, state.outfit = true, 21
 module:Summon("general")
@@ -781,6 +787,36 @@ local conditionLines = {
   "Equipment Sets: Set 10", "Transmog Outfit: Outfit",
 }
 assert(summary == table.concat(conditionLines, "\n"))
+local messagesBeforeList = #state.messages
+settings.situations[1].conditions.equipment[99] = true
+widget:SetDisabled(false)
+firstBox = widget.children[1].children[1]
+assert(firstBox.children[1].color[2] == 0.2 and firstBox.backdrop.color[2] == 0.06
+  and firstBox.backdrop.color[4] == 0.6)
+local equipmentInfoAPI = C_EquipmentSet.GetEquipmentSetInfo
+C_EquipmentSet.GetEquipmentSetInfo = nil
+widget:SetDisabled(false)
+assert(widget.children[1].children[1].children[1].color[2] == 0.82)
+C_EquipmentSet.GetEquipmentSetInfo = equipmentInfoAPI
+widget:SetValue(1)
+widget:SetDisabled(false)
+firstBox = widget.children[1].children[1]
+assert(firstBox.backdrop.color[4] == 0.8 and firstBox.backdrop.borderColor[1] == 1)
+firstBox:Fire("OnRelease")
+assert(firstBox.backdrop.color[1] == 0.1 and firstBox.backdrop.borderColor[1] == 0.4)
+settings.situations[1].conditions.equipment[99] = nil
+state.outfitDeleted = true
+widget:SetValue(2)
+widget:SetDisabled(false)
+assert(widget.children[1].children[1].children[1].color[2] == 0.2)
+local outfitListAPI = C_TransmogOutfitInfo.GetOutfitsInfo
+C_TransmogOutfitInfo.GetOutfitsInfo = nil
+widget:SetDisabled(false)
+assert(widget.children[1].children[1].children[1].color[2] == 0.82)
+C_TransmogOutfitInfo.GetOutfitsInfo = outfitListAPI
+state.outfitDeleted = false
+widget:SetDisabled(false)
+assert(widget.children[1].children[1].children[1].color[2] == 0.82 and #state.messages == messagesBeforeList)
 C_Weather = nil
 widget:SetDisabled(false)
 assert(widget.children[1].children[1].children[2].text:find("Weather: Rain", 1, true))

@@ -7,7 +7,7 @@
 
 ### Mounts
 - Added character-specific mount defaults, prioritized general-mount situations, and dedicated service, flying override, and random favorite keybindings.
-- Warn when a situational mount references a missing equipment set or transmog outfit.
+- Warn and highlight situations that reference a missing equipment set or transmog outfit.
 
 ## v40
 

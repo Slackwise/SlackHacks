@@ -202,25 +202,25 @@ local function matchesAllGuildGroup()
   return true
 end
 
---- Checks selected equipment sets and reports missing IDs if none matches.
+--- Checks selected equipment sets and reports missing IDs.
 ---@param choices table|nil Saved set IDs.
 ---@return boolean matches Whether an equipped set matches.
 ---@return table|nil missing Selected IDs that no longer exist.
 local function matchesEquipment(choices)
   if not choices or not next(choices) then return true end
   if not (C_EquipmentSet and C_EquipmentSet.GetEquipmentSetInfo) then return false end
-  local missing = {}
+  local missing, matches = {}, false
   for id, selected in pairs(choices) do
     if selected then
       local name, _, _, equipped = C_EquipmentSet.GetEquipmentSetInfo(id)
       if not isSecret(name) and not name then
         missing[#missing + 1] = tostring(id)
       elseif not isSecret(equipped) and equipped then
-        return true
+        matches = true
       end
     end
   end
-  return false, missing
+  return matches, missing
 end
 
 --- Checks the active outfit and reports missing selected outfit IDs when identifiable.
@@ -229,8 +229,8 @@ end
 ---@return table|nil missing Selected IDs that no longer exist.
 local function matchesOutfit(choices)
   if not choices or not next(choices) then return true end
-  if not (C_TransmogOutfitInfo and C_TransmogOutfitInfo.GetActiveOutfitID) then return false end
-  local active = C_TransmogOutfitInfo.GetActiveOutfitID()
+  if not C_TransmogOutfitInfo then return false end
+  local active = C_TransmogOutfitInfo.GetActiveOutfitID and C_TransmogOutfitInfo.GetActiveOutfitID()
   local activeMatches = matchesSelection(choices, active)
   if not C_TransmogOutfitInfo.GetOutfitsInfo then return activeMatches end
   local outfits = C_TransmogOutfitInfo.GetOutfitsInfo()
@@ -240,12 +240,11 @@ local function matchesOutfit(choices)
     if isSecret(outfit) or not outfit or isSecret(outfit.outfitID) or not outfit.outfitID then return activeMatches end
     available[outfit.outfitID] = true
   end
-  if activeMatches and available[active] then return true end
   local missing = {}
   for id, selected in pairs(choices) do
     if selected and not available[id] then missing[#missing + 1] = tostring(id) end
   end
-  return false, missing
+  return activeMatches and not not available[active], missing
 end
 
 --- Checks all enabled conditions in one saved situation.
@@ -290,11 +289,11 @@ function module:MatchesSituation(situation)
   local outfitMatches, missingOutfits = matchesOutfit(c.outfits)
   if not equipmentMatches or not outfitMatches then
     local missing = {}
-    if missingEquipment and #missingEquipment > 0 then
+    if not equipmentMatches and missingEquipment and #missingEquipment > 0 then
       table.sort(missingEquipment)
       missing[#missing + 1] = "equipment set ID(s) " .. table.concat(missingEquipment, ", ")
     end
-    if missingOutfits and #missingOutfits > 0 then
+    if not outfitMatches and missingOutfits and #missingOutfits > 0 then
       table.sort(missingOutfits)
       missing[#missing + 1] = "transmog outfit ID(s) " .. table.concat(missingOutfits, ", ")
     end
@@ -879,12 +878,20 @@ function module:RegisterSituationControls()
         list:SetHeight(165)
         self:AddChild(list)
         for index, name in ipairs(self.values) do
+          local situation = settings().situations[index]
+          local conditions = situation.conditions or {}
+          local _, missingEquipment = matchesEquipment(conditions.equipment)
+          local _, missingOutfits = matchesOutfit(conditions.outfits)
+          local broken = (missingEquipment and #missingEquipment > 0) or (missingOutfits and #missingOutfits > 0)
           local box = gui:Create("InlineGroup")
           box:SetFullWidth(true)
           box:SetLayout("List")
           -- InlineGroup keeps its backdrop on the parent of its content frame.
           local backdrop = box.content:GetParent()
-          if index == self.value then
+          if broken then
+            backdrop:SetBackdropColor(0.35, 0.06, 0.06, index == self.value and 0.8 or 0.6)
+            backdrop:SetBackdropBorderColor(index == self.value and 1 or 0.6, 0.12, 0.12)
+          elseif index == self.value then
             backdrop:SetBackdropColor(0.35, 0.27, 0.08, 0.8)
             backdrop:SetBackdropBorderColor(0.85, 0.65, 0.15)
           end
@@ -895,11 +902,11 @@ function module:RegisterSituationControls()
           title:SetFontObject(GameFontNormal)
           title:SetText(name)
           title:SetDisabled(disabled)
-          title:SetColor(1, 0.82, 0)
+          if broken then title:SetColor(1, 0.2, 0.2) else title:SetColor(1, 0.82, 0) end
           title:SetCallback("OnClick", selectRow)
           local summary = gui:Create("InteractiveLabel")
           summary:SetFullWidth(true)
-          summary:SetText(situationSummary(settings().situations[index]))
+          summary:SetText(situationSummary(situation))
           summary:SetDisabled(disabled)
           summary:SetCallback("OnClick", selectRow)
           box.frame:EnableMouse(not disabled)
