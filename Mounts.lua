@@ -687,7 +687,7 @@ local function situationSummary(situation)
   addChoices("specializations", "Specializations", specializationValues())
   addChoices("equipment", "Equipment Sets", equipmentValues())
   addChoices("outfits", "Transmog Outfit", outfitValues())
-  return #parts > 0 and table.concat(parts, "; ") or "No conditions (always matches)"
+  return #parts > 0 and table.concat(parts, "\n") or "No conditions (always matches)"
 end
 
 local selectedSituation
@@ -795,22 +795,37 @@ function module:RegisterSituationControls()
           local box = gui:Create("InlineGroup")
           box:SetFullWidth(true)
           box:SetLayout("List")
-          local row = gui:Create("InteractiveLabel")
-          row:SetFullWidth(true)
-          row:SetText((index == self.value and "|cffffff00" or "|cffffffff") .. index .. ". " .. name
-            .. "|r\n" .. situationSummary(settings().situations[index]))
-          row:SetDisabled(disabled)
+          -- InlineGroup keeps its backdrop on the parent of its content frame.
+          local backdrop = box.content:GetParent()
+          if index == self.value then
+            backdrop:SetBackdropColor(0.35, 0.27, 0.08, 0.8)
+            backdrop:SetBackdropBorderColor(0.85, 0.65, 0.15)
+          end
           --- Selects this priority in the main options page.
           local function selectRow() self:Fire("OnValueChanged", index) end
-          row:SetCallback("OnClick", selectRow)
+          local title = gui:Create("InteractiveLabel")
+          title:SetFullWidth(true)
+          title:SetFontObject(GameFontNormal)
+          title:SetText(name)
+          title:SetDisabled(disabled)
+          title:SetColor(1, 0.82, 0)
+          title:SetCallback("OnClick", selectRow)
+          local summary = gui:Create("InteractiveLabel")
+          summary:SetFullWidth(true)
+          summary:SetText(situationSummary(settings().situations[index]))
+          summary:SetDisabled(disabled)
+          summary:SetCallback("OnClick", selectRow)
           box.frame:EnableMouse(not disabled)
           box.frame:SetScript("OnMouseDown", selectRow)
           --- Restores the pooled AceGUI container before another user acquires it.
           box:SetCallback("OnRelease", function()
+            backdrop:SetBackdropColor(0.1, 0.1, 0.1, 0.5)
+            backdrop:SetBackdropBorderColor(0.4, 0.4, 0.4)
             box.frame:SetScript("OnMouseDown", nil)
             box.frame:EnableMouse(false)
           end)
-          box:AddChild(row)
+          box:AddChild(title)
+          box:AddChild(summary)
           list:AddChild(box)
         end
         local actions = gui:Create("SimpleGroup")
@@ -925,7 +940,7 @@ function module:GetOptions(bindingOption)
     set = function(_, index) selectedSituation = s.situations[index] end,
   }
   return {
-    type = "group", name = "Mounts", order = 11,
+    type = "group", name = "Mounts", order = 9.75,
     args = {
       enabled = {
         type = "toggle", name = "Enable Mounts Module", order = 1, width = "full",
