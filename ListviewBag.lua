@@ -138,31 +138,41 @@ local FOREVER_EDIBLE_RAW_FISH_IDS = {
   [21071] = true, -- Raw Sagefish
   [21153] = true, -- Raw Greater Sagefish
 }
+-- Item-cache misses do not establish availability, and DoesItemExistByID is unreliable on Retail.
 module.ESSENTIAL_ITEMS = {
   { id = 6948, name = "Hearthstone" },
-  { id = 211527, name = "Cozy Sleeping Bag" },
-  { id = 280612, name = "Night Watchman's Torch" },
+  { id = 211527, name = "Cozy Sleeping Bag", unavailableRetail = true },
+  { id = 280612, name = "Night Watchman's Torch", foreverOnly = true },
   { id = 2901, name = "Mining Pick" },
   { id = 7005, name = "Skinning Knife" },
   { id = 5956, name = "Blacksmith Hammer" },
-  { id = 4471, name = "Flint and Tinder" },
+  { id = 4471, name = "Flint and Tinder", unavailableRetail = true },
   { id = 6219, name = "Arclight Spanner" },
   { id = 10498, name = "Gyromatic Micro-Adjustor" },
   { id = 6256, name = "Fishing Pole" },
-  { id = 20815, name = "Jeweler's Toolset" },
-  { id = 20824, name = "Simple Grinder" },
-  { id = 40892, name = "Hammer Pick" },
-  { id = 40893, name = "Bladed Pickaxe" },
-  { id = 40772, name = "Gnomish Army Knife" },
+  { id = 20815, name = "Jeweler's Toolset", unavailableForever = true },
+  { id = 20824, name = "Simple Grinder", unavailableRetail = true, unavailableForever = true },
+  { id = 40892, name = "Hammer Pick", unavailableForever = true },
+  { id = 40893, name = "Bladed Pickaxe", unavailableForever = true },
+  { id = 40772, name = "Gnomish Army Knife", unavailableForever = true },
   { id = 6218, name = "Runed Copper Rod" },
-  { id = 6339, name = "Runed Silver Rod" },
-  { id = 11130, name = "Runed Golden Rod" },
-  { id = 11145, name = "Runed Truesilver Rod" },
-  { id = 16207, name = "Runed Arcanite Rod" },
+  { id = 6339, name = "Runed Silver Rod", unavailableRetail = true },
+  { id = 11130, name = "Runed Golden Rod", unavailableRetail = true },
+  { id = 11145, name = "Runed Truesilver Rod", unavailableRetail = true },
+  { id = 16207, name = "Runed Arcanite Rod", unavailableRetail = true },
 }
 local ESSENTIAL_ITEM_IDS = {}
-for _, item in ipairs(module.ESSENTIAL_ITEMS) do ESSENTIAL_ITEM_IDS[item.id] = true end
+for _, item in ipairs(module.ESSENTIAL_ITEMS) do ESSENTIAL_ITEM_IDS[item.id] = item end
 local SOUL_SHARD_ITEM_ID = 6265
+
+--- Exclude known unavailable items without treating an uncached item as missing.
+---@param itemID number Item identifier.
+---@return boolean available Whether the item is not known to be unavailable on this client.
+function module:IsEssentialItemAvailable(itemID)
+  local item = ESSENTIAL_ITEM_IDS[itemID]
+  return not (isRetail() and (itemID == SOUL_SHARD_ITEM_ID or item and item.unavailableRetail)
+    or item and (item.foreverOnly and not isForever() or item.unavailableForever and isForever()))
+end
 -- Potion subclasses do not distinguish health from mana. Supplement the shared best-use lists
 -- without changing the potions selected by those bindings; rejuvenation potions belong to both.
 -- Item IDs are maintained from Warcraft Wiki's healing, mana, and rejuvenation potion categories.
@@ -1344,10 +1354,12 @@ local function itemCategory(group, bag, ignoreEssentials)
   -- in priority order, independently of which filters are enabled.
   if not ignoreEssentials then
     bag = bag or settings()
-    if bag.customEssentialItems[group.itemID]
-      or (ESSENTIAL_ITEM_IDS[group.itemID] and bag.essentialItems[group.itemID] ~= false)
-      or (group.itemID == SOUL_SHARD_ITEM_ID and bag.essentialItems.soulShards)
-      or (group.classID == PROJECTILE_CLASS_ID and group.subclassID == ARROW_SUBCLASS_ID and bag.essentialItems.arrows) then
+    local arrow = group.classID == PROJECTILE_CLASS_ID and group.subclassID == ARROW_SUBCLASS_ID
+    if not (arrow and isRetail()) and module:IsEssentialItemAvailable(group.itemID)
+      and (bag.customEssentialItems[group.itemID]
+        or (ESSENTIAL_ITEM_IDS[group.itemID] and bag.essentialItems[group.itemID] ~= false)
+        or (group.itemID == SOUL_SHARD_ITEM_ID and bag.essentialItems.soulShards)
+        or (arrow and bag.essentialItems.arrows)) then
       return "special"
     end
   end

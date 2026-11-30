@@ -5,6 +5,7 @@ local profile = {
   protectedItems = {}, trashItems = {}, trashItemsOnce = {},
   auctionItems = {}, auctionItemsOnce = {}, bankItems = {}, bankItemsOnce = {},
 }
+local retail, forever = false, true
 SlackHacks = setmetatable({ db = { profile = { listviewBag = profile } } }, { __index = _G })
 SlackHacks.Self = SlackHacks
 Enum = { ItemClass = {}, ItemQuality = { Common = 1 } }
@@ -17,6 +18,12 @@ assert(loadfile("InventoryLog.lua"))()
 --- Include the modern reagent bag.
 ---@return boolean modern
 function SlackHacks.isRetailOrForever() return true end
+--- Select the mocked Retail client.
+---@return boolean retailClient
+function SlackHacks.isRetail() return retail end
+--- Select the mocked Forever client.
+---@return boolean foreverClient
+function SlackHacks.isForever() return forever end
 --- Supply the hidden tooltip created at load time.
 ---@return table frame
 function CreateFrame()
@@ -95,6 +102,60 @@ end
 assert(loadfile("Options.lua"))()
 local getOptions = upvalue(SlackHacks.registerOptions, "getOptions")
 local bagOptions = getOptions().args.inventory.args.listviewBag.args
+do
+  local classify = upvalue(upvalue(module.OnMailSendSuccess, "collectRecipientMailItems"), "itemCategory")
+  local saved = profile.essentialItems
+  profile.essentialItems = { [211527] = false, [20815] = false, arrows = true, soulShards = true }
+  profile.customEssentialItems = { [280612] = { name = "Night Watchman's Torch" } }
+  --- Rebuild the Essentials options for a selected client.
+  ---@param isRetail boolean Whether to emulate Retail.
+  ---@param isForever boolean Whether to emulate Forever.
+  ---@return table options Essentials options.
+  local function checkClient(isRetail, isForever)
+    retail, forever = isRetail, isForever
+    return getOptions().args.inventory.args.listviewBag.args.essentials.args
+  end
+  local options = checkClient(true, false)
+  for _, id in ipairs({ 211527, 280612, 4471, 6339, 11130, 11145, 16207, 20824 }) do
+    assert(options["item:" .. id].hidden(), "Retail must hide unavailable item " .. id)
+    assert(classify({ itemID = id, classID = 15, quality = 1 }, profile) == "other",
+      "Retail must not classify unavailable item " .. id .. " as Essential")
+  end
+  for _, id in ipairs({ 6948, 2901, 7005, 5956, 6219, 10498, 6256, 6218, 20815, 40892, 40893, 40772 }) do
+    assert(not options["item:" .. id].hidden(), "Retail must show available item " .. id)
+  end
+  local itemInfo = C_Item.GetItemInfo
+  C_Item.GetItemInfo = function() return nil end
+  assert(not options["item:6948"].hidden() and options["item:6948"].name() == "Hearthstone",
+    "An uncached available item must remain visible with its fallback name.")
+  C_Item.GetItemInfo = itemInfo
+  assert(options.arrows.hidden() and options.soulShards.hidden()
+    and not options.customItems.args["item:280612"] and not options.customItems.args.empty.hidden())
+  assert(classify({ itemID = 6265, classID = 7, quality = 1 }, profile) == "professionGoods"
+    and classify({ itemID = 2512, classID = 6, subclassID = 2, quality = 1 }, profile) == "other",
+    "Retail must ignore saved arrow and Soul Shard preferences.")
+  options = checkClient(false, true)
+  for _, id in ipairs({ 20815, 20824, 40892, 40893, 40772 }) do
+    assert(options["item:" .. id].hidden(), "Forever must hide unavailable item " .. id)
+    assert(classify({ itemID = id, classID = 15, quality = 1 }, profile) == "other",
+      "Forever must not classify unavailable item " .. id .. " as Essential")
+  end
+  for _, id in ipairs({ 6948, 211527, 280612, 2901, 7005, 5956, 4471, 6219, 10498, 6256,
+    6218, 6339, 11130, 11145, 16207 }) do
+    assert(not options["item:" .. id].hidden(), "Forever must show available item " .. id)
+  end
+  assert(not options.arrows.hidden() and not options.soulShards.hidden()
+    and options.customItems.args["item:280612"] and options.customItems.args.empty.hidden()
+    and not options["item:211527"].get() and profile.essentialItems[20815] == false,
+    "Client filtering must preserve saved selections and custom items.")
+  assert(classify({ itemID = 280612, classID = 15, quality = 1 }, profile) == "special"
+    and classify({ itemID = 6265, classID = 7, quality = 1 }, profile) == "special"
+    and classify({ itemID = 2512, classID = 6, subclassID = 2, quality = 1 }, profile) == "special")
+  options = checkClient(false, false)
+  assert(options["item:280612"].hidden(), "The Forever-only torch must not appear on other clients.")
+  retail, forever = false, true
+  profile.essentialItems, profile.customEssentialItems = saved, {}
+end
 local tinderOption = bagOptions.essentials.args["item:4471"]
 assert(tinderOption and tinderOption.get()
   and not SlackHacks.dbDefaults.profile.listviewBag.essentialItems.arrows

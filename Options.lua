@@ -1200,7 +1200,14 @@ local function customEssentialItemOptions()
     empty = {
       type = "description",
       name = "|cff808080No custom essential items added.|r",
-      hidden = function() return next(db.profile.listviewBag.customEssentialItems) ~= nil end,
+      --- Hide the empty message when a saved custom item is available on this client.
+      ---@return boolean hidden Whether at least one custom item is visible.
+      hidden = function()
+        for id in pairs(db.profile.listviewBag.customEssentialItems) do
+          if Self.ListviewBag:IsEssentialItemAvailable(id) then return true end
+        end
+        return false
+      end,
       width = "full",
       order = 0,
     },
@@ -1317,14 +1324,16 @@ local function customEssentialItemOptions()
   }
   for id, item in pairs(db.profile.listviewBag.customEssentialItems or {}) do
     local itemID = id
-    args["item:" .. tostring(itemID)] = removableItemRow({
-      name = item.name or tostring(itemID),
-      link = item.link,
-      icon = item.icon,
-    }, function()
-      db.profile.listviewBag.customEssentialItems[itemID] = nil
-      if Self.ListviewBag then Self.ListviewBag:Refresh() end
-    end, "Remove this item from custom Essentials.", 0)
+    if Self.ListviewBag:IsEssentialItemAvailable(itemID) then
+      args["item:" .. tostring(itemID)] = removableItemRow({
+        name = item.name or tostring(itemID),
+        link = item.link,
+        icon = item.icon,
+      }, function()
+        db.profile.listviewBag.customEssentialItems[itemID] = nil
+        if Self.ListviewBag then Self.ListviewBag:Refresh() end
+      end, "Remove this item from custom Essentials.", 0)
+    end
   end
   return args
 end
@@ -1346,6 +1355,9 @@ local function essentialItemOptions()
     args["item:" .. id] = {
       type = "toggle",
       name = function() return C_Item.GetItemInfo(id) or defaultName end,
+      --- Hide built-in items unavailable on this client.
+      ---@return boolean hidden Whether the item is unavailable.
+      hidden = function() return not Self.ListviewBag:IsEssentialItemAvailable(id) end,
       get = function() syncEssentialSearch(); return db.profile.listviewBag.essentialItems[id] ~= false end,
       set = function(_, value)
         syncEssentialSearch()
@@ -1361,6 +1373,9 @@ local function essentialItemOptions()
     args[key] = {
       type = "toggle",
       name = choice.name,
+      --- Hide the retired inventory items on Retail.
+      ---@return boolean hidden Whether this is Retail.
+      hidden = function() return isRetail() end,
       get = function() syncEssentialSearch(); return db.profile.listviewBag.essentialItems[key] == true end,
       set = function(_, value)
         syncEssentialSearch()
