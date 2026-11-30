@@ -148,6 +148,12 @@ do
     return getOptions().args.inventory.args.listviewBag.args.essentials.args
   end
   local options = checkClient(true, false)
+  for _, id in ipairs({ 5175, 5176, 5177, 5178 }) do
+    local option = options["item:" .. id]
+    assert(option and option.hidden(), "Retail must hide the removed elemental totem " .. id)
+    assert(classify({ itemID = id, classID = 12, quality = 1 }, profile) == "quest",
+      "Retail must not treat a removed elemental totem as Essential")
+  end
   for _, id in ipairs({ 211527, 280612, 4471, 6339, 11130, 11145, 16207, 20824 }) do
     assert(options["item:" .. id].hidden(), "Retail must hide unavailable item " .. id)
     assert(classify({ itemID = id, classID = 15, quality = 1 }, profile) == "other",
@@ -167,6 +173,16 @@ do
     and classify({ itemID = 2512, classID = 6, subclassID = 2, quality = 1 }, profile) == "other",
     "Retail must ignore saved arrow and Soul Shard preferences.")
   options = checkClient(false, true)
+  for _, id in ipairs({ 5175, 5176, 5177, 5178 }) do
+    local option = options["item:" .. id]
+    local item = { itemID = id, classID = 12, quality = 1 }
+    assert(option and not option.hidden() and option.get() and classify(item, profile) == "special",
+      "Forever elemental totems must be visible and classified as Essentials by default")
+    option.set(nil, false)
+    assert(not option.get() and classify(item, profile) == "quest",
+      "Disabling an elemental totem must restore its normal category")
+    option.set(nil, true)
+  end
   for _, id in ipairs({ 20815, 20824, 40892, 40893, 40772 }) do
     assert(options["item:" .. id].hidden(), "Forever must hide unavailable item " .. id)
     assert(classify({ itemID = id, classID = 15, quality = 1 }, profile) == "other",
