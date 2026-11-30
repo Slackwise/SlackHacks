@@ -5,20 +5,18 @@
 ### Friends List
 - Hide unavailable realm information in WoW Forever friend tooltips.
 
-### ListviewBag
+### Inventory
+
+#### InventoryLog
+- Added an Inventory Log!
+- Records all trades, sales, auctions, mailing, looting, quest rewards.
+
+#### ListviewBag
 - Quick Sell matches the lowest live Auction House price, undercuts equipment by one copper, and reports each confirmed posting's quantity, item, and price in chat. Final posting prices at or below vendor value plus one copper are skipped with a red price comparison; items without a matching buyout also remain in your bags.
 - Right-click toggles Junk (Once) on or off without changing remembered Junk or other flags.
 - Renamed "Default View" to "General View" and expanded the width to fit the text.
-- Switching to a disabled Listview Bag or opening a disabled Inventory Log asks before enabling the module; the Inventory Log window opens only after acceptance.
-- Inventory Log's Qty. column borrows space from Item to keep signed two-digit quantities visible with wider native fonts, using green for gains and red for losses.
 - Listview Bag and Inventory Log filters include Uncheck All beneath Show All to deselect all visible filters without changing item flags or recording preferences.
-- Received attachments are logged as Mail with the sender beneath the action; outgoing mail is Sent with its recipient. Existing mail history and recording/filter choices are preserved.
-- Mail pickups, including Blizzard's Open All, refresh missing attachment information so an incomplete inbox cache does not lose received-item records.
-- Automatic junk and grey-item sales now record Sold actions even when they run before the merchant window appears.
-- Looted and skinning's Gathered entries show available mob names and locations beneath a smaller action label, with full details on hover. Mining, herbalism, and fishing's Gathered entries also show their location.
-- Essentials includes reusable Flint and Tinder; optional arrows and Soul Shards remain disabled by default.
-- Inventory Log records only identified transactions, including crafted or created items as Created; unmatched changes, spell reagents, and item consumption are not recorded.
-- Added an Inventory Log module with configurable retention and recorded actions, vendor purchase tracking, confirmed log clearing, and a searchable, mail-styled quantity/item/action/timestamp ledger accessible from either bag interface. Compact rows have darker, alternating gradient backgrounds within the parchment and show signed quantities, `MM/DD HH:MMam` timestamps, and mail/trade recipients.
+
 
 ## v37
 
