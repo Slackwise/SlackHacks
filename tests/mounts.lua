@@ -462,6 +462,17 @@ function gui:Create(kind)
   ---@param name string Script name.
   ---@param callback function|nil Script callback.
   function widget.frame:SetScript(name, callback) self.scripts[name] = callback end
+  widget.backdrop = {}
+  --- Records the backdrop color.
+  ---@param ... number Color components.
+  function widget.backdrop:SetBackdropColor(...) self.color = { ... } end
+  --- Records the backdrop border color.
+  ---@param ... number Color components.
+  function widget.backdrop:SetBackdropBorderColor(...) self.borderColor = { ... } end
+  widget.content = {}
+  --- Returns the InlineGroup backdrop.
+  ---@return table backdrop
+  function widget.content:GetParent() return widget.backdrop end
   --- Captures child widgets.
   ---@param child table Child widget.
   function widget:AddChild(child) self.children[#self.children + 1] = child end
@@ -470,6 +481,12 @@ function gui:Create(kind)
   --- Records display text.
   ---@param text string Text.
   function widget:SetText(text) self.text = text end
+  --- Records the font object.
+  ---@param font table Font object.
+  function widget:SetFontObject(font) self.font = font end
+  --- Records the text color.
+  ---@param ... number Color components.
+  function widget:SetColor(...) self.color = { ... } end
   --- Records disabled state.
   ---@param value boolean Disabled state.
   function widget:SetDisabled(value) self.disabled = value end
@@ -535,6 +552,7 @@ function CopyTable(source)
   return copy
 end
 StaticPopupDialogs, YES, NO = {}, "Yes", "No"
+GameFontNormal = {}
 local confirmation
 --- Captures a delete confirmation.
 ---@param id string Popup identifier.
@@ -608,10 +626,16 @@ widget:SetDisabled(false)
 assert(#widget.children[1].children == 2 and widget.children[2].children[4].disabled)
 local firstBox = widget.children[1].children[1]
 assert(firstBox.kind == "InlineGroup")
-assert(firstBox.children[1].text:find("Edited", 1, true)
-  and firstBox.children[1].text:find("Swimming", 1, true)
-  and firstBox.children[1].text:find("In Party", 1, true))
-assert(widget.children[1].children[2].children[1].text:find("No conditions (always matches)", 1, true))
+assert(firstBox.children[1].text == "Edited"
+  and firstBox.children[1].font == GameFontNormal
+  and firstBox.children[1].color[1] == 1 and firstBox.children[1].color[2] == 0.82)
+assert(firstBox.children[2].text:find("Swimming", 1, true)
+  and firstBox.children[2].text:find("In Party", 1, true))
+local selectedBox = widget.children[1].children[2]
+assert(selectedBox.backdrop.color[1] > 0.1 and selectedBox.backdrop.borderColor[1] > 0.4)
+assert(selectedBox.children[2].text:find("No conditions (always matches)", 1, true))
+selectedBox:Fire("OnRelease")
+assert(selectedBox.backdrop.color[1] == 0.1 and selectedBox.backdrop.borderColor[1] == 0.4)
 settings.situations[1].conditions = {
   flight = { flyable = true, nonflyable = true }, swimming = true,
   location = { dungeon = true, raid = true }, group = { party = true, raid = true, allGuild = true },
@@ -619,16 +643,17 @@ settings.situations[1].conditions = {
   specializations = { [101] = true, [999] = true }, equipment = { [10] = true }, outfits = { [20] = true },
 }
 widget:SetDisabled(false)
-local summary = widget.children[1].children[1].children[1].text
-for _, text in ipairs({
+local summary = widget.children[1].children[1].children[2].text
+local conditionLines = {
   "Flight Area: Flyable Area or Non-Flyable Area", "Swimming", "Location: Dungeon or Raid",
   "In Party or In Raid Group", "All Guild Group", "PvP Flagged: Flagged or War Mode",
   "Weather: Rain", "Time of Day: Night", "Specializations: Spec 1 or Unavailable (999)",
   "Equipment Sets: Set 10", "Transmog Outfit: Outfit",
-}) do assert(summary:find(text, 1, true), text) end
+}
+assert(summary == table.concat(conditionLines, "\n"))
 C_Weather = nil
 widget:SetDisabled(false)
-assert(widget.children[1].children[1].children[1].text:find("Weather: Rain", 1, true))
+assert(widget.children[1].children[1].children[2].text:find("Weather: Rain", 1, true))
 C_Weather = weatherAPI
 -- Wire the mock select callback as AceConfig does.
 widget:SetCallback("OnValueChanged", function(_, _, index) list.set(nil, index) end)
@@ -638,6 +663,7 @@ firstBox.frame.scripts.OnMouseDown()
 assert(list.get() == 1)
 firstBox:Fire("OnRelease")
 assert(not firstBox.frame.mouseEnabled and not firstBox.frame.scripts.OnMouseDown)
+assert(firstBox.backdrop.color[1] == 0.1 and firstBox.backdrop.borderColor[1] == 0.4)
 module:ConfirmDeleteSituation()
 assert(#settings.situations == 2)
 list.set(nil, 2)
@@ -682,6 +708,8 @@ for index = 1, 6 do
   SlackHacks.SELF_VENDOR_MODES[index] = { key = "mode" .. index, name = "Mode", description = "Mode" }
 end
 assert(loadfile("Options.lua"))()
+assert(SlackHacks.options.args.dialog.order < options.order
+  and options.order < SlackHacks.options.args.vendor.order)
 local logout
 --- Supplies AceDB's event frame.
 ---@return table frame
