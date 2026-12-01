@@ -3,9 +3,22 @@
 local profile = { enabled = true, protectedItems = {}, trashItems = {},
   interactions = { all = false, vendor = false } }
 SlackHacks = setmetatable({ db = { profile = { listviewBag = profile } } }, { __index = _G })
+-- Keep the existing fixture's profile and character data aliased for workflow tests.
+profile.mailByProfile = { Default = profile }
+SlackHacks.db.char = { listviewBag = profile }
+SlackHacks.db.sv = { char = { Test = SlackHacks.db.char } }
+--- Return the fixture's active profile.
+---@return string profileName Profile name.
+function SlackHacks.db:GetCurrentProfile() return "Default" end
 SlackHacks.Self = SlackHacks
 Enum = { ItemClass = {}, ItemQuality = { Common = 1 } }
 UIParent = {}
+--- Run ordinary fixture timers immediately; deferred behavior is tested with a controlled queue below.
+C_Timer = { After = function(_, callback) callback() end }
+MerchantFrame = { IsShown = function() return true end }
+--- Supply the parent addon's enabled state for deferred merchant actions.
+---@return boolean enabled Whether the parent addon is enabled.
+function SlackHacks:IsEnabled() return true end
 
 --- Supply the module used by the bag implementation.
 ---@return table module
@@ -180,13 +193,17 @@ assert(#actions == 10 and actions[10] == "native", "A disabled Ace module must n
 function CreateAtlasMarkup() return "" end
 assert(loadfile("Core.lua"))()
 SlackHacks.db.profile.inventory = { autoSellGreyItems = true, autoRepair = false }
-local vendorContext = false
+local vendorContext, loggingActive = false, true
 local originalUseItem, originalSellJunk = C_Container.UseContainerItem, C_MerchantFrame.SellAllJunkItems
 local inventoryLog = SlackHacks.InventoryLog
 SlackHacks.InventoryLog = setmetatable({}, { __index = inventoryLog })
+--- Model an active logger for the merchant event-ordering checks.
+---@return boolean active Whether vendor context should be forwarded.
+function SlackHacks.InventoryLog:IsObserving() return loggingActive end
 --- Capture vendor context before either automatic seller invokes a protected sale.
 ---@param event string Merchant-open event.
 function SlackHacks.InventoryLog:OnInteraction(event)
+  assert(loggingActive, "Merchant handlers must not forward events to a disabled logger")
   assert(event == "MERCHANT_SHOW")
   vendorContext = true
 end
@@ -231,7 +248,108 @@ SlackHacks:MERCHANT_SHOW("MERCHANT_SHOW")
 module:MERCHANT_SHOW()
 assert(table.concat(actions, ",") == "native", "The independent grey option must work when the bag module is disabled")
 C_Container.UseContainerItem, C_MerchantFrame.SellAllJunkItems = originalUseItem, originalSellJunk
+loggingActive, vendorContext = false, false
+module.IsEnabled = function() return true end
+actions = {}
+slots[1].isLocked, slots[8].isLocked = false, false
+SlackHacks:MERCHANT_SHOW("MERCHANT_SHOW")
+module:MERCHANT_SHOW()
+assert(not vendorContext and table.concat(actions, ",") == "Marked,Grey",
+  "Both merchant handlers must leave a disabled logger untouched without stopping automatic sales")
 SlackHacks.InventoryLog = inventoryLog
+
+-- Interaction work is delayed, coalesced, and invalidated when its merchant visit ends.
+do
+  local timers, scans = {}, 0
+  local previousAfter, previousNumSlots = C_Timer.After, C_Container.GetContainerNumSlots
+  --- Capture deferred work without running it during the native open event.
+  ---@param delay number Timer delay.
+  ---@param callback function Deferred work.
+  C_Timer.After = function(delay, callback) timers[#timers + 1] = { delay = delay, callback = callback } end
+  --- Count merchant inventory scans.
+  ---@param bag number Bag identifier.
+  ---@return number count Bag slots.
+  C_Container.GetContainerNumSlots = function(bag)
+    scans = scans + 1
+    return previousNumSlots(bag)
+  end
+  local opening = upvalue(module.OnInitialize, "bagOpening")
+  local junk = upvalue(opening.deferRendering, "junk")
+  local previousRender, redraws = upvalue(opening.deferRendering, "renderRows"), 0
+  --- Count actual bag redraws while honoring the real renderer's deferral guard.
+  upvalue(opening.deferRendering, "renderRows", function()
+    if not junk.deferInteractionWork then redraws = redraws + 1 end
+  end)
+  slots[1].isLocked, slots[8].isLocked = false, false
+  actions = {}
+  module:MERCHANT_SHOW()
+  module:OnBagInteractionOpen("GUILDBANKFRAME_OPENED")
+  assert(scans == 0 and redraws == 0 and #actions == 0 and #timers == 2
+    and timers[1].delay == 0.1 and timers[2].delay == 0.2,
+    ("Opening interactions must coalesce redraws and defer automatic sales: scans=%d redraws=%d actions=%d timers=%d")
+      :format(scans, redraws, #actions, #timers))
+  timers[1].callback()
+  assert(redraws == 1, "Several interaction opens must produce one deferred redraw")
+  timers[2].callback()
+  assert(table.concat(actions, ",") == "Marked,Grey", "Deferred sales must run for the same open merchant")
+  timers, actions = {}, {}
+  slots[1].isLocked, slots[8].isLocked = false, false
+  module:MERCHANT_SHOW()
+  module:MERCHANT_CLOSED()
+  for _, timer in ipairs(timers) do timer.callback() end
+  assert(#actions == 0, "Closing a merchant before the deferred callback must cancel its sale")
+  timers, actions = {}, {}
+  module:MERCHANT_SHOW()
+  local originalProfile = SlackHacks.db.char.listviewBag
+  SlackHacks.db.char.listviewBag = { enabled = true }
+  for _, timer in ipairs(timers) do
+    if timer == timers[2] then timer.callback() end
+  end
+  SlackHacks.db.char.listviewBag = originalProfile
+  assert(#actions == 0, "Switching character settings must invalidate the pending automatic sale")
+  timers[1].callback()
+  module:MERCHANT_CLOSED()
+  module:OnBagInteractionClosed("GUILDBANKFRAME_CLOSED")
+  timers, scans = {}, 0
+  module:OnLootWindowOpen()
+  module:OnLootWindowOpen()
+  module:OnBagUpdateDelayed()
+  module:OnBagUpdateDelayed()
+  module:Refresh()
+  assert(#timers == 1 and timers[1].delay == 0.1 and scans == 0 and opening.reconcilePending
+    and opening.refreshPending,
+    "Loot and bag notifications must defer and coalesce expensive inventory work")
+  local originalUpdate, updates = module.OnBagUpdateDelayed, 0
+  --- Count the single replay of coalesced bag notifications.
+  function module:OnBagUpdateDelayed() updates = updates + 1 end
+  timers[1].callback()
+  module.OnBagUpdateDelayed = originalUpdate
+  assert(updates == 1 and not opening.reconcilePending and not opening.refreshPending,
+    "Loot-window deferral must replay pending bag changes exactly once")
+  C_Timer.After, C_Container.GetContainerNumSlots = previousAfter, previousNumSlots
+  upvalue(opening.deferRendering, "renderRows", previousRender)
+end
+
+do
+  local timers, previousAfter = {}, C_Timer.After
+  --- Capture the parent addon's automatic grey-sale callback.
+  ---@param delay number Timer delay.
+  ---@param callback function Deferred merchant action.
+  C_Timer.After = function(delay, callback) timers[#timers + 1] = callback end
+  profile.autoSellMarkedItems = false
+  SlackHacks.db.profile.inventory.autoSellGreyItems = true
+  actions = {}
+  SlackHacks:MERCHANT_SHOW("MERCHANT_SHOW")
+  assert(#actions == 0 and #timers == 1, "The native grey sale must wait until after the merchant opens")
+  SlackHacks:MERCHANT_CLOSED("MERCHANT_CLOSED")
+  timers[1]()
+  assert(#actions == 0, "A closed merchant must cancel the parent addon's deferred sale")
+  timers = {}
+  SlackHacks:MERCHANT_SHOW("MERCHANT_SHOW")
+  timers[1]()
+  assert(table.concat(actions, ",") == "native", "The current merchant visit must still sell grey items")
+  C_Timer.After = previousAfter
+end
 
 -- A separately protected soulbound copy must not be sold with an identical marked copy.
 do

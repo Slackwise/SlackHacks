@@ -64,8 +64,8 @@ local function checkProfile(profile)
   end
 end
 
-assert(addon.CONFIG_VERSION == 19 and addon.CONFIG_VERSION_RELEASES[18] == 38
-  and addon.CONFIG_VERSION_RELEASES[19] == 39)
+assert(addon.CONFIG_VERSION == 20 and addon.CONFIG_VERSION_RELEASES[18] == 38
+  and addon.CONFIG_VERSION_RELEASES[19] == 39 and addon.CONFIG_VERSION_RELEASES[20] == 45)
 for _, version in ipairs({ 0, 15 }) do
   local active, other, detached = makeProfile(), makeProfile(), makeProfile()
   addon.db = {
@@ -75,7 +75,7 @@ for _, version in ipairs({ 0, 15 }) do
     profile = detached,
   }
   addon.migrateConfig()
-  assert(addon.db.global.configVersion == 19)
+  assert(addon.db.global.configVersion == 20)
   assert(detached.inventoryLog.enabled == false and detached.inventoryLog.entriesToKeep == 3000
     and #addon.db.char.inventoryLog.entries == 0)
   checkProfile(active)
@@ -99,17 +99,17 @@ local history = { { link = "item:101", action = "Sold", quantity = 2, category =
   { link = "item:105", action = "Mailed", quantity = 2, direction = -1, counterparty = "Recipient-Realm" },
   { link = "item:106", action = "Mailed", quantity = 3, direction = 1, counterparty = "Untrusted Legacy Name" },
   { link = "item:107", action = "Mailed", quantity = 1, counterparty = "Older Recipient-Realm" } }
-local activeCharacter = { inventoryLog = { entries = history, actions = { Sold = false, Mailed = false, Mail = true },
+local activeCharacter = { inventoryLog = { entries = history, actions = { Sold = false, Banked = false, Mailed = false, Mail = true },
   categories = { special = false, consumables = false } } }
 activeCharacter.inventoryLog.actions.Unknown, activeCharacter.inventoryLog.actions.Used = false, false
 local otherCharacter = { reminders = { keep = true } }
 local oldProfile = { inventory = { autoRepair = true, autoSellGreyItems = true } }
 local optedIn = { inventory = { inventoryLogEnabled = true },
-  inventoryLog = { actionsToLog = { Unknown = true, Used = false, Sold = false, Mailed = false, Sent = true } } }
+  inventoryLog = { actionsToLog = { Unknown = true, Used = false, Sold = false, Banked = false, Mailed = false, Sent = true } } }
 addon.db = { global = { configVersion = 17 }, char = activeCharacter, profile = oldProfile,
   profiles = { Default = oldProfile, Other = optedIn }, sv = { char = { One = activeCharacter, Two = otherCharacter } } }
 addon.migrateConfig()
-assert(addon.db.global.configVersion == 19 and oldProfile.inventoryLog.enabled == false
+assert(addon.db.global.configVersion == 20 and oldProfile.inventoryLog.enabled == false
   and oldProfile.inventory.autoRepair and oldProfile.inventory.autoSellGreyItems and optedIn.inventoryLog.enabled
   and optedIn.inventory.inventoryLogEnabled == nil,
   "The ledger migration must preserve existing inventory preferences and explicit opt-in")
@@ -134,6 +134,66 @@ assert(activeCharacter.inventoryLog.actions.Mailed == nil and activeCharacter.in
   and optedIn.inventoryLog.actionsToLog.Mailed == nil and optedIn.inventoryLog.actionsToLog.Mail == false
   and optedIn.inventoryLog.actionsToLog.Sent == true,
   "Legacy mail choices must apply to both new actions without overriding explicit Mail or Sent settings")
+assert(activeCharacter.inventoryLog.actions["Guild Banked"] == false
+  and optedIn.inventoryLog.actionsToLog["Guild Banked"] == false,
+  "Older migration paths must also preserve the Banked preferences for guild deposits")
+do
+  local originalDB = addon.db
+  local first = { inventoryLog = { actionsToLog = { Banked = false } } }
+  local explicit = { inventoryLog = { actionsToLog = { Banked = false, ["Guild Banked"] = true } } }
+  local firstCharacter = { inventoryLog = { actions = { Banked = false },
+    entries = { { action = "Banked", link = "item:101" } } } }
+  local secondCharacter = { inventoryLog = { actions = { Banked = true, ["Guild Banked"] = false } } }
+  addon.db = { global = { configVersion = 19 }, profile = first, profiles = { First = first, Second = explicit },
+    char = firstCharacter, sv = { char = { One = firstCharacter, Two = secondCharacter } } }
+  addon.migrateConfig()
+  assert(first.inventoryLog.actionsToLog["Guild Banked"] == false
+    and explicit.inventoryLog.actionsToLog["Guild Banked"] == true
+    and firstCharacter.inventoryLog.actions["Guild Banked"] == false
+    and secondCharacter.inventoryLog.actions["Guild Banked"] == false
+    and firstCharacter.inventoryLog.entries[1].action == "Banked",
+    "Migration must preserve explicit bank preferences and leave indistinguishable historical entries unchanged")
+  addon.db = originalDB
+end
+do
+  local originalDB = addon.db
+  local first = { inventoryLog = { actionsToLog = {
+    Sold = false, Purchased = true, Mail = false, Sent = false, Auctioned = false, Traded = false,
+  } } }
+  local second = { inventoryLog = { actionsToLog = { Sold = false, Purchased = false },
+    sourcesToLog = { Vendor = true } } }
+  local character = { inventoryLog = { actions = { Traded = false, Mail = false }, entries = {
+    { action = "Traded", direction = 1, counterparty = "Partner" },
+    { action = "Traded", direction = -1 }, { action = "Created" },
+    { action = "Mail", direction = 1, counterparty = "Auction House" },
+    { action = "Mail", direction = 1, counterparty = "Another Sender" },
+  } } }
+  local explicit = { inventoryLog = { actions = { Traded = false, ["Trade Received"] = true }, entries = {} } }
+  addon.db = { global = { configVersion = 19 }, profile = first, profiles = { First = first, Second = second },
+    char = character, sv = { char = { One = character, Two = explicit } } }
+  addon.migrateConfig()
+  assert(first.inventoryLog.sourcesToLog.Vendor ~= false
+    and first.inventoryLog.sourcesToLog.Mail == false
+    and first.inventoryLog.sourcesToLog["Auction House"] == false
+    and first.inventoryLog.sourcesToLog.Trade == false
+    and second.inventoryLog.sourcesToLog.Vendor == true,
+    "Grouped settings must enable mixed choices, preserve all-disabled groups, and respect existing source choices")
+  first.inventoryLog.sourcesToLog = nil
+  addon.InventoryLog:MigrateRecordingSources(first)
+  assert(first.inventoryLog.sourcesToLog.Mail ~= false and first.inventoryLog.sourcesMigrated,
+    "Discarding default-valued sources must not reapply obsolete disabled action choices")
+  assert(character.inventoryLog.entries[1].action == "Trade Received"
+    and character.inventoryLog.entries[1].counterparty == "Partner"
+    and character.inventoryLog.entries[2].action == "Traded"
+    and character.inventoryLog.entries[3].action == "Created"
+    and character.inventoryLog.entries[4].action == "Auction"
+    and character.inventoryLog.entries[5].action == "Mail"
+    and character.inventoryLog.actions.Auction == false
+    and character.inventoryLog.actions["Trade Received"] == false
+    and explicit.inventoryLog.actions["Trade Received"] == true,
+    "Trade migration must split directions and preserve history and explicit display choices")
+  addon.db = originalDB
+end
 local developmentProfile = {
   inventory = { inventoryLogEnabled = true, autoRepair = true },
   inventoryLog = setmetatable({}, { __index = { enabled = false, entriesToKeep = 3000 } }),
@@ -219,13 +279,19 @@ do
   active.listviewBag.protectedItems = { new = true }
   addon.migrateConfig()
   assert(active.listviewBag.protectedItems.new, "A current config must not clear newly assigned flags.")
-  local development = linkedProfile()
-  addon.db = { global = { configVersion = 19 }, profile = development, char = {} }
+  local development, inactive = linkedProfile(), linkedProfile()
+  local character = { listviewBag = { protectedItems = { retained = true } }, other = true }
+  addon.db = { global = { configVersion = 19, listviewBagFlagResetVersion = 19,
+    listviewBagOpeningVersion = 19 }, profile = development, profiles = { Default = development, Other = inactive },
+    char = character, sv = { char = { One = character } } }
   addon.migrateConfig()
   checkProfile(development)
-  development.listviewBag.protectedItems = { new = true }
+  checkProfile(inactive)
+  assert(character.listviewBag.protectedItems.retained and character.other,
+    "The reset must preserve unrelated character data")
+  character.listviewBag.protectedItems.new = true
   addon.migrateConfig()
-  assert(development.listviewBag.protectedItems.new,
+  assert(character.listviewBag.protectedItems.new and inactive.listviewBag.protectedItems == nil,
     "An already-v19 development save must be cleared exactly once.")
 end
 -- Preserve the former replacement choice in every profile, including already-v19 development saves.
@@ -240,7 +306,7 @@ do
     and on.listviewBag.interactions.bank and on.listviewBag.interactions.auction and on.listviewBag.interactions.mail
     and on.listviewBag.clicks.all
     and on.listviewBag.bagBindings.backpack and on.listviewBag.bagBindings.allBags
-    and on.listviewBag.showListviewBag == nil and on.listviewBag.protectedItems.keep)
+    and on.listviewBag.showListviewBag == nil and on.listviewBag.protectedItems == nil)
   for _, profile in ipairs({ off, implicitOff }) do
     local bag = profile.listviewBag
     assert(not bag.interactions.all and not bag.interactions.vendor and not bag.interactions.bank
@@ -250,7 +316,76 @@ do
   end
   on.listviewBag.clicks.all = false
   addon.migrateConfig()
-  assert(not on.listviewBag.clicks.all and on.listviewBag.protectedItems.keep,
+  assert(not on.listviewBag.clicks.all and on.listviewBag.protectedItems == nil,
     "Already-migrated choices and flags must not be reset.")
+end
+-- Verify the reset against AceDB's materialized defaults and saved-variable reload.
+do
+  LibStub = nil
+  assert(loadfile("Libs\\Ace3\\LibStub\\LibStub.lua"))()
+  assert(loadfile("Libs\\Ace3\\CallbackHandler-1.0\\CallbackHandler-1.0.lua"))()
+  --- Return the fixture faction.
+  ---@return string faction Faction name.
+  UnitFactionGroup = function() return "Alliance" end
+  --- Return the fixture locale.
+  ---@return string locale Locale name.
+  GetLocale = function() return "enUS" end
+  --- Return the fixture class.
+  ---@return string name Class name.
+  ---@return string token Class token.
+  UnitClass = function() return "Mage", "MAGE" end
+  --- Return the fixture race.
+  ---@return string name Race name.
+  ---@return string token Race token.
+  UnitRace = function() return "Human", "Human" end
+  --- Return the fixture realm.
+  ---@return string realm Realm name.
+  GetRealmName = function() return "Realm" end
+  --- Return the fixture character name.
+  ---@return string name Character name.
+  UnitNameUnmodified = function() return "Player" end
+  --- Return the fixture region name.
+  ---@return string region Region name.
+  GetCurrentRegionName = function() return "US" end
+  --- Return the fixture region ID.
+  ---@return number region Region ID.
+  GetCurrentRegion = function() return 1 end
+  strlenutf8 = string.len
+  local frame = { scripts = {}, RegisterEvent = function() end }
+  --- Capture the AceDB logout handler.
+  ---@param event string Script name.
+  ---@param handler function Script handler.
+  function frame:SetScript(event, handler) self.scripts[event] = handler end
+  --- Supply the AceDB event frame.
+  ---@return table frame Event fixture.
+  CreateFrame = function() return frame end
+  assert(loadfile("Libs\\Ace3\\AceDB-3.0\\AceDB-3.0.lua"))()
+  local saved = { global = { configVersion = 19, listviewBagFlagResetVersion = 19,
+    listviewBagOpeningVersion = 19 }, profiles = { Default = makeProfile(), Other = makeProfile() },
+    char = { ["Player - Realm"] = { unrelated = true } } }
+  local defaults = { char = { listviewBag = { protectedItems = {}, mailByProfile = {} } },
+    profile = { listviewBag = { enabled = true, mailRecipients = {} } }, global = {} }
+  local aceDB = LibStub("AceDB-3.0")
+  addon.db = aceDB:New(saved, defaults, true)
+  local activeBag = addon.db.profile.listviewBag
+  local flags = addon.db.char.listviewBag
+  addon.migrateConfig()
+  checkProfile(saved.profiles.Default)
+  checkProfile(saved.profiles.Other)
+  assert(flags and addon.db.char.unrelated and activeBag.mailRecipients[3],
+    "Materialized defaults must not interfere with the reset")
+  flags.protectedItems.new = true
+  flags.mailByProfile.Default = { mailAssignments = { new = 3 }, mailQueues = {} }
+  addon.db:SetProfile("Other")
+  assert(addon.db.char.listviewBag.protectedItems.new and addon.db.profile.listviewBag.mailRecipients[3],
+    "Character flags must survive an AceDB profile switch")
+  frame.scripts.OnEvent(frame, "PLAYER_LOGOUT")
+  addon.db = aceDB:New(saved, defaults, true)
+  addon.migrateConfig()
+  assert(addon.db.char.listviewBag.protectedItems.new
+    and addon.db.char.listviewBag.mailByProfile.Default.mailAssignments.new == 3
+    and not rawget(saved.profiles.Default.listviewBag, "protectedItems")
+    and not rawget(saved.profiles.Other.listviewBag, "protectedItems"),
+    "Reload must retain new character flags and leave old profile flags deleted")
 end
 print("Listview bag flag migration tests passed")

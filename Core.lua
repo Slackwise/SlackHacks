@@ -71,8 +71,11 @@ function updateNameplateCastEventRegistration()
   setNameplateCastEventRegistration(shouldRegister and true or false)
 end
 
+local merchantVisit = 0
+
 function Self:OnEnable()
   self:RegisterEvent("MERCHANT_SHOW")
+  self:RegisterEvent("MERCHANT_CLOSED")
   self:RegisterEvent("PLAYER_ENTERING_WORLD")
   self:RegisterEvent("PLAYER_MOUNT_DISPLAY_CHANGED")
   self:RegisterEvent("UPDATE_SHAPESHIFT_FORM")
@@ -87,6 +90,7 @@ function Self:OnEnable()
 end
 
 function Self:OnDisable()
+  merchantVisit = merchantVisit + 1
   setNameplateCastEventRegistration(false)
   resetNameplateCastLift()
 end
@@ -109,19 +113,31 @@ function Self:PLAYER_ENTERING_WORLD(eventName, isLogin, isReload) -- Out of comb
   initBagsFrameHiding()
 end
 
---- Repair and perform the selected automatic grey-item sale when a merchant opens.
+--- Defer automatic merchant actions until the panel has had a chance to appear.
 ---@param eventName string Event name.
 function Self:MERCHANT_SHOW(eventName)
-  if Self.InventoryLog then Self.InventoryLog:OnInteraction("MERCHANT_SHOW") end
-  if db.profile.inventory.autoRepair then
-    repairAllItems()
+  if Self.InventoryLog and Self.InventoryLog:IsObserving() then
+    Self.InventoryLog:OnInteraction("MERCHANT_SHOW")
   end
-  local bag = db.profile.listviewBag
-  local autoSellJunk = bag and bag.enabled and bag.autoSellMarkedItems
-    and Self.ListviewBag and Self.ListviewBag:IsEnabled()
-  if db.profile.inventory.autoSellGreyItems and not autoSellJunk then
-    sellGreyItems()
-  end
+  merchantVisit = merchantVisit + 1
+  local visit, profile = merchantVisit, db.profile
+  if not profile.inventory.autoRepair and not profile.inventory.autoSellGreyItems then return end
+  --- Avoid acting on a closed vendor or a profile selected after the interaction began.
+  C_Timer.After(0.2, function()
+    if visit ~= merchantVisit or not Self:IsEnabled() or db.profile ~= profile
+      or not MerchantFrame or not MerchantFrame:IsShown() then return end
+    if profile.inventory.autoRepair then repairAllItems() end
+    local bag = profile.listviewBag
+    local autoSellJunk = bag and bag.enabled and bag.autoSellMarkedItems
+      and Self.ListviewBag and Self.ListviewBag:IsEnabled()
+    if profile.inventory.autoSellGreyItems and not autoSellJunk then sellGreyItems() end
+  end)
+end
+
+--- Invalidate automatic actions queued for the previous merchant visit.
+---@param eventName string Event name.
+function Self:MERCHANT_CLOSED(eventName)
+  merchantVisit = merchantVisit + 1
 end
 
 function Self:PLAYER_REGEN_ENABLED(eventName) -- Out of combat

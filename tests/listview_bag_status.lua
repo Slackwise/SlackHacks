@@ -3,9 +3,20 @@
 local profile = { enabled = true, protectedItems = {}, trashItems = {},
   interactions = { all = false, vendor = false, bank = false, auction = false, mail = false } }
 SlackHacks = setmetatable({ db = { profile = { listviewBag = profile } } }, { __index = _G })
+-- Keep the existing fixture's profile and character data aliased for workflow tests.
+profile.mailByProfile = { Default = profile }
+SlackHacks.db.char = { listviewBag = profile }
+SlackHacks.db.sv = { char = { Test = SlackHacks.db.char } }
+--- Return the fixture's active profile.
+---@return string profileName Profile name.
+function SlackHacks.db:GetCurrentProfile() return "Default" end
+--- Ignore profile callback registration in this fixture.
+function SlackHacks.db.RegisterCallback() end
 SlackHacks.Self = SlackHacks
 Enum = { ItemClass = {}, ItemQuality = { Common = 1 } }
 UIParent = {}
+--- Run unrelated interaction deferrals immediately in the existing UI fixture.
+C_Timer = { After = function(_, callback) callback() end }
 C_AuctionHouse = {}
 C_Item = { GetItemInfo = function() return nil, nil, nil, nil, nil, nil, nil, 1 end }
 --- Allow auction eligibility checks in interaction tests.
@@ -399,6 +410,25 @@ assert(GameTooltip.text == "Flagged for: Bank (Always)" and #GameTooltip.lines =
 assert(GameTooltip.lineColors[1][1] == 1 and GameTooltip.lineColors[1][2] == 1
   and GameTooltip.lineColors[1][3] == 1, "Other flag instructions should remain white")
 local originalCollectGroups = upvalue(junk.reconcileOneTimeFlags, "collectGroups")
+do
+  local scans = 0
+  --- Count expensive grouping passes during repeated loot and item-info notifications.
+  ---@return table groups Empty inventory.
+  upvalue(junk.reconcileOneTimeFlags, "collectGroups", function()
+    scans = scans + 1
+    return {}
+  end)
+  local marks = { trashItemsOnce = {}, auctionItemsOnce = {}, bankItemsOnce = {} }
+  for _ = 1, 100 do
+    assert(not junk.reconcileOneTimeFlags(marks))
+  end
+  marks.auctionItemsOnce.ore = { link = "item:100", remaining = 5 }
+  marks.bankItemsOnce.ore = { link = "item:100", remaining = 2 }
+  assert(not junk.reconcileOneTimeFlags(marks) and marks.auctionItemsOnce.ore.remaining == 5
+    and marks.bankItemsOnce.ore.remaining == 2 and scans == 0,
+    "Empty or quantity-managed one-time flags must cause zero inventory grouping passes")
+  upvalue(junk.reconcileOneTimeFlags, "collectGroups", originalCollectGroups)
+end
 local function matchingGroup()
   return { {
     hyperlink = row.statusInfo.link,
@@ -1133,7 +1163,7 @@ assert(recipientRow.characterText == characterText and characterText.text == "Ot
 local otherProfile = { enabled = true }
 SlackHacks.db.profile.listviewBag = otherProfile
 recipientRow.scripts.OnClick()
-assert(not otherProfile.mailItems.pick and not profile.mailItems.pick, "Profile changes must cancel the selection")
+assert(not profile.mailItems.pick, "Profile changes must cancel the selection")
 SlackHacks.db.profile.listviewBag = profile
 openPicker(button, "pick", row.statusInfo)
 recipientRow = pickerRow(scroll.elements[1])
@@ -2188,9 +2218,10 @@ do
   local base = statusKey("Sword", 1, 10, nil, "sword-link")
   local variant = base .. "\031auction-ineligible"
   local info = { name = "Sword", quality = 1, itemLevel = 10, link = "sword-link" }
-  local bound = { bag = profile, baseKey = base, eligible = false, soulbound = true, itemID = 1, link = "sword-link",
+  local currentBag = upvalue(setStatus, "settings")()
+  local bound = { bag = currentBag, baseKey = base, eligible = false, soulbound = true, itemID = 1, link = "sword-link",
     entries = { { bagID = 0, slot = 1 } } }
-  local unbound = { bag = profile, baseKey = base, eligible = true, soulbound = false, itemID = 1, link = "sword-link",
+  local unbound = { bag = currentBag, baseKey = base, eligible = true, soulbound = false, itemID = 1, link = "sword-link",
     entries = { { bagID = 0, slot = 2 } } }
   C_AuctionHouse.IsSellItemValid = function() return true end
   profile.protectedItems[base] = info
@@ -2239,11 +2270,15 @@ do
   profile.mailItems[base], profile.protectedItems[base] = info, nil
   profile.mailQueues[base] = { { recipient = 1, remaining = 3 } }
   profile.mailAssignments[base] = 1
+  local otherMail = { mailAssignments = { [base] = 2 }, mailQueues = { [base] = { { recipient = 2, remaining = 4 } } } }
+  profile.mailByProfile.Other = otherMail
   profile.auctionIneligibleOverrides[variant], profile.mailItems[variant] = nil, nil
   profile.mailAssignments[variant], profile.mailQueues[variant] = nil, nil
   assert(setStatus(base, info, statuses[2], unbound) == base and profile.auctionItems[base]
     and profile.mailItems[variant] and profile.mailAssignments[variant] == 1
-    and profile.mailQueues[variant][1].remaining == 3 and not profile.mailQueues[base],
+    and profile.mailQueues[variant][1].remaining == 3 and not profile.mailQueues[base]
+    and otherMail.mailAssignments[variant] == 2 and otherMail.mailQueues[variant][1].remaining == 4
+    and not otherMail.mailAssignments[base] and not otherMail.mailQueues[base],
     "Separating an Auction flag must preserve, not duplicate, an inherited Mail queue")
 
   local applyChoice = upvalue(upvalue(openPicker, "openMailAmountPrompt"), "applyMailChoice")
@@ -2251,12 +2286,14 @@ do
   profile.auctionIneligibleOverrides[variant], profile.mailItems[variant] = nil, nil
   profile.mailAssignments[base], profile.mailAssignments[variant] = 1, nil
   profile.mailQueues[base], profile.mailQueues[variant] = { { recipient = 1, remaining = 3 } }, nil
+  otherMail.mailAssignments[base], otherMail.mailAssignments[variant] = 2, nil
+  otherMail.mailQueues[base], otherMail.mailQueues[variant] = { { recipient = 2, remaining = 4 } }, nil
   local choice = {
-    bag = profile, key = base, statusInfo = info, context = bound, id = 1,
+    bag = currentBag, key = base, statusInfo = info, context = bound, id = 1,
     recipient = profile.mailRecipients[1], previousStatus = statuses[5], previousValue = info,
     previousRecipient = 1, previousHead = profile.mailQueues[base][1],
   }
-  picker.bag, picker.shown = profile, true
+  picker.bag, picker.shown = currentBag, true
   bagSlots[1].accountBound = false
   applyChoice(picker, choice, 2)
   assert(profile.mailQueues[base][1].remaining == 3 and not profile.mailQueues[variant],
@@ -2265,8 +2302,11 @@ do
   applyChoice(picker, choice, 2)
   assert(not profile.mailQueues[base] and profile.mailQueues[variant][1].remaining == 2
     and profile.mailQueues[variant][2].remaining == 3 and profile.mailAssignments[variant] == 1
-    and profile.mailItems[base] and profile.mailItems[variant],
+    and profile.mailItems[base] and profile.mailItems[variant]
+    and otherMail.mailAssignments[variant] == 2 and otherMail.mailQueues[variant][1].remaining == 4
+    and not otherMail.mailQueues[base],
     "Separating a Mail flag must move its existing queue before prepending")
+  profile.mailByProfile.Other = nil
   profile.auctionItems[base], profile.mailItems[base] = info, nil
 
   row.statusKey, row.statusContext = base, unbound

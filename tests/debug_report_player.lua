@@ -62,4 +62,20 @@ debugModule:ReportErrorLogs("guild", "Target")
 assert(sentPayload.sender == "Aster Dawn")
 assert(debugModule:BuildMarkdown():find("**Player**: `Aster Dawn`", 1, true))
 
+do
+  local observing, purges = false, 0
+  SlackHacks.InventoryLog = {
+    --- Model the logger's lifecycle independently of its saved preference.
+    ---@return boolean active Whether observation is enabled.
+    IsObserving = function() return observing end,
+    --- Count maintenance forwarded by the Debug module.
+    Purge = function() purges = purges + 1 end,
+  }
+  SlackHacks.purgeOldLogs()
+  assert(purges == 0, "Debug maintenance must not invoke a disabled Inventory Log")
+  observing = true
+  SlackHacks.purgeOldLogs()
+  assert(purges == 1, "Debug maintenance must still reach an active Inventory Log")
+end
+
 print("Debug report player tests passed")

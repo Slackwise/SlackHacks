@@ -152,7 +152,7 @@ end
 
 --- Prune inventory history and remove debug/error entries older than their configured retention period.
 function purgeOldLogs()
-  if Self.InventoryLog then Self.InventoryLog:Purge() end
+  if Self.InventoryLog and Self.InventoryLog:IsObserving() then Self.InventoryLog:Purge() end
   if not Self.db.global.logs or not Self.db.global.logs.logPurgeEnabled then
     return
   end

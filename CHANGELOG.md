@@ -1,5 +1,20 @@
 # SlackHacks Changelog
 
+## v45
+
+### Inventory
+
+#### ListviewBag
+- Item flags are now per character. Existing flags and mail queues are cleared; reflag items, including protected items, before automatic selling.
+- Fixed the native backpack and all-bags shortcuts opening invisible bags after a Listview Bag click.
+- Reduced loot-time work by skipping unnecessary flag scans and reading native tooltip data without building tooltips.
+- Deferred bag updates and automatic merchant actions briefly so interaction and loot windows can open first.
+
+#### InventoryLog
+- Inventory Log recording options are grouped by source, with separate filters for deposits, withdrawals, mail, and trades. Auction House mail attachments are recorded as Auction; created items are no longer logged.
+- Fixed the item tooltip scanner remaining active in the background after inventory scans, including looting.
+- Disabling Inventory Log now deactivates its request hooks and cancels pending loot-source retries as well as events and timers.
+
 ## v44
 
 ### Mounts

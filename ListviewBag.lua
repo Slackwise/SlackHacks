@@ -316,10 +316,81 @@ function module:MigrateLegacyMailAmounts(bag)
   if not next(amounts) then bag.mailAmounts = nil end
 end
 
---- Return bag settings, initializing optional status lists in older profiles.
----@return table settings Current profile's bag settings.
+-- A stable context keeps asynchronous actions tied to their profile while flag data belongs to the character.
+local bagState = {
+  fields = {
+    protectedItems = true, trashItems = true, trashItemsOnce = true,
+    auctionItems = true, auctionItemsOnce = true, auctionIneligibleOverrides = true,
+    bankItems = true, bankItemsOnce = true, mailItems = true,
+  },
+}
+
+--- Return current-character flags independently of the selected profile.
+---@return table flags Saved character flag data.
+function module:GetCharacterFlags()
+  return db.char.listviewBag
+end
+
+--- Clear profile-scoped recipient assignments after a recipient list is replaced or deleted.
+---@param event string AceDB callback event.
+---@param database table AceDB database.
+---@param profileName string|nil Deleted or copied profile name.
+function module:OnRecipientProfileReset(event, database, profileName)
+  local name = event == "OnProfileDeleted" and profileName or database:GetCurrentProfile()
+  for _, character in pairs(database.sv and database.sv.char or {}) do
+    local flags = rawget(character, "listviewBag")
+    local profiles = type(flags) == "table" and rawget(flags, "mailByProfile")
+    if type(profiles) == "table" then profiles[name] = nil end
+  end
+  bagState.profile = nil
+end
+
+--- Check whether another profile still has a mail assignment for an item.
+---@param key string Item flag key.
+---@return boolean assigned Whether a remembered recipient or queued item remains.
+function bagState.hasMailAssignment(key)
+  for _, mail in pairs(module:GetCharacterFlags().mailByProfile or {}) do
+    if mail.mailAssignments and mail.mailAssignments[key]
+      or mail.mailQueues and mail.mailQueues[key] and #mail.mailQueues[key] > 0 then return true end
+  end
+  return false
+end
+
+--- Return a stable view combining profile preferences with character-owned flags.
+---@return table settings Current profile and character bag context.
 local function settings()
-  local listviewSettings = db.profile.listviewBag
+  local profile, character = db.profile.listviewBag, module:GetCharacterFlags()
+  local profileName = db:GetCurrentProfile()
+  if bagState.profile ~= profile or bagState.character ~= character or bagState.profileName ~= profileName then
+    character.mailByProfile = character.mailByProfile or {}
+    local mail = character.mailByProfile[profileName]
+    if not mail then
+      mail = { mailAssignments = {}, mailQueues = {} }
+      character.mailByProfile[profileName] = mail
+    end
+    bagState.profile, bagState.character, bagState.profileName = profile, character, profileName
+    bagState.view = setmetatable({}, {
+      --- Read a flag, profile-specific mail assignment, or normal profile preference.
+      ---@param _ table Bag context.
+      ---@param key string Setting name.
+      ---@return any value Setting value.
+      __index = function(_, key)
+        if bagState.fields[key] then return character[key] end
+        if key == "mailAssignments" or key == "mailQueues" then return mail[key] end
+        return profile[key]
+      end,
+      --- Write to the owning saved-variable scope.
+      ---@param _ table Bag context.
+      ---@param key string Setting name.
+      ---@param value any Setting value.
+      __newindex = function(_, key, value)
+        if bagState.fields[key] then character[key] = value
+        elseif key == "mailAssignments" or key == "mailQueues" then mail[key] = value
+        else profile[key] = value end
+      end,
+    })
+  end
+  local listviewSettings = bagState.view
   for _, status in ipairs(ITEM_STATUSES) do
     listviewSettings[status.field] = listviewSettings[status.field] or {}
     if status.onceField then listviewSettings[status.onceField] = listviewSettings[status.onceField] or {} end
@@ -329,8 +400,6 @@ local function settings()
   listviewSettings.categoryFilters = listviewSettings.categoryFilters or {}
   listviewSettings.mailRecipients = listviewSettings.mailRecipients or {}
   listviewSettings.mailAssignments = listviewSettings.mailAssignments or {}
-  -- Development builds may already have config v16, so also migrate on profile access.
-  module:MigrateLegacyMailAmounts(listviewSettings)
   listviewSettings.mailQueues = listviewSettings.mailQueues or {}
   listviewSettings.auctionIneligibleOverrides = listviewSettings.auctionIneligibleOverrides or {}
   listviewSettings.essentialItems = listviewSettings.essentialItems or {}
@@ -536,16 +605,25 @@ end
 -- Item inspection (bind label + gear track use the tooltip since neither is exposed by a direct API)
 --=====================================================================
 
--- A hidden GameTooltip used purely to read text lines off a bag item -- the classic, universally-
--- compatible scanning technique (SetBagItem + numbered TextLeft FontStrings) instead of the newer
--- C_TooltipInfo API, since that one's availability/shape can't be confirmed on this bleeding-edge
--- interface version and silently returning nothing would make every bind/track lookup go blank.
+-- Older clients need a scanner; prefer native tooltip data to avoid building frames and running tooltip hooks.
 local scanTooltip = CreateFrame("GameTooltip", "SlackHacksListviewBagScanTooltip", nil, "GameTooltipTemplate")
-scanTooltip:SetOwner(UIParent, "ANCHOR_NONE")
+scanTooltip:Hide()
 
+--- Read bind and upgrade text without retaining an active native item tooltip between scans.
+---@param bagID number Container identifier.
+---@param slot number Container slot.
+---@return table lines Captured tooltip text, or no lines if the native scan fails.
 local function scanBagItemLines(bagID, slot)
   local lines = {}
+  if C_TooltipInfo and C_TooltipInfo.GetBagItem then
+    local data = C_TooltipInfo.GetBagItem(bagID, slot)
+    for _, line in ipairs(data and data.lines or {}) do
+      if line.leftText then lines[#lines + 1] = line.leftText end
+    end
+    return lines
+  end
   local ok = pcall(function()
+    scanTooltip:SetOwner(UIParent, "ANCHOR_NONE")
     scanTooltip:ClearLines()
     scanTooltip:SetBagItem(bagID, slot)
     for i = 1, scanTooltip:NumLines() do
@@ -555,6 +633,8 @@ local function scanBagItemLines(bagID, slot)
       end
     end
   end)
+  -- SetBagItem shows the tooltip even with ANCHOR_NONE; hiding releases its live item data.
+  scanTooltip:Hide()
   if not ok then
     return {}
   end
@@ -795,6 +875,20 @@ end
 ---@param bag table Current Listview Bag settings.
 ---@return boolean removed Whether one-time entries were removed.
 junk.reconcileOneTimeFlags = function(bag)
+  local needsPresenceCheck = false
+  for _, status in ipairs(ITEM_STATUSES) do
+    if status.onceField then
+      for _, entry in pairs(bag[status.onceField]) do
+        if type(entry) == "table" and entry.link and type(entry.remaining) ~= "number" then
+          needsPresenceCheck = true
+          break
+        end
+      end
+    end
+    if needsPresenceCheck then break end
+  end
+  -- Quantity-limited flags are reconciled by their transfer jobs, not by whether an item is still carried.
+  if not needsPresenceCheck then return false end
   local present, complete = {}, true
   for _, status in ipairs(ITEM_STATUSES) do
     if status.onceField then present[status.onceField] = {} end
@@ -1639,8 +1733,10 @@ local function setItemStatus(key, statusInfo, selected, context, flagMode, onlyJ
           end
         end
         if not soulbound then
-          listviewSettings.mailAssignments[variant] = listviewSettings.mailAssignments[context.baseKey]
-          listviewSettings.mailQueues[variant] = listviewSettings.mailQueues[context.baseKey]
+          for _, mail in pairs(module:GetCharacterFlags().mailByProfile) do
+            if mail.mailAssignments then mail.mailAssignments[variant] = mail.mailAssignments[context.baseKey] end
+            if mail.mailQueues then mail.mailQueues[variant] = mail.mailQueues[context.baseKey] end
+          end
         end
         listviewSettings.auctionIneligibleOverrides[variant] = true
       end
@@ -1654,10 +1750,10 @@ local function setItemStatus(key, statusInfo, selected, context, flagMode, onlyJ
     listviewSettings.trashItems[variantKey] = nil
     listviewSettings.trashItemsOnce[variantKey] = nil
   end
-  listviewSettings.mailAssignments[key] = nil
-  listviewSettings.mailQueues[key] = nil
-  local legacy = rawget(listviewSettings, "mailAmounts")
-  if type(legacy) == "table" then legacy[key] = nil end
+  for _, mail in pairs(module:GetCharacterFlags().mailByProfile) do
+    if mail.mailAssignments then mail.mailAssignments[key] = nil end
+    if mail.mailQueues then mail.mailQueues[key] = nil end
+  end
   if selected and selected.onceField and flagMode == "once" then
     local flagKey = selected == ITEM_STATUSES[1] and variantKey or key
     listviewSettings[selected.onceField][flagKey] = statusInfo
@@ -2198,16 +2294,24 @@ end
 ---@param id number Recipient identifier.
 local function deleteMailRecipient(bag, id)
   bag.mailRecipients[id] = nil
-  for key, recipientID in pairs(bag.mailAssignments) do
-    if recipientID == id then bag.mailAssignments[key] = nil end
-  end
-  for key, queue in pairs(bag.mailQueues) do
-    for index = #queue, 1, -1 do
-      if queue[index].recipient == id then table.remove(queue, index) end
+  local name = db:GetCurrentProfile()
+  for _, character in pairs(db.sv and db.sv.char or {}) do
+    local flags = rawget(character, "listviewBag")
+    local profiles = type(flags) == "table" and rawget(flags, "mailByProfile")
+    local mail = type(profiles) == "table" and profiles[name]
+    if mail then
+      for key, recipientID in pairs(mail.mailAssignments or {}) do
+        if recipientID == id then mail.mailAssignments[key] = nil end
+      end
+      for key, queue in pairs(mail.mailQueues or {}) do
+        for index = #queue, 1, -1 do
+          if queue[index].recipient == id then table.remove(queue, index) end
+        end
+        if #queue == 0 then mail.mailQueues[key] = nil end
+      end
     end
-    refreshMailSendButton()
-    if #queue == 0 then bag.mailQueues[key] = nil end
   end
+  refreshMailSendButton()
 end
 
 --- Apply a recipient and optional one-time quantity after validating the open selection.
@@ -2238,8 +2342,10 @@ local function applyMailChoice(picker, choice, amount)
     -- Move finite queues instead of duplicating them when a shared Mail flag is separated.
     bag.auctionIneligibleOverrides[variant] = true
     bag.mailItems[variant] = bag.mailItems[key]
-    bag.mailAssignments[variant] = bag.mailAssignments[key]
-    bag.mailQueues[variant], bag.mailQueues[key] = bag.mailQueues[key], nil
+    for _, mail in pairs(module:GetCharacterFlags().mailByProfile) do
+      if mail.mailAssignments then mail.mailAssignments[variant] = mail.mailAssignments[key] end
+      if mail.mailQueues then mail.mailQueues[variant], mail.mailQueues[key] = mail.mailQueues[key], nil end
+    end
     key = variant
   elseif status ~= ITEM_STATUSES[5] then
     key = setItemStatus(key, choice.statusInfo, ITEM_STATUSES[5], choice.context)
@@ -3511,6 +3617,7 @@ local function buildDisplayRows()
 end
 
 renderRows = function()
+  if junk.deferInteractionWork then return end
   if not frame or not frame:IsShown() then return end
   layoutHeaders()
 
@@ -4902,6 +5009,28 @@ end
 
 -- Keep related opening state together because this module is close to Lua's local-variable limit.
 local bagOpening = { hookedButtons = {} }
+--- Coalesce expensive bag work until after an interaction or loot window can be displayed.
+function bagOpening.deferRendering()
+  if junk.deferInteractionWork then return end
+  junk.deferInteractionWork = true
+  local generation = bagOpening.renderGeneration or 0
+  C_Timer.After(0.1, function()
+    if generation ~= (bagOpening.renderGeneration or 0) then return end
+    junk.deferInteractionWork = nil
+    if not isModuleEnabled() then return end
+    if bagOpening.reconcilePending then
+      bagOpening.reconcilePending, bagOpening.refreshPending = nil, nil
+      module:OnBagUpdateDelayed()
+    elseif bagOpening.refreshPending then
+      bagOpening.refreshPending = nil
+      module:Refresh()
+    else
+      renderRows()
+      if frame and frame:IsShown() then updateFooter() end
+      updateMerchantJunkButton()
+    end
+  end)
+end
 --- Refresh native key overrides, deferring protected changes during combat.
 local function updateListViewBindings()
   if not bagKeyBindingButton or InCombatLockdown() then return end
@@ -4984,10 +5113,24 @@ function bagOpening.hookInteractionBagOpen()
     elseif owner == MailFrame then event = "MAIL_SHOW"
     elseif owner == AuctionHouseFrame or owner == AuctionFrame then event = "AUCTION_HOUSE_SHOW" end
     if settings().interactions.all or event and bagOpening.interactionEnabled(event) then
+      bagOpening.deferRendering()
       hideDefaultBags()
       frame:Show()
     end
   end)
+end
+
+--- Restore native bags after Blizzard handles an unoverridden bag shortcut.
+function bagOpening.hookNativeBagToggles()
+  if bagOpening.nativeBagToggleHooksInstalled or not _G.ToggleAllBags or not _G.ToggleBackpack then return end
+  bagOpening.nativeBagToggleHooksInstalled = true
+  -- Native toggles can reuse a shown frame without firing BAG_OPEN, leaving it under the hidden parent.
+  --- Restore the frames after Blizzard finishes its toggle.
+  local function restoreNativeBags()
+    if not openingDefaultBags and isModuleEnabled() then showDefaultBags() end
+  end
+  hooksecurefunc("ToggleAllBags", restoreNativeBags)
+  hooksecurefunc("ToggleBackpack", restoreNativeBags)
 end
 
 --- Hook physical bag clicks, not the same native functions invoked by unoverridden keybindings.
@@ -5031,7 +5174,7 @@ function bagOpening.hookBagButtons()
 end
 
 local function refreshFooter()
-  if frame and frame:IsShown() then
+  if not junk.deferInteractionWork and frame and frame:IsShown() then
     updateFooter()
   end
 end
@@ -5228,7 +5371,7 @@ local function buildFrame()
   frame:SetScript("OnShow", function()
     layoutFrame()
     renderRows()
-    updateFooter()
+    if not junk.deferInteractionWork then updateFooter() end
     updateViewControls()
   end)
   frame:SetScript("OnHide", function()
@@ -5389,6 +5532,7 @@ end
 
 --- Extend the native junk button's enabled state to include sellable marked items.
 updateMerchantJunkButton = function()
+  if junk.deferInteractionWork then return end
   if not merchantOpen or not isModuleEnabled() or not _G.MerchantSellAllJunkButton
     or not C_MerchantFrame or not C_MerchantFrame.GetNumJunkItems then return end
   local hasItems = C_MerchantFrame.GetNumJunkItems() > 0 or forEachSellableTrashSlot() > 0
@@ -5458,8 +5602,12 @@ end
 --=====================================================================
 
 function module:OnInitialize()
+  db.RegisterCallback(self, "OnProfileReset", "OnRecipientProfileReset")
+  db.RegisterCallback(self, "OnProfileCopied", "OnRecipientProfileReset")
+  db.RegisterCallback(self, "OnProfileDeleted", "OnRecipientProfileReset")
   bagOpening.hookBagButtons()
   bagOpening.hookInteractionBagOpen()
+  bagOpening.hookNativeBagToggles()
   installBagMenuOptions()
   if not isModuleEnabled() then
     self:SetEnabledState(false)
@@ -5474,6 +5622,7 @@ function module:OnEnable()
   installBagMenuOptions()
   bagOpening.hookBagButtons()
   bagOpening.hookInteractionBagOpen()
+  bagOpening.hookNativeBagToggles()
   buildFrame()
   merchantOpen = MerchantFrame and MerchantFrame:IsShown() or false
   mailOpen = MailFrame and MailFrame:IsShown() or false
@@ -5504,6 +5653,8 @@ function module:OnEnable()
   self:RegisterEvent("BAG_UPDATE_DELAYED", "OnBagUpdateDelayed")
   self:RegisterEvent("INVENTORY_SEARCH_UPDATE", "Refresh")
   self:RegisterEvent("GET_ITEM_INFO_RECEIVED", "OnBagUpdateDelayed")
+  self:RegisterEvent("LOOT_READY", "OnLootWindowOpen")
+  self:RegisterEvent("LOOT_OPENED", "OnLootWindowOpen")
   self:RegisterEvent("ITEM_DATA_LOAD_RESULT", "OnSlotItemDataLoaded")
   self:RegisterEvent("PLAYER_EQUIPMENT_CHANGED", "Refresh")
   self:RegisterEvent("UNIT_INVENTORY_CHANGED", "OnSupplyInventoryChanged")
@@ -5538,6 +5689,10 @@ function module:OnEnable()
 end
 
 function module:OnDisable()
+  bagOpening.renderGeneration = (bagOpening.renderGeneration or 0) + 1
+  bagOpening.merchantGeneration = (bagOpening.merchantGeneration or 0) + 1
+  junk.deferInteractionWork = nil
+  bagOpening.reconcilePending, bagOpening.refreshPending = nil, nil
   slotItemLoads = {}
   trackedCursorItem = nil
   if bankDeposit.button then bankDeposit.button:Hide() end
@@ -5562,13 +5717,25 @@ end
 --- Open the merchant view and announce vendor context before automatically selling junk.
 function module:MERCHANT_SHOW()
   if not isModuleEnabled() then return end
-  if Self.InventoryLog then Self.InventoryLog:OnInteraction("MERCHANT_SHOW") end
+  bagOpening.deferRendering()
+  if Self.InventoryLog and Self.InventoryLog:IsObserving() then
+    Self.InventoryLog:OnInteraction("MERCHANT_SHOW")
+  end
   merchantOpen = true
   returnBlockedCursorItem()
   hookMerchantJunkButton()
   bagOpening.openForInteraction("MERCHANT_SHOW")
   if settings().autoSellMarkedItems then
-    sellMarkedTrashItems(true)
+    local bag = settings()
+    bagOpening.merchantGeneration = (bagOpening.merchantGeneration or 0) + 1
+    local generation = bagOpening.merchantGeneration
+    --- Sell only if this is still the same merchant visit and profile.
+    C_Timer.After(0.2, function()
+      if generation == bagOpening.merchantGeneration and merchantOpen and isModuleEnabled()
+        and settings() == bag and bag.autoSellMarkedItems and MerchantFrame and MerchantFrame:IsShown() then
+        sellMarkedTrashItems(true)
+      end
+    end)
   end
   updateMerchantJunkButton()
   renderRows()
@@ -5576,19 +5743,29 @@ end
 
 function module:MERCHANT_CLOSED()
   merchantOpen = false
+  bagOpening.merchantGeneration = (bagOpening.merchantGeneration or 0) + 1
   renderRows()
 end
 
 --- Open for other supported interactions only when All interactions is selected.
 ---@param event string Interaction-open event.
 function module:OnOtherBagInteractionOpen(event)
-  if isModuleEnabled() then bagOpening.openForInteraction(event) end
+  if isModuleEnabled() then
+    bagOpening.deferRendering()
+    bagOpening.openForInteraction(event)
+  end
+end
+
+--- Allow the native loot window to appear before refreshing the list-view inventory.
+function module:OnLootWindowOpen()
+  if isModuleEnabled() then bagOpening.deferRendering() end
 end
 
 --- Keep the list view open and refresh guards when an item-interaction window opens.
 ---@param event string Interaction-open event.
 function module:OnBagInteractionOpen(event)
   if not isModuleEnabled() then return end
+  bagOpening.deferRendering()
   if event == "MAIL_SHOW" then
     mailOpen = true
     installMailHooks()
@@ -5683,7 +5860,7 @@ function module:OnMailSendSuccess()
           table.remove(queue, 1)
           if #queue == 0 then
             bag.mailQueues[item.statusKey] = nil
-            if not bag.mailAssignments[item.statusKey] then bag.mailItems[item.statusKey] = nil end
+            if not bagState.hasMailAssignment(item.statusKey) then bag.mailItems[item.statusKey] = nil end
           end
         end
         changed = true
@@ -5785,6 +5962,10 @@ end
 ---@return nil
 function module:OnBagUpdateDelayed()
   if not isModuleEnabled() then return end
+  if junk.deferInteractionWork then
+    bagOpening.reconcilePending = true
+    return
+  end
   local removed = junk.reconcileOneTimeFlags(settings())
   self:Refresh()
   if removed then
@@ -5801,6 +5982,10 @@ function module:OnSupplyInventoryChanged(event, unit)
 end
 
 function module:Refresh()
+  if junk.deferInteractionWork then
+    bagOpening.refreshPending = true
+    return
+  end
   if not frame then return end
   renderRows()
   updateMerchantJunkButton()

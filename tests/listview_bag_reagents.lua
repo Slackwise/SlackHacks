@@ -11,6 +11,15 @@ local profile = {
 local frames = {}
 local refreshes = 0
 SlackHacks = setmetatable({ db = { profile = { listviewBag = profile } } }, { __index = _G })
+-- Keep the existing fixture's profile and character data aliased for workflow tests.
+profile.mailByProfile = { Default = profile }
+SlackHacks.db.char = { listviewBag = profile }
+SlackHacks.db.sv = { char = { Test = SlackHacks.db.char } }
+--- Return the fixture's active profile.
+---@return string profileName Profile name.
+function SlackHacks.db:GetCurrentProfile() return "Default" end
+--- Ignore profile callback registration in this fixture.
+function SlackHacks.db.RegisterCallback() end
 SlackHacks.Self = SlackHacks
 local notices = {}
 --- Record user-facing warnings.
@@ -18,6 +27,8 @@ local notices = {}
 function SlackHacks.prn(message) notices[#notices + 1] = message end
 Enum = { ItemClass = {}, ItemQuality = { Common = 1 }, BagIndex = { Backpack = 0 } }
 UIParent = {}
+--- Run unrelated interaction deferrals immediately in the existing UI fixture.
+C_Timer = { After = function(_, callback) callback() end }
 C_AddOns = { LoadAddOn = function() end }
 
 --- Supply the addon module required to load the bag implementation.
@@ -169,6 +180,8 @@ local function upvalue(fn, name, replacement)
 end
 
 local buildFrame = upvalue(SlackHacks.ListviewBag.OnEnable, "buildFrame")
+--- Isolate this legacy UI fixture from interaction timer and footer setup.
+upvalue(SlackHacks.ListviewBag.OnEnable, "bagOpening").deferRendering = function() end
 local createFooter = upvalue(buildFrame, "createFooter")
 local openFiltersMenu = upvalue(createFooter, "openFiltersMenu")
 local renderRows = upvalue(openFiltersMenu, "renderRows", function() refreshes = refreshes + 1 end)
@@ -999,7 +1012,7 @@ do
   copies = collectGroups()
   for _, copy in ipairs(copies) do
     assert(copy.statusKey == (copy.auctionEligible and base or variant)
-      and copy.statusContext.bag == profile and #copy.statusContext.entries == 1,
+      and copy.statusContext.bag == upvalue(collectGroups, "settings")() and #copy.statusContext.entries == 1,
       "Each copy must carry its own effective flag and live location")
   end
   profile.auctionItems[base], profile.protectedItems[variant], profile.auctionIneligibleOverrides[variant] = nil, nil, nil
@@ -1206,6 +1219,32 @@ assert(bagFrame.shown, "An individually selected interaction must suppress its n
 profile.interactions.vendor = false
 MerchantFrame = nil
 
+local nativeBagToggles = {}
+--- Stand in for Blizzard's all-bags toggle.
+ToggleAllBags = function() end
+--- Stand in for Blizzard's backpack toggle.
+ToggleBackpack = function() end
+--- Capture the native toggles' secure post-hooks.
+---@param name string Hooked function name.
+---@param callback function Post-hook.
+function hooksecurefunc(name, callback)
+  assert(name == "ToggleAllBags" or name == "ToggleBackpack")
+  assert(not nativeBagToggles[name], "Native toggle hooks must only be installed once")
+  nativeBagToggles[name] = callback
+end
+bagOpening.hookNativeBagToggles()
+bagOpening.hookNativeBagToggles()
+for _, toggle in pairs(nativeBagToggles) do
+  bagFrame.shown, suppressed = true, true
+  toggle()
+  assert(bagFrame.shown and not suppressed,
+    "An unoverridden bag toggle must restore native bags without closing the list")
+  profile.enabled, suppressed = false, true
+  toggle()
+  assert(suppressed, "Native toggles must not alter bag visibility when the module is disabled")
+  profile.enabled = true
+end
+
 local cursor, modified, quickMode
 function GetCursorInfo() return cursor end
 function IsModifiedClick() return modified end
@@ -1229,6 +1268,7 @@ bagOpening.hookBagButtons()
 ---@param button table Native button.
 local function click(button)
   button.hooks.OnMouseDown(button, "LeftButton")
+  if button == MainMenuBarBackpackButton then nativeBagToggles.ToggleBackpack() end
   button.hooks.OnClick(button, "LeftButton")
 end
 for _, button in ipairs({ MainMenuBarBackpackButton, CharacterReagentBag0Slot, CharacterBag1Slot, CharacterBag2Slot }) do
