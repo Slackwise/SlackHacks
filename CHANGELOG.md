@@ -7,6 +7,9 @@
 #### ListviewBag
 - Reduced addon work when opening Blizzard's bags.
 
+### Utilities
+- Newly acquired clams and other enabled loot containers now wait until combat ends or you resurrect, with deferred bag scans instead of repeated scans while waiting.
+
 ## v45
 
 ### Inventory

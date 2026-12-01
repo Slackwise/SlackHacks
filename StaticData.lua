@@ -145,7 +145,9 @@ AUTO_OPEN_LOOT_INTERACTION_EVENTS = {
   LOOT_OPENED = { "loot", true }, LOOT_CLOSED = { "loot", false },
 }
 
-AUTO_OPEN_LOOT_TRACKING_EVENTS = { "BAG_UPDATE_DELAYED", "PLAYER_ENTERING_WORLD", "PLAYER_LEAVING_WORLD" }
+AUTO_OPEN_LOOT_TRACKING_EVENTS = {
+  "BAG_UPDATE_DELAYED", "PLAYER_ENTERING_WORLD", "PLAYER_LEAVING_WORLD", "PLAYER_ALIVE", "PLAYER_UNGHOST",
+}
 AUTO_OPEN_LOOT_BLOCKING_FRAMES = {
   "MerchantFrame", "BankFrame", "GuildBankFrame", "MailFrame", "TradeFrame",
   "AuctionHouseFrame", "AuctionFrame", "ItemInteractionFrame", "ScrappingMachineFrame", "LootFrame",

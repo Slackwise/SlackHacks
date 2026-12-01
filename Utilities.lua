@@ -43,7 +43,7 @@ local function scanLootContainers()
       if category and (not category.retailOnly or isRetail()) then
         local itemID = info.itemID
         counts[itemID] = (counts[itemID] or 0) + info.stackCount
-        if not info.isLocked then slots[itemID] = { bag, slot } end
+        if not slots[itemID] or not info.isLocked then slots[itemID] = { bag, slot } end
       end
     end
   end
@@ -55,7 +55,9 @@ function module:ResetLootContainerTracking()
   self.lootContainerSettings = db.profile.utilities.autoOpenLootContainers
   self.pendingLootContainers = {}
   self.openingLootContainer = nil
-  self.lootContainerCounts = scanLootContainers()
+  self.lootContainerScanPending = nil
+  self.lootContainerCombatCallback = nil
+  self.lootContainerCounts, self.lootContainerSlots = scanLootContainers()
   if self.lootContainerFrame then self.lootContainerFrame:Hide() end
 end
 
@@ -68,10 +70,10 @@ function module:SetLootContainerEnabled(key, enabled)
 end
 
 --- Queues only positive item-count changes and reconciles containers removed or opened since the last scan.
----@return table slots Unlocked container locations.
+---@return table|nil slots Container locations, or nil while dragging an item.
 function module:ScanNewLootContainers()
   -- Picking up an existing stack can temporarily remove it from bag counts until the cursor is cleared.
-  if GetCursorInfo() then return {} end
+  if GetCursorInfo() then return end
   local counts, slots = scanLootContainers()
   local previous = self.lootContainerCounts
   if previous then
@@ -91,8 +93,17 @@ function module:ScanNewLootContainers()
     self.openingLootContainer = nil
   end
   self.lootContainerCounts = counts
+  self.lootContainerSlots = slots
+  self.lootContainerScanPending = nil
   self.lootContainerFrame:SetShown(next(self.pendingLootContainers) ~= nil or self.openingLootContainer ~= nil)
   return slots
+end
+
+--- Wakes the existing deferred worker without scanning bags in an event handler.
+function module:QueueLootContainerWork()
+  if not self:IsEnabled() or not self.lootContainerCounts or self.lootContainerCombatCallback then return end
+  self.lootContainerFrame:SetShown(self.lootContainerScanPending
+    or next(self.pendingLootContainers) ~= nil or self.openingLootContainer ~= nil)
 end
 
 --- Reports contexts where using a bag item could sell, transfer, trade, or interrupt instead of opening it.
@@ -115,7 +126,35 @@ function module:OpenNextLootContainer()
     self:ResetLootContainerTracking()
     return
   end
-  local slots = self:ScanNewLootContainers()
+  if InCombatLockdown() then
+    if self.openingLootContainer then self.openingLootContainer.paused = true end
+    self.lootContainerFrame:Hide()
+    if not self.lootContainerCombatCallback then
+      local callback = {}
+      self.lootContainerCombatCallback = callback
+      --- Resume only the work belonging to this tracking session after combat.
+      runAfterCombat(function()
+        if self.lootContainerCombatCallback ~= callback then return end
+        self.lootContainerCombatCallback = nil
+        self:QueueLootContainerWork()
+      end)
+    end
+    return
+  end
+  if UnitIsDeadOrGhost("player") then
+    if self.openingLootContainer then self.openingLootContainer.paused = true end
+    self.lootContainerFrame:Hide()
+    return
+  end
+  if self.openingLootContainer and self.openingLootContainer.paused then
+    self.openingLootContainer.paused = nil
+    self.openingLootContainer.deadline = GetTime() + 5
+  end
+  local slots = self.lootContainerSlots
+  if self.lootContainerScanPending then
+    slots = self:ScanNewLootContainers()
+    if not slots then return end
+  end
   local opening = self.openingLootContainer
   local blocked = lootContainerOpeningBlocked(self.lootContainerInteractions)
   if opening then
@@ -129,6 +168,7 @@ function module:OpenNextLootContainer()
       prn("Could not automatically use item " .. opening.itemID .. ". Use it manually; automatic retries were stopped.")
       self.pendingLootContainers[opening.itemID] = nil
       self.openingLootContainer = nil
+      self:QueueLootContainerWork()
     end
     return
   end
@@ -137,13 +177,17 @@ function module:OpenNextLootContainer()
     local slot = slots[itemID]
     local category = lootContainerTypes[itemID]
     if slot and self.lootContainerSettings[category.key] then
+      local info = C_Container.GetContainerItemInfo(slot[1], slot[2])
       local start, duration = C_Container.GetContainerItemCooldown(slot[1], slot[2])
-      if duration == 0 or start + duration <= GetTime() then
+      if info and info.itemID == itemID and not info.isLocked
+        and (duration == 0 or start + duration <= GetTime()) then
         self.pendingLootContainers[itemID] = count > 1 and count - 1 or nil
         self.openingLootContainer = {
           itemID = itemID, count = self.lootContainerCounts[itemID], deadline = GetTime() + 5,
         }
         C_Container.UseContainerItem(slot[1], slot[2])
+        -- Reconcile consumption once on the next pass; later server changes arrive as bag events.
+        self.lootContainerScanPending = true
         return
       end
     end
@@ -164,24 +208,28 @@ function module:EnableLootContainerTracking()
       elapsedSinceOpen = 0
       self:OpenNextLootContainer()
     end)
-    --- Resets across loading screens and detects acquisitions after complete bag updates.
+    --- Defers bag updates and resumes queued work after resurrection or inventory interactions.
     ---@param frame table Inventory event frame.
     ---@param event string Inventory or world-transition event.
     self.lootContainerFrame:SetScript("OnEvent", function(frame, event)
       local interaction = AUTO_OPEN_LOOT_INTERACTION_EVENTS[event]
       if interaction then
         self.lootContainerInteractions[interaction[1]] = interaction[2] or nil
+        self:QueueLootContainerWork()
       elseif event == "PLAYER_LEAVING_WORLD" then
         self.lootContainerInteractions = {}
         self.lootContainerCounts = nil
         self.pendingLootContainers = {}
         self.openingLootContainer = nil
+        self.lootContainerScanPending = nil
+        self.lootContainerCombatCallback = nil
         frame:Hide()
       elseif event == "PLAYER_ENTERING_WORLD"
         or self.lootContainerSettings ~= db.profile.utilities.autoOpenLootContainers then
         self:ResetLootContainerTracking()
       elseif self.lootContainerCounts then
-        self:ScanNewLootContainers()
+        if event == "BAG_UPDATE_DELAYED" then self.lootContainerScanPending = true end
+        self:QueueLootContainerWork()
       end
     end)
   end
