@@ -303,7 +303,7 @@ SlackHacks.BEST_ITEMS = {
   healing = { BINDING_NAME = "SLACKHACKS_BEST_HEALING_POTION", [100] = 100 },
   mana = { BINDING_NAME = "SLACKHACKS_BEST_MANA_POTION", [200] = 200 },
 }
-local refreshes, overrides = 0, {}
+local refreshes, overrides, itemScans = 0, {}, 0
 SlackHacks.Self.itemBindingFrame = {}
 --- Count resets and simulate the update event triggered by changing overrides.
 function ClearOverrideBindings()
@@ -334,6 +334,7 @@ end
 ---@param ids table
 ---@return table
 function SlackHacks.findItemsByItemIDs(ids)
+  itemScans = itemScans + 1
   local result = {}
   for _, id in ipairs(ids) do
     if type(id) == "number" then result[#result + 1] = { itemID = id, stackCount = 1 } end
@@ -371,12 +372,15 @@ function SlackHacks.log() end
 ---@return string
 C_Item = { GetItemNameByID = function(id) return tostring(id) end }
 SlackHacks.bindBestUseItems()
-assert(refreshes == 1 and overrides.F6 == "item:100")
+assert(refreshes == 1 and overrides.F6 == "item:100" and itemScans == 1,
+  "Unbound best-item actions must not scan bags")
 SlackHacks.refreshBestItemBindingsOnChange()
 assert(refreshes == 1)
 SetBinding("F7", "SLACKHACKS_BEST_MANA_POTION")
+local beforeTwoKeys = itemScans
 SlackHacks.refreshBestItemBindingsOnChange()
-assert(refreshes == 2 and overrides.F6 == "item:100" and overrides.F7 == "item:200")
+assert(refreshes == 2 and overrides.F6 == "item:100" and overrides.F7 == "item:200"
+  and itemScans == beforeTwoKeys + 1, "Multiple bound categories must share a single bag scan")
 SetBinding("F7")
 SlackHacks.refreshBestItemBindingsOnChange()
 assert(refreshes == 3 and overrides.F6 == "item:100" and overrides.F7 == nil)
@@ -394,12 +398,49 @@ assert(#pending == 1 and refreshes == 3)
 combat = false
 pending[1]()
 assert(refreshes == 4 and overrides.F7 == "item:200")
+SetBinding("F6")
+SetBinding("F7")
+local scansBeforeUnbound = itemScans
+SlackHacks.bindBestUseItems()
+assert(itemScans == scansBeforeUnbound and not next(overrides),
+  "Removing all best-item keys must clear old overrides without scanning bags")
+local clearsBeforeUnbound = refreshes
+SlackHacks.bindBestUseItems()
+assert(refreshes == clearsBeforeUnbound and itemScans == scansBeforeUnbound,
+  "Unbound inventory updates must not repeatedly clear override bindings")
+SetBinding("F6", "SLACKHACKS_BEST_HEALING_POTION")
+SetBinding("F7", "SLACKHACKS_BEST_MANA_POTION")
+SlackHacks.bindBestUseItems()
 
 --- Supply the atlas markup needed when Core.lua loads.
 ---@return string
 function CreateAtlasMarkup() return "" end
 local mockFindItems = SlackHacks.findItemsByItemIDs
 assert(loadfile("Core.lua"))()
+do
+  local oldContainer, oldSlots, oldGetInfo = C_Container, NUM_BAG_SLOTS, C_Item.GetItemInfo
+  local lookups = 0
+  NUM_BAG_SLOTS = 0
+  C_Container = {
+    GetContainerNumSlots = function() return 3 end,
+    GetContainerItemInfo = function(_, slot)
+      if slot == 1 then return { itemID = 100, hyperlink = "cached" } end
+      if slot == 2 then return { itemID = 200, hyperlink = "other" } end
+      if slot == 3 then return { itemID = 101, hyperlink = "uncached" } end
+    end,
+  }
+  --- Count item metadata requests for matching items only.
+  ---@param itemLink string Item hyperlink.
+  ---@return string|nil name Available item name.
+  function C_Item.GetItemInfo(itemLink)
+    lookups = lookups + 1
+    if itemLink == "cached" then return "Available" end
+  end
+  local found = SlackHacks.findItemsByItemIDs({ 100, 101 })
+  assert(#found == 1 and found[1].itemID == 100 and lookups == 2,
+    "Item searches must skip unrelated metadata while retaining the existing cache-availability check")
+  C_Container, NUM_BAG_SLOTS, C_Item.GetItemInfo = oldContainer, oldSlots, oldGetInfo
+end
 SlackHacks.findItemsByItemIDs = mockFindItems
 local registeredEvents = {}
 --- Capture addon event subscriptions.
@@ -411,6 +452,6 @@ SlackHacks.Self:OnEnable()
 assert(registeredEvents.UPDATE_BINDINGS)
 SetBinding("F8", "SLACKHACKS_BEST_MANA_POTION")
 SlackHacks.Self:UPDATE_BINDINGS()
-assert(refreshes == 5 and overrides.F8 == "item:200")
+assert(refreshes == 7 and overrides.F8 == "item:200")
 
 print("Embedded binding option tests passed")

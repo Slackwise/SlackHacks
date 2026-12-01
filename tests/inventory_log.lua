@@ -940,6 +940,24 @@ assert(data.entries[1].category == "consumables", "Staging must preserve capture
 assert(data.entries[1].counterparty == "Mail Recipient-Realm",
   "Confirmed mail must retain the recipient submitted with its attachments, not the failed draft")
 
+reset(5)
+do
+  local originalRead, scans = C_Container.GetContainerNumSlots, 0
+  --- Count inventory scans while confirming outgoing and empty transfers.
+  ---@param bag number Bag identifier.
+  ---@return number slots Number of bag slots.
+  function C_Container.GetContainerNumSlots(bag)
+    if bag == 0 then scans = scans + 1 end
+    return originalRead(bag)
+  end
+  log:ConfirmTransfers("Sent", {}, -1)
+  log:ConfirmTransfers("Trade Received", {}, 1)
+  log:ConfirmTransfers("Sent", { { link = link, count = 2 } }, -1, "Recipient")
+  C_Container.GetContainerNumSlots = originalRead
+  check(1, "Sent", 2, -1)
+  assert(scans == 0, "Empty and outgoing confirmed transfers must not rescan the inventory")
+end
+
 -- Open All can start after inbox data arrived before Blizzard showed the mailbox frame.
 reset(5)
 MailFrame = widget()
@@ -1822,7 +1840,17 @@ log:ResetTracking()
 hooks.BuyMerchantItem(1)
 assert(#data.entries == 0, "Requesting a purchase must not record an unconfirmed gain")
 bags[0] = { stack(link, merchantBundle) }
+local originalReadSlots, acquisitionScans = C_Container.GetContainerNumSlots, 0
+--- Count player-bag scans during immediate acquisition reconciliation.
+---@param bag number Bag identifier.
+---@return number slots Number of bag slots.
+function C_Container.GetContainerNumSlots(bag)
+  if bag == 0 then acquisitionScans = acquisitionScans + 1 end
+  return originalReadSlots(bag)
+end
 log:OnAcquiredBagUpdate()
+C_Container.GetContainerNumSlots = originalReadSlots
+assert(acquisitionScans == 1, "A confirmed acquisition must reuse its inventory snapshot")
 check(1, "Purchased", merchantBundle, 1)
 hooks[C_Container].UseContainerItem(0, 1)
 bags[0] = {}

@@ -1,5 +1,18 @@
 # SlackHacks Changelog
 
+## v47
+
+### Inventory
+
+#### InventoryLog
+- Reduced repeated inventory scans when confirming purchases and transfers.
+
+### Keybindings
+- Reduced inventory-update work for best-item keybindings.
+
+### Utilities
+- Disabled loot-container categories no longer trigger inventory scans.
+
 ## v46
 
 ### Inventory

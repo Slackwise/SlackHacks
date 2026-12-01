@@ -57,7 +57,13 @@ function module:ResetLootContainerTracking()
   self.openingLootContainer = nil
   self.lootContainerScanPending = nil
   self.lootContainerCombatCallback = nil
-  self.lootContainerCounts, self.lootContainerSlots = scanLootContainers()
+  self.lootContainerCounts, self.lootContainerSlots = nil, nil
+  for _, category in ipairs(self.LootContainers) do
+    if self.lootContainerSettings[category.key] and (not category.retailOnly or isRetail()) then
+      self.lootContainerCounts, self.lootContainerSlots = scanLootContainers()
+      break
+    end
+  end
   if self.lootContainerFrame then self.lootContainerFrame:Hide() end
 end
 

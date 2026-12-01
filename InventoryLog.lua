@@ -398,7 +398,8 @@ end
 ---@param details table|nil Quest metadata captured with an award.
 function module:ConfirmTransfers(action, items, direction, counterparty, details)
   if not observing or not self:IsLoggingEnabled() then return end
-  local current = readInventory()
+  if not next(items) then return end
+  local current = direction > 0 and readInventory()
   for _, transfer in pairs(items) do
     local identity = itemIdentity(transfer.link)
     local item = direction > 0 and current.items[identity] or snapshot and snapshot.items[identity]
@@ -410,13 +411,14 @@ function module:ConfirmTransfers(action, items, direction, counterparty, details
 end
 
 --- Record confirmed transactions and advance the baseline without logging unmatched changes.
-function module:Reconcile()
+---@param current table|nil Inventory already read by the current acquisition handler.
+function module:Reconcile(current)
   if reconcileTimer then self:CancelTimer(reconcileTimer, true) end
   reconcileTimer = nil
   if not observing or not self:IsLoggingEnabled() then return end
   -- A picked-up/split stack has temporarily left its slot. Wait until it is placed or deleted.
   if GetCursorInfo and GetCursorInfo() == "item" then return end
-  local current = readInventory()
+  current = current or readInventory()
   if snapshot then
     local identities = {}
     for identity in pairs(snapshot.items) do identities[identity] = true end
@@ -482,7 +484,7 @@ function module:OnAcquiredBagUpdate()
       local before, after = snapshot.items[candidate.identity], current.items[candidate.identity]
       -- Leave unrelated updates coalesced so their loot, mail, and equipment notifications can settle.
       if after and after.count > (before and before.count or 0) then
-        self:Reconcile()
+        self:Reconcile(current)
         return
       end
     end

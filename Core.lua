@@ -933,13 +933,15 @@ end
 ---@param array itemIDs - Array of itemIDs
 ---@return ContainerItemInfo[] Array of ContainerItemInfo
 function findItemsByItemIDs(itemIDs)
+  local wanted = {}
+  for _, itemID in ipairs(itemIDs) do wanted[itemID] = true end
   local found = {}
   for bag = 0, NUM_BAG_SLOTS do
     for slot = 0, C_Container.GetContainerNumSlots(bag) do
       local containerItemInfo = C_Container.GetContainerItemInfo(bag, slot)
-      if containerItemInfo then
+      if containerItemInfo and wanted[containerItemInfo.itemID] then
         local itemName = C_Item.GetItemInfo(containerItemInfo.hyperlink)
-        if itemName and tContains(itemIDs, containerItemInfo.itemID) then
+        if itemName then
           table.insert(found, containerItemInfo)
         end
       end

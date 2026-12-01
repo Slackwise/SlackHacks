@@ -154,6 +154,25 @@ local function reset()
   module:ResetLootContainerTracking()
 end
 
+-- With no categories enabled, inventory changes must not schedule background scans.
+do
+  local baselineScans = scans
+  module:SetLootContainerEnabled("clams", false)
+  module:SetLootContainerEnabled("holidayRewards", false)
+  assert(module.lootContainerCounts == nil and not frame.shown)
+  baselineScans = scans
+  put(0, 1, 5523)
+  fire()
+  tick()
+  assert(scans == baselineScans and #opened == 0, "Disabled categories must not scan on inventory changes")
+  module:SetLootContainerEnabled("clams", true)
+  assert(scans == baselineScans + 1 and not frame.shown, "Enabling must baseline existing items without opening them")
+  fire()
+  tick()
+  assert(#opened == 0, "Items present before enabling must remain untouched")
+  module:SetLootContainerEnabled("holidayRewards", true)
+end
+
 -- Bag event bursts defer and coalesce detection; blocked work never polls the full inventory.
 reset()
 mounted = true
