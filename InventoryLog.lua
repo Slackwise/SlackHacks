@@ -38,7 +38,7 @@ end
 local CORRELATION_SECONDS = 5
 local ROW_HEIGHT = 23
 local PAPER_ICON = "Interface\\Icons\\INV_Scroll_03"
-local snapshot, pending, metadataCache = nil, {}, {}
+local snapshot, pending, metadataCache, identityCache = nil, {}, {}, {}
 local auctionRequests = {}
 local merchantOpen, bankOpen, guildBankOpen, tradeOpen = false, false, false, false
 local loot, tradeItems, outgoingMail = {}, {}, {}
@@ -229,8 +229,13 @@ end
 ---@return string|nil identity Item modifiers, or the original non-item link.
 local function itemIdentity(link)
   if not link then return nil end
+  local cache = observing and trackingSources and identityCache
+  if cache and cache[link] then return cache[link] end
   local payload = link:match("|H(item:[^|]+)|h") or link
-  if not payload:match("^item:") then return payload end
+  if not payload:match("^item:") then
+    if cache then cache[link] = payload end
+    return payload
+  end
   local fields = {}
   for field in (payload .. ":"):gmatch("(.-):") do fields[#fields + 1] = field end
   -- With the "item" prefix included, fields 10/11 are link level and viewing specialization.
@@ -245,7 +250,9 @@ local function itemIdentity(link)
     if fields[index] ~= "0" then break end
     fields[index] = nil
   end
-  return table.concat(fields, ":")
+  local identity = table.concat(fields, ":")
+  if cache then cache[link] = identity end
+  return identity
 end
 
 --- Return the stable identity shared by inventory tracking and item flags.
@@ -343,16 +350,20 @@ local function readGuildBank()
 end
 
 --- Read a stable total of bags, equipped items, and uncommitted outgoing attachments.
+---@param captured table|nil Native inventory already read by an acquisition check.
 ---@return table state Totals, bag-slot identities, and visible bank quantities.
-local function readInventory()
+local function readInventory(captured)
   local state = { items = {}, slots = {} }
   local playerBags = {}
   local lastBag = 0
-  for _, bag in ipairs(Self.ListviewBag:GetInventoryBagIDs()) do
+  for _, bag in ipairs(captured and captured.bagIDs or Self.ListviewBag:GetInventoryBagIDs()) do
     lastBag = math.max(lastBag, bag)
     playerBags[bag] = true
-    for slot = 1, C_Container.GetContainerNumSlots(bag) do
-      local info = C_Container.GetContainerItemInfo(bag, slot)
+    local size = captured and captured.bags[bag].size or C_Container.GetContainerNumSlots(bag)
+    for slot = 1, size do
+      local info
+      if captured then info = captured.bags[bag].slots[slot]
+      else info = C_Container.GetContainerItemInfo(bag, slot) end
       if info and info.hyperlink then
         local key = info.hyperlink .. ":" .. tostring(info.isBound)
         local item = metadataCache[key]
@@ -367,15 +378,18 @@ local function readInventory()
   end
   -- Equipped gear and bag containers are still owned; equipping them is not a gain or loss.
   for slot = 1, lastBag + 19 do
-    local link = GetInventoryItemLink and GetInventoryItemLink("player", slot)
+    local equipped = captured and captured.equipment[slot]
+    local link
+    if captured then link = equipped and equipped.link
+    else link = GetInventoryItemLink and GetInventoryItemLink("player", slot) end
     if link then
       local old = snapshot and snapshot.items[itemIdentity(link)]
       addItem(state.items, old or Self.ListviewBag:GetInventoryLogMetadata(nil, nil,
         { hyperlink = link, isBound = true }),
-        GetInventoryItemCount("player", slot))
+        equipped and equipped.count or GetInventoryItemCount("player", slot))
     end
   end
-  local heldMail = attachments("mail")
+  local heldMail = captured and captured.mail or attachments("mail")
   -- Server responses can outlive the visible attachment slots. Keep submitted mail in escrow.
   for identity, item in pairs(outgoingMail) do
     local held = heldMail[identity] and heldMail[identity].count or 0
@@ -385,12 +399,64 @@ local function readInventory()
     addItem(state.items, snapshot and snapshot.items[itemIdentity(item.link)] or item, item.count)
   end
   if tradeOpen then
-    for _, item in pairs(attachments("player")) do
+    for _, item in pairs(captured and captured.trade or attachments("player")) do
       addItem(state.items, snapshot and snapshot.items[itemIdentity(item.link)] or item, item.count)
     end
   end
   state.bank, state.guildBank = readBank(playerBags, lastBag), readGuildBank()
   return state
+end
+
+--- Read candidate quantities cheaply and reuse native bag data if a gain needs reconciliation.
+---@param candidates table Item identities eligible for immediate acquisition checks.
+---@return table|nil captured Inventory data when a candidate gained quantity.
+local function captureAcquisition(candidates)
+  local captured = { bagIDs = Self.ListviewBag:GetInventoryBagIDs(), bags = {}, equipment = {} }
+  local counts, lastBag = {}, 0
+  for identity in pairs(candidates) do counts[identity] = 0 end
+  --- Count only item variants that can confirm a pending acquisition.
+  ---@param link string Item hyperlink.
+  ---@param count number Quantity.
+  local function countCandidate(link, count)
+    local identity = itemIdentity(link)
+    if counts[identity] ~= nil then counts[identity] = counts[identity] + count end
+  end
+  for _, bag in ipairs(captured.bagIDs) do
+    lastBag = math.max(lastBag, bag)
+    local contents = { size = C_Container.GetContainerNumSlots(bag), slots = {} }
+    captured.bags[bag] = contents
+    for slot = 1, contents.size do
+      local info = C_Container.GetContainerItemInfo(bag, slot)
+      if info and info.hyperlink then
+        contents.slots[slot] = info
+        countCandidate(info.hyperlink, info.stackCount)
+      end
+    end
+  end
+  for slot = 1, lastBag + 19 do
+    local link = GetInventoryItemLink and GetInventoryItemLink("player", slot)
+    if link then
+      local count = GetInventoryItemCount("player", slot)
+      captured.equipment[slot] = { link = link, count = count }
+      countCandidate(link, count)
+    end
+  end
+  captured.mail = attachments("mail")
+  for identity in pairs(candidates) do
+    local held = captured.mail[identity]
+    local outgoing = outgoingMail[identity]
+    counts[identity] = counts[identity] + math.max(held and held.count or 0, outgoing and outgoing.count or 0)
+  end
+  if tradeOpen then
+    captured.trade = attachments("player")
+    for identity, item in pairs(captured.trade) do
+      if counts[identity] ~= nil then counts[identity] = counts[identity] + item.count end
+    end
+  end
+  for identity, count in pairs(counts) do
+    local before = snapshot.items[identity]
+    if count > (before and before.count or 0) then return captured end
+  end
 end
 
 --- Remember an action candidate; only a matching inventory delta commits a log entry.
@@ -524,20 +590,18 @@ end
 --- Capture acquisitions before immediate consumption or resale can hide a net-zero delta.
 function module:OnAcquiredBagUpdate()
   if not observing or not trackingSources or not self:IsLoggingEnabled() or not snapshot then return end
-  local current
+  local candidates = {}
   for _, candidate in ipairs(pending) do
     if (candidate.action == "Purchased" or candidate.action == "Auction"
       or (candidate.action == "Mail" and candidate.direction == 1))
       and candidate.remaining > 0 and candidate.expires >= GetTime() then
-      current = current or readInventory()
-      local before, after = snapshot.items[candidate.identity], current.items[candidate.identity]
-      -- Leave unrelated updates coalesced so their loot, mail, and equipment notifications can settle.
-      if after and after.count > (before and before.count or 0) then
-        self:Reconcile(current)
-        return
-      end
+      candidates[candidate.identity] = true
     end
   end
+  if not next(candidates) then return end
+  local captured = captureAcquisition(candidates)
+  -- Leave unrelated updates coalesced so their loot, mail, and equipment notifications can settle.
+  if captured then self:Reconcile(readInventory(captured)) end
 end
 
 --- Establish a fresh baseline without reporting existing possessions.
@@ -546,7 +610,7 @@ function module:ResetTracking()
   if reconcileTimer then self:CancelTimer(reconcileTimer); reconcileTimer = nil end
   self:UnregisterEvent("PLAYER_REGEN_ENABLED")
   lootSourceRetries = {}
-  pending, metadataCache, snapshot, auctionRequests = {}, {}, nil, {}
+  pending, metadataCache, identityCache, snapshot, auctionRequests = {}, {}, {}, nil, {}
   loot, tradeItems, outgoingMail = {}, {}, {}
   inbox = {}
   legacyAuctionLink, legacyAuctionRequest, outgoingMailRecipient = nil, nil, nil
@@ -1209,7 +1273,7 @@ function module:OnDisable()
   -- Blizzard secure hooks cannot be removed; AceHook stops dispatching their observation callbacks.
   self:UnhookAll()
   merchantOpen, bankOpen, guildBankOpen, tradeOpen = false, false, false, false
-  pending, metadataCache, auctionRequests = {}, {}, {}
+  pending, metadataCache, identityCache, auctionRequests = {}, {}, {}, {}
   loot, tradeItems, outgoingMail = {}, {}, {}
   lootSourceRetries, questTitleRequests = {}, {}
   pendingQuestTitles = 0

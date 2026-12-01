@@ -5,11 +5,14 @@
 ### Inventory
 
 #### InventoryLog
-- Reduced repeated inventory scans when confirming purchases and transfers; disabled recording sources no longer scan when all are off.
+- Reduced purchase and transfer tracking work; disabled recording sources no longer scan when all are off.
 - Paused inventory tracking listeners when all recording sources are disabled.
 
+#### ListviewBag
+- Avoided merchant-button inventory scans when no items are marked as junk.
+
 ### Keybindings
-- Reduced inventory-update work for best-item keybindings and stopped listening for bag updates when none are bound.
+- Reduced inventory-update work and unnecessary binding changes for best-item keybindings; bag updates are ignored when none are bound.
 
 ### Utilities
 - Disabled loot-container categories and the disabled Utilities module no longer trigger loot-container scans.

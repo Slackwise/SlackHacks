@@ -314,7 +314,7 @@ SlackHacks.BEST_ITEMS = {
   healing = { BINDING_NAME = "SLACKHACKS_BEST_HEALING_POTION", [100] = 100 },
   mana = { BINDING_NAME = "SLACKHACKS_BEST_MANA_POTION", [200] = 200 },
 }
-local refreshes, overrides, itemScans = 0, {}, 0
+local refreshes, overrides, itemScans, excludedItem = 0, {}, 0, nil
 SlackHacks.Self.itemBindingFrame = {}
 --- Count resets and simulate the update event triggered by changing overrides.
 function ClearOverrideBindings()
@@ -348,7 +348,9 @@ function SlackHacks.findItemsByItemIDs(ids)
   itemScans = itemScans + 1
   local result = {}
   for _, id in ipairs(ids) do
-    if type(id) == "number" then result[#result + 1] = { itemID = id, stackCount = 1 } end
+    if type(id) == "number" and id ~= excludedItem then
+      result[#result + 1] = { itemID = id, stackCount = 1 }
+    end
   end
   return result
 end
@@ -386,6 +388,10 @@ SlackHacks.bindBestUseItems()
 assert(refreshes == 1 and overrides.F6 == "item:100" and itemScans == 1,
   "Unbound best-item actions must not scan bags")
 assert(registeredEvents.BAG_UPDATE_DELAYED, "Bound best-item actions must listen for inventory updates")
+local beforeUnchanged = itemScans
+SlackHacks.bindBestUseItems()
+assert(refreshes == 1 and itemScans == beforeUnchanged + 1 and overrides.F6 == "item:100",
+  "An unrelated bag update must not clear and rebuild unchanged overrides")
 SlackHacks.refreshBestItemBindingsOnChange()
 assert(refreshes == 1)
 SetBinding("F7", "SLACKHACKS_BEST_MANA_POTION")
@@ -471,7 +477,7 @@ assert(registeredEvents.UPDATE_BINDINGS and overrides.F6 == "item:100" and overr
   "Re-enabling must refresh best-item bindings")
 SetBinding("F8", "SLACKHACKS_BEST_MANA_POTION")
 SlackHacks.Self:UPDATE_BINDINGS()
-assert(refreshes == 8 and overrides.F8 == "item:200")
+assert(refreshes == 7 and overrides.F8 == "item:200")
 combat = true
 SetBinding("F6")
 SetBinding("F7")
@@ -488,5 +494,14 @@ assert(registeredEvents.BAG_UPDATE_DELAYED, "Adding a key in combat must restore
 combat = false
 SlackHacks.runAfterCombatActions()
 assert(overrides.F6 == "item:100", "Bound items must refresh after combat")
+local beforeItemChange = refreshes
+excludedItem = 100
+SlackHacks.bindBestUseItems()
+assert(refreshes == beforeItemChange + 1 and not overrides.F6,
+  "Losing the selected item must clear its override")
+excludedItem = nil
+SlackHacks.bindBestUseItems()
+assert(refreshes == beforeItemChange + 2 and overrides.F6 == "item:100",
+  "Regaining the selected item must restore its override")
 
 print("Embedded binding option tests passed")
