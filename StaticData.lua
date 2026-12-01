@@ -81,9 +81,10 @@ AUTO_OPEN_LOOT_CONTAINERS = {
       15874, -- Soft-Shelled Clam.
       24476, -- Jaggal Clam.
       36781, -- Darkwater Clam.
+      44700, -- Brooding Darkwater Clam.
       45909, -- Giant Darkwater Clam.
     },
-    desc = "Includes Small Barnacled, Big-Mouth, Jaggal, and Darkwater Clams.",
+    desc = "Includes Small Barnacled, Big-Mouth, Jaggal, Darkwater, and Brooding Darkwater Clams.",
   },
   {
     key = "fishing", name = "Fishing",
@@ -145,7 +146,9 @@ AUTO_OPEN_LOOT_INTERACTION_EVENTS = {
   LOOT_OPENED = { "loot", true }, LOOT_CLOSED = { "loot", false },
 }
 
-AUTO_OPEN_LOOT_TRACKING_EVENTS = { "BAG_UPDATE_DELAYED", "PLAYER_ENTERING_WORLD", "PLAYER_LEAVING_WORLD" }
+AUTO_OPEN_LOOT_TRACKING_EVENTS = {
+  "BAG_UPDATE_DELAYED", "PLAYER_ENTERING_WORLD", "PLAYER_LEAVING_WORLD", "PLAYER_ALIVE", "PLAYER_UNGHOST",
+}
 AUTO_OPEN_LOOT_BLOCKING_FRAMES = {
   "MerchantFrame", "BankFrame", "GuildBankFrame", "MailFrame", "TradeFrame",
   "AuctionHouseFrame", "AuctionFrame", "ItemInteractionFrame", "ScrappingMachineFrame", "LootFrame",

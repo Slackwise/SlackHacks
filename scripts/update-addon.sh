@@ -162,7 +162,7 @@ invoke_git_pull() {
   local path="$1"
 
   status_info "Starting git pull for '$path'..."
-  git -C "$path" pull --force --ff-only
+  git -C "$path" pull --force
   if [[ $? -ne 0 ]]; then
     fail_and_pause "Failed to pull the latest changes for '$path'. Please resolve any git issues and try again."
   fi

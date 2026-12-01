@@ -7,6 +7,8 @@ local inventory, opened, messages = {}, {}, {}
 local now, combat, mounted, casting, cursor, loot = 0, false, false, false, false, 0
 local enabled, consume = true, true
 local cooldown = 0
+local dead, scans = false, 0
+local afterCombat = {}
 
 --- Supplies the Utilities module.
 ---@return table module
@@ -46,9 +48,12 @@ end
 --- Reports the combat state.
 ---@return boolean combat
 function InCombatLockdown() return combat end
---- Reports a living player.
+--- Reports the player's death state.
 ---@return boolean dead
-function UnitIsDeadOrGhost() return false end
+function UnitIsDeadOrGhost() return dead end
+--- Captures callbacks for the addon's combat-end dispatcher.
+---@param callback function Deferred action.
+function addon.runAfterCombat(callback) afterCombat[#afterCombat + 1] = callback end
 --- Reports the mounted state.
 ---@return boolean mounted
 function IsMounted() return mounted end
@@ -75,7 +80,10 @@ C_Container = {
   --- Supplies carried bag capacity.
   ---@param bag number Bag ID.
   ---@return number slots
-  GetContainerNumSlots = function(bag) return 8 end,
+  GetContainerNumSlots = function(bag)
+    if bag == 0 then scans = scans + 1 end
+    return 8
+  end,
   --- Supplies the current contents of a slot.
   ---@param bag number Bag ID.
   ---@param slot number Slot ID.
@@ -131,14 +139,102 @@ end
 local function tick(seconds)
   seconds = seconds or 0.5
   now = now + seconds
+  if not combat then
+    local callbacks = afterCombat
+    afterCombat = {}
+    for _, callback in ipairs(callbacks) do callback() end
+  end
   if frame.shown then frame.scripts.OnUpdate(frame, seconds) end
 end
 --- Starts an isolated acquisition scenario.
 local function reset()
   inventory, opened, messages = {}, {}, {}
+  dead, afterCombat = false, {}
   combat, mounted, casting, cursor, loot, consume = false, false, false, false, 0, true
   module:ResetLootContainerTracking()
 end
+
+-- Bag event bursts defer and coalesce detection; blocked work never polls the full inventory.
+reset()
+mounted = true
+local baselineScans = scans
+put(0, 1, 5523)
+fire()
+fire()
+fire()
+assert(scans == baselineScans and #opened == 0, "Bag events must not scan or use items inline")
+tick()
+assert(scans == baselineScans + 1 and #opened == 0, "A bag-event burst must produce one deferred scan")
+for _ = 1, 10 do tick() end
+assert(scans == baselineScans + 1, "Blocked work must not repeatedly scan inventory")
+mounted = false
+tick()
+tick()
+assert(#opened == 1 and not frame.shown)
+
+-- Combat queues exactly one callback, with no scanning until the deferred action resumes.
+reset()
+combat = true
+put(0, 1, 5523, 2)
+baselineScans = scans
+fire()
+tick()
+assert(#afterCombat == 1 and #opened == 0 and not frame.shown and scans == baselineScans)
+fire()
+fire()
+tick(10)
+assert(#afterCombat == 1 and scans == baselineScans, "Combat must coalesce both callbacks and scans")
+combat = false
+tick()
+tick()
+tick()
+assert(#opened == 2 and not frame.shown)
+
+-- A cached locked slot is checked again without requiring another full scan.
+reset()
+put(0, 1, 5523, 1, true)
+fire()
+tick()
+baselineScans = scans
+inventory[0][1].isLocked = false
+tick()
+assert(#opened == 1 and scans == baselineScans, "Unlocking must not require another full scan")
+tick()
+assert(not frame.shown)
+
+-- Resurrection, including return from ghost form, resumes without mistaking old clams for acquisitions.
+for _, event in ipairs({ "PLAYER_ALIVE", "PLAYER_UNGHOST" }) do
+  reset()
+  put(0, 1, 5523, 3)
+  module:ResetLootContainerTracking()
+  dead = true
+  put(0, 1, 5523, 4)
+  fire()
+  baselineScans = scans
+  tick()
+  tick(10)
+  assert(#opened == 0 and not frame.shown and scans == baselineScans)
+  dead = false
+  fire(event)
+  assert(#opened == 0, "Resurrection handlers must defer item use")
+  tick()
+  tick()
+  assert(#opened == 1 and inventory[0][1].stackCount == 3 and not frame.shown)
+end
+
+-- Resetting tracking invalidates combat callbacks from a previous session.
+reset()
+combat = true
+put(0, 1, 5523)
+fire()
+tick()
+local staleCallback = assert(afterCombat[1])
+module:ResetLootContainerTracking()
+combat = false
+staleCallback()
+tick()
+assert(#opened == 0 and not frame.shown)
+reset()
 
 -- Login, option changes, sorting, splitting, and merging must not open old inventory.
 put(0, 1, 5523, 5)
@@ -328,6 +424,24 @@ loot = 0
 tick(6)
 tick()
 assert(#opened == 1 and #messages == 1 and not frame.shown)
+
+-- Combat and death pause an in-flight use deadline instead of causing an immediate false timeout.
+for _, pause in ipairs({ "combat", "death" }) do
+  reset()
+  consume = false
+  put(0, 1, 5523)
+  fire()
+  tick()
+  combat, dead = pause == "combat", pause == "death"
+  tick()
+  tick(10)
+  combat, dead = false, false
+  if pause == "death" then fire("PLAYER_UNGHOST") end
+  tick()
+  assert(#messages == 0 and #opened == 1, "Paused item use must retain its confirmation window")
+  tick(6)
+  assert(#messages == 1 and #opened == 1 and not frame.shown)
+end
 
 -- Sold or removed pending items, disabled settings, world transitions, and profile switches cancel stale work.
 reset()

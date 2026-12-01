@@ -1150,6 +1150,46 @@ retail = true
 print("Listview bag filter tests passed")
 
 local module = SlackHacks.ListviewBag
+do
+  local hide = upvalue(module.ToggleListviewBag, "hideDefaultBags")
+  local show = upvalue(module.OnNativeBagOpen, "showDefaultBags")
+  local parents = { {}, {} }
+  local native = {}
+  for index = 1, 2 do
+    local nativeFrame = { parent = parents[index], changes = 0 }
+    --- Return the native frame's current parent.
+    ---@return table parent Current parent.
+    function nativeFrame:GetParent() return self.parent end
+    --- Record native frame reparenting.
+    ---@param parent table New parent.
+    function nativeFrame:SetParent(parent) self.parent, self.changes = parent, self.changes + 1 end
+    native[index] = nativeFrame
+  end
+  local scans = 0
+  --- Count native frame discoveries during suppression.
+  ---@param callback function Receives each mocked native frame.
+  local original = upvalue(hide, "forEachDefaultBagFrame", function(callback)
+    scans = scans + 1
+    for _, nativeFrame in ipairs(native) do callback(nativeFrame) end
+  end)
+  show()
+  show()
+  assert(scans == 0, "Restoring unmodified native bags must not scan global variables")
+  hide()
+  hide()
+  assert(scans == 2 and native[1].parent ~= parents[1] and native[1].changes == 1,
+    "Suppression must find native frames without overwriting their original parents")
+  local wasEnabled = profile.enabled
+  profile.enabled = true
+  module:OnNativeBagOpen()
+  module:OnNativeBagOpen()
+  show()
+  profile.enabled = wasEnabled
+  assert(scans == 2 and native[1].parent == parents[1] and native[2].parent == parents[2]
+    and native[1].changes == 2 and native[2].changes == 2,
+    "Repeated native-open events must restore suppressed frames once without global scans")
+  upvalue(hide, "forEachDefaultBagFrame", original)
+end
 local bagFrame = { shown = true }
 --- Report whether the mocked bag is open.
 ---@return boolean shown

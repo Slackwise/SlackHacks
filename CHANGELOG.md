@@ -1,5 +1,16 @@
 # SlackHacks Changelog
 
+## v46
+
+### Inventory
+
+#### ListviewBag
+- Reduced addon work when opening Blizzard's bags.
+
+### Utilities
+- Newly acquired clams and other enabled loot containers now wait until combat ends or you resurrect, with deferred bag scans instead of repeated scans while waiting.
+- Auto-Open Clams now includes Brooding Darkwater Clams.
+
 ## v45
 
 ### Inventory
