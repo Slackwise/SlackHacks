@@ -4793,6 +4793,8 @@ end
 -- Toggling the list view vs. the default bag windows
 --=====================================================================
 
+--- Visit native bag frames, including frames Blizzard creates after addon initialization.
+---@param callback function Receives each native bag frame.
 local function forEachDefaultBagFrame(callback)
   for name, obj in pairs(_G) do
     if type(name) == "string" and type(obj) == "table" and obj.IsShown
@@ -4811,26 +4813,25 @@ suppressedBagsParent:SetAllPoints()
 suppressedBagsParent:Hide()
 local originalBagParents = {}
 
-local function setDefaultBagsSuppressed(suppressed)
+--- Hide native bag frames without invoking Blizzard's protected bag functions.
+local function hideDefaultBags()
+  --- Preserve the parent of each native frame before suppressing it.
+  ---@param defaultFrame table Native bag frame.
   forEachDefaultBagFrame(function(defaultFrame)
-    if suppressed then
-      if defaultFrame:GetParent() ~= suppressedBagsParent then
-        originalBagParents[defaultFrame] = defaultFrame:GetParent()
-        defaultFrame:SetParent(suppressedBagsParent)
-      end
-    elseif originalBagParents[defaultFrame] then
-      defaultFrame:SetParent(originalBagParents[defaultFrame])
-      originalBagParents[defaultFrame] = nil
+    if defaultFrame:GetParent() ~= suppressedBagsParent then
+      originalBagParents[defaultFrame] = defaultFrame:GetParent()
+      defaultFrame:SetParent(suppressedBagsParent)
     end
   end)
 end
 
-local function hideDefaultBags()
-  setDefaultBagsSuppressed(true)
-end
-
+--- Restore only frames previously hidden by this module.
 local function showDefaultBags()
-  setDefaultBagsSuppressed(false)
+  -- BAG_OPEN can fire once per bag; searching all globals on every event stalls native opens.
+  for defaultFrame, parent in pairs(originalBagParents) do
+    defaultFrame:SetParent(parent)
+    originalBagParents[defaultFrame] = nil
+  end
 end
 
 local openingDefaultBags = false

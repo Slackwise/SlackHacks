@@ -1,5 +1,12 @@
 # SlackHacks Changelog
 
+## v46
+
+### Inventory
+
+#### ListviewBag
+- Reduced addon work when opening Blizzard's bags.
+
 ## v45
 
 ### Inventory
