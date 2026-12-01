@@ -1,5 +1,10 @@
 # SlackHacks Changelog
 
+## v48
+
+### Changes
+- Further performance improvements, in this case for bag scans when vendoring.
+
 ## v47
 
 ### Inventory
