@@ -12,12 +12,15 @@
 - Otherwise try to use Ace3 libraries/features.
 - We want to look as native as possible.
 - We want to use as little custom code/widgets as possible.
+- Don't introduce timers without asking me first.
+- Don't subscribe to frequent events without asking me first.
+- Always consider if any event handler might cause stuttering / frame drops. If so, defer the heavy work if possible.
 
 ## Ace3 configuration and saved data
 
 - Before changing Ace3/AceDB defaults, options, profiles, or the saved-variable data shape, check the impact on existing user configurations.
 - Always make sure an Ace3 module can be toggled on/off and encapsulates its behaviors, event subscriptions, public variable changes, and has rollbacks for all its changes.
-- When a saved-config data change requires migration, update `CONFIG_VERSION` and add the corresponding version transition to `CONFIG_MIGRATIONS` in `Init.lua`, and map the new config version to the addon release it will ship in via `CONFIG_VERSION_RELEASES`. Bump `CONFIG_VERSION` at most once per release: if `CONFIG_VERSION_RELEASES[CONFIG_VERSION]` is already the upcoming (unreleased) addon version, extend that migration instead of adding another. Preserve existing user settings where possible, and verify the migration path for older saved data. To confirm when the last release was, look for the previous release's git tag or a commit message mentioning it.
+- When a saved-config data change requires migration, update `CONFIG_VERSION` and add the corresponding version transition to `CONFIG_MIGRATIONS` in `Init.lua`, and map the new config version to the addon release it will ship in via `CONFIG_VERSION_RELEASES`. Bump `CONFIG_VERSION` at most once per release: if `CONFIG_VERSION_RELEASES[CONFIG_VERSION]` is already the upcoming (unreleased) addon version, extend that migration instead of adding another. Preserve existing user settings where possible, and verify the migration path for older saved data. To confirm when the last release was, look for the previous release's git tag or a commit message mentioning it. Confirm with me if you want to implement a migration. (We don't need migrations if the feature we're working on hasn't even shipped yet, but check with me.)
 
 ## Updating the addon for release
 
