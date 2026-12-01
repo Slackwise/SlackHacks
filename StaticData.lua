@@ -81,9 +81,10 @@ AUTO_OPEN_LOOT_CONTAINERS = {
       15874, -- Soft-Shelled Clam.
       24476, -- Jaggal Clam.
       36781, -- Darkwater Clam.
+      44700, -- Brooding Darkwater Clam.
       45909, -- Giant Darkwater Clam.
     },
-    desc = "Includes Small Barnacled, Big-Mouth, Jaggal, and Darkwater Clams.",
+    desc = "Includes Small Barnacled, Big-Mouth, Jaggal, Darkwater, and Brooding Darkwater Clams.",
   },
   {
     key = "fishing", name = "Fishing",
