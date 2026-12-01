@@ -57,8 +57,30 @@ function module:ResetLootContainerTracking()
   self.openingLootContainer = nil
   self.lootContainerScanPending = nil
   self.lootContainerCombatCallback = nil
-  self.lootContainerCounts, self.lootContainerSlots = scanLootContainers()
-  if self.lootContainerFrame then self.lootContainerFrame:Hide() end
+  self.lootContainerCounts, self.lootContainerSlots = nil, nil
+  if self:IsEnabled() then
+    for _, category in ipairs(self.LootContainers) do
+      if self.lootContainerSettings[category.key] and (not category.retailOnly or isRetail()) then
+        self.lootContainerCounts, self.lootContainerSlots = scanLootContainers()
+        break
+      end
+    end
+  end
+  local frame = self.lootContainerFrame
+  if frame then
+    frame:Hide()
+    local active = self.lootContainerCounts ~= nil
+    if active ~= (self.lootContainerEventsRegistered == true) then
+      self.lootContainerInteractions = {}
+      if active then
+        for _, event in ipairs(AUTO_OPEN_LOOT_TRACKING_EVENTS) do frame:RegisterEvent(event) end
+        for event in pairs(AUTO_OPEN_LOOT_INTERACTION_EVENTS) do frame:RegisterEvent(event) end
+      else
+        frame:UnregisterAllEvents()
+      end
+      self.lootContainerEventsRegistered = active
+    end
+  end
 end
 
 --- Changes one opt-in preference without retroactively opening existing containers.
@@ -72,6 +94,7 @@ end
 --- Queues only positive item-count changes and reconciles containers removed or opened since the last scan.
 ---@return table|nil slots Container locations, or nil while dragging an item.
 function module:ScanNewLootContainers()
+  if not self:IsEnabled() or not self.lootContainerCounts then return end
   -- Picking up an existing stack can temporarily remove it from bag counts until the cursor is cleared.
   if GetCursorInfo() then return end
   local counts, slots = scanLootContainers()
@@ -212,6 +235,7 @@ function module:EnableLootContainerTracking()
     ---@param frame table Inventory event frame.
     ---@param event string Inventory or world-transition event.
     self.lootContainerFrame:SetScript("OnEvent", function(frame, event)
+      if not self:IsEnabled() then return end
       local interaction = AUTO_OPEN_LOOT_INTERACTION_EVENTS[event]
       if interaction then
         self.lootContainerInteractions[interaction[1]] = interaction[2] or nil
@@ -235,12 +259,6 @@ function module:EnableLootContainerTracking()
   end
   self.lootContainerInteractions = {}
   self:ResetLootContainerTracking()
-  for _, event in ipairs(AUTO_OPEN_LOOT_TRACKING_EVENTS) do
-    self.lootContainerFrame:RegisterEvent(event)
-  end
-  for event in pairs(AUTO_OPEN_LOOT_INTERACTION_EVENTS) do
-    self.lootContainerFrame:RegisterEvent(event)
-  end
 end
 
 --- Reports whether the client supports native user waypoints.
@@ -493,6 +511,11 @@ function module:ApplyAll()
   if self.lootContainerFrame and self.lootContainerSettings ~= db.profile.utilities.autoOpenLootContainers then
     self:ResetLootContainerTracking()
   end
+  if self:IsEnabled() and (db.profile.utilities.tomtomWayCommand or db.profile.utilities.addIconPickerSearch) then
+    self:RegisterEvent("ADDON_LOADED", "ApplyAll")
+  else
+    self:UnregisterEvent("ADDON_LOADED")
+  end
   local claimed = wayCommandClaimed()
   local listen = self:IsEnabled() and db.profile.utilities.tomtomWayCommand
     and self:SupportsWaypoints() and not claimed
@@ -519,7 +542,6 @@ end
 
 --- Starts utility listeners and inventory tracking, yielding /way if another addon claims it.
 function module:OnEnable()
-  self:RegisterEvent("ADDON_LOADED", "ApplyAll")
   self:ApplyAll()
   self:EnableInteractableNodeHighlights()
   self:EnableLootContainerTracking()
@@ -529,9 +551,9 @@ end
 function module:OnDisable()
   self:UnregisterAllEvents()
   if self.lootContainerFrame then
-    self.lootContainerFrame:UnregisterAllEvents()
     self:ResetLootContainerTracking()
   end
+  self:DisableInteractableNodeHighlights()
   if commandRegistered then
     if SlashCmdList.ACECONSOLE_WAY == commandHandler then self:UnregisterChatCommand("way") end
     commandRegistered = false
@@ -697,7 +719,14 @@ function module:SetLootSparklesEnabled(enabled)
   if not isForever() or not nodeSettings then return end
   nodeSettings.lootSparkles = enabled == true
   if nodeSettings.lootSparkles then nativeLootEffectWasEnabled = true end
-  applyLootSparkles()
+  if self:IsEnabled() then applyLootSparkles() end
+end
+
+--- Stop pending sparkle work and restore node-nameplate settings on module shutdown.
+function module:DisableInteractableNodeHighlights()
+  applyAt, applyAfterCombat = nil, false
+  if self.applyTimer then self.applyTimer:Hide() end
+  self:DisableNodeNameplates()
 end
 
 --- Reports whether the client exposes the in-world objective navigation CVar.
@@ -723,6 +752,7 @@ function module:ApplyInteractableNodeHighlights()
   if not isForever() then return end
   nodeSettings = normalizeNodeSettings(Self.db.profile.utilities)
   nodeNameplateSettings = nodeSettings.nameplates
+  if not self:IsEnabled() then return end
   if nodeSettings.lootSparkles then nativeLootEffectWasEnabled = true end
   self:InitializeNodeNameplates(nodeNameplateSettings, Self.db.global)
   applyLootSparkles()
@@ -760,6 +790,7 @@ end
 function module:SetNodeNameplateOption(key, enabled)
   if not isForever() or not nodeNameplateSettings then return end
   nodeNameplateSettings[key] = enabled == true
+  if not self:IsEnabled() then return end
   self:RefreshNodeNameplates(nodeNameplateSettings[key])
   self:UpdateNodeNameplatePoller()
 end
@@ -1232,11 +1263,21 @@ end
 
 --- Enables the periodic node-nameplate poller only outside combat and rested areas.
 function module:UpdateNodeNameplatePoller()
+  self:UpdateNodeNameplateEvents()
   if module.nodeNameplatePoller then
     module.nodeNameplatePoller:SetShown(
-      isForever() and hasActiveNodeNameplateCategory() and not InCombatLockdown() and not IsResting()
+      self:IsEnabled() and isForever() and hasActiveNodeNameplateCategory()
+        and not InCombatLockdown() and not IsResting()
     )
   end
+end
+
+--- Restore node settings and stop event-driven work when Utilities is disabled.
+function module:DisableNodeNameplates()
+  if not isForever() then return end
+  clearNodeNameplateLabel()
+  restoreNodeNameplates()
+  self:UpdateNodeNameplatePoller()
 end
 
 --- Installs node-nameplate settings, saved CVar storage, and cursor texture lookups.
@@ -1279,7 +1320,7 @@ local function handleCombatEnd()
     restoreNodeNameplates()
   end
   pendingNodeNameplateCVars, pendingNodeNameplateForce = nil, false
-  module:EvaluateNodeNameplate()
+  if module:IsEnabled() and hasActiveNodeNameplateCategory() then module:EvaluateNodeNameplate() end
 end
 
 --- Marks quest objective text stale after the quest log changes.
@@ -1326,20 +1367,45 @@ local function registerTargetEvent(event)
   pcall(nodeNameplateEvents.RegisterEvent, nodeNameplateEvents, event)
 end
 
-if isForever() then
-  for _, event in ipairs({
-    "PLAYER_LOGIN",
-    "PLAYER_ENTERING_WORLD",
-    "VARIABLES_LOADED",
-    "PLAYER_REGEN_DISABLED",
-    "PLAYER_REGEN_ENABLED",
-    "PLAYER_UPDATE_RESTING",
-    "NAME_PLATE_UNIT_ADDED",
-    "NAME_PLATE_UNIT_REMOVED",
-    "PLAYER_SOFT_INTERACT_CHANGED",
-    "QUEST_LOG_UPDATE"
-  }) do
-    registerTargetEvent(event)
+local nodeNameplateTracking = false
+local nodeNameplateRestoreTracking = false
+
+--- Subscribe only while node nameplates are active or a combat-deferred restore is pending.
+function module:UpdateNodeNameplateEvents()
+  local active = self:IsEnabled() and isForever() and hasActiveNodeNameplateCategory()
+  local restoring = isForever() and pendingNodeNameplateCVars == "restore"
+  if active == nodeNameplateTracking and restoring == nodeNameplateRestoreTracking then return end
+  nodeNameplateEvents:UnregisterAllEvents()
+  nodeNameplateTracking, nodeNameplateRestoreTracking = active, restoring
+  for unit in pairs(visibleNameplates) do visibleNameplates[unit] = nil end
+  if active then
+    objectivesNeedRefresh = true
+    -- Plates already visible before subscription will not emit another added event.
+    local plates = C_NamePlate and safeCall(C_NamePlate.GetNamePlates)
+    if type(plates) == "table" then
+      for _, plate in ipairs(plates) do
+        local unit = plate.namePlateUnitToken
+        if type(unit) == "string" and not isSecret(unit) then visibleNameplates[unit] = true end
+      end
+    end
+    for _, event in ipairs({
+      "PLAYER_LOGIN",
+      "PLAYER_ENTERING_WORLD",
+      "VARIABLES_LOADED",
+      "PLAYER_REGEN_DISABLED",
+      "PLAYER_REGEN_ENABLED",
+      "PLAYER_UPDATE_RESTING",
+      "NAME_PLATE_UNIT_ADDED",
+      "NAME_PLATE_UNIT_REMOVED",
+      "PLAYER_SOFT_INTERACT_CHANGED",
+      "QUEST_LOG_UPDATE"
+    }) do
+      registerTargetEvent(event)
+    end
+    self:EvaluateNodeNameplate()
+  elseif restoring then
+    -- The saved CVars must still be restored after combat even if the option or module was disabled.
+    registerTargetEvent("PLAYER_REGEN_ENABLED")
   end
 end
 

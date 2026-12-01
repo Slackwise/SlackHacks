@@ -555,6 +555,16 @@ end
 
 local lastBestItemBindingKeys
 local bestItemRefreshPending = false
+local bestItemBindingsActive = false
+local bestItemBagUpdates = false
+
+--- Stop inventory updates when the parent addon is disabled.
+function stopBestItemBagUpdates()
+  if bestItemBagUpdates then
+    Self:UnregisterEvent("BAG_UPDATE_DELAYED")
+    bestItemBagUpdates = false
+  end
+end
 
 --- Captures all saved best-item keys so override-binding events do not cause a refresh loop.
 ---@return string signature
@@ -576,30 +586,60 @@ end
 
 --- Rebuilds the best-item override bindings for the current bags and saved keys.
 function bindBestUseItems()
+  local bound = {}
+  for _, itemMap in pairs(BEST_ITEMS) do
+    -- Unbound actions cannot use an item, so avoid scanning every bag for them.
+    if GetBindingKey(itemMap.BINDING_NAME) then bound[#bound + 1] = itemMap end
+  end
+  if #bound > 0 and not bestItemBagUpdates then
+    Self:RegisterEvent("BAG_UPDATE_DELAYED")
+    bestItemBagUpdates = true
+  elseif #bound == 0 then
+    stopBestItemBagUpdates()
+  end
   if InCombatLockdown() then
     if not bestItemRefreshPending then
       bestItemRefreshPending = true
       --- Coalesce bag and binding events until protected overrides can be changed.
       runAfterCombat(function()
         bestItemRefreshPending = false
-        bindBestUseItems()
+        if Self:IsEnabled() then bindBestUseItems() end
       end)
     end
     return
   end
 
   lastBestItemBindingKeys = bestItemBindingSignature()
+  if #bound == 0 and not bestItemBindingsActive then return end
+  bestItemBindingsActive = #bound > 0
   ClearOverrideBindings(Self.itemBindingFrame)
-
-  for itemType, itemMap in pairs(BEST_ITEMS) do
-    -- log("Binding " .. getBindingDescription(itemMap.BINDING_NAME) .. "...")
-    bindBestUseItem(itemMap)
+  if #bound > 0 then
+    local itemIDs, seen = {}, {}
+    for _, itemMap in ipairs(bound) do
+      for itemID in pairs(itemMap) do
+        if type(itemID) == "number" and not seen[itemID] then
+          seen[itemID] = true
+          itemIDs[#itemIDs + 1] = itemID
+        end
+      end
+    end
+    -- Each bound category shares one bag scan, including items used by multiple categories.
+    local available = findItemsByItemIDs(itemIDs)
+    for _, itemMap in ipairs(bound) do bindBestUseItem(itemMap, available) end
   end
 end
 
-function bindBestUseItem(bestItemMap)
-  -- Find all matching items in bags:
-  local containerItemInfos = findItemsByItemIDs(keys(bestItemMap))
+--- Select and bind the strongest available item for an action with a configured key.
+---@param bestItemMap table Item strengths and the native binding action.
+---@param available table|nil Items already found by a shared bag scan.
+function bindBestUseItem(bestItemMap, available)
+  local containerItemInfos = available or findItemsByItemIDs(keys(bestItemMap))
+  if available then
+    containerItemInfos = {}
+    for _, info in ipairs(available) do
+      if bestItemMap[info.itemID] ~= nil then containerItemInfos[#containerItemInfos + 1] = info end
+    end
+  end
   if isDebugging() and containerItemInfos then
     -- log(getBindingDescription(bestItemMap.BINDING_NAME) .. ": found items:")
     for i, item in ipairs(containerItemInfos) do

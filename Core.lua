@@ -82,8 +82,8 @@ function Self:OnEnable()
   self:RegisterEvent("PLAYER_REGEN_ENABLED")
   -- self:RegisterEvent("PLAYER_REGEN_DISABLED")
   self:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED")
-  self:RegisterEvent("BAG_UPDATE_DELAYED")
   self:RegisterEvent("UPDATE_BINDINGS")
+  bindBestUseItems()
   updateNameplateCastEventRegistration()
   initBagsFrameHiding()
   -- self:RegisterEvent("VIGNETTE_MINIMAP_UPDATED")
@@ -91,6 +91,7 @@ end
 
 function Self:OnDisable()
   merchantVisit = merchantVisit + 1
+  stopBestItemBagUpdates()
   setNameplateCastEventRegistration(false)
   resetNameplateCastLift()
 end
@@ -933,13 +934,15 @@ end
 ---@param array itemIDs - Array of itemIDs
 ---@return ContainerItemInfo[] Array of ContainerItemInfo
 function findItemsByItemIDs(itemIDs)
+  local wanted = {}
+  for _, itemID in ipairs(itemIDs) do wanted[itemID] = true end
   local found = {}
   for bag = 0, NUM_BAG_SLOTS do
     for slot = 0, C_Container.GetContainerNumSlots(bag) do
       local containerItemInfo = C_Container.GetContainerItemInfo(bag, slot)
-      if containerItemInfo then
+      if containerItemInfo and wanted[containerItemInfo.itemID] then
         local itemName = C_Item.GetItemInfo(containerItemInfo.hyperlink)
-        if itemName and tContains(itemIDs, containerItemInfo.itemID) then
+        if itemName then
           table.insert(found, containerItemInfo)
         end
       end
