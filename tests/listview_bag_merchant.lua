@@ -146,6 +146,30 @@ module:MERCHANT_SHOW()
 hookMerchant()
 assert(MerchantSellAllJunkButton.enabled and not MerchantSellAllJunkButton.Icon.desaturated,
   "Marked items must enable the button without native junk")
+do
+  local trash, once, readSlots, scans = profile.trashItems, profile.trashItemsOnce, C_Container.GetContainerNumSlots, 0
+  profile.trashItems, profile.trashItemsOnce = {}, {}
+  --- Count inventory scans when the merchant button has no marked items to find.
+  ---@param bag number Bag identifier.
+  ---@return number slots Bag capacity.
+  function C_Container.GetContainerNumSlots(bag)
+    scans = scans + 1
+    return readSlots(bag)
+  end
+  updateButton()
+  assert(scans == 0 and not MerchantSellAllJunkButton.enabled,
+    "With no junk flags, updating the button must not scan bags")
+  nativeJunk = 1
+  updateButton()
+  assert(scans == 0 and MerchantSellAllJunkButton.enabled, "Native junk must still enable the button")
+  nativeJunk = 0
+  local junk = upvalue(upvalue(visitSlots, "isTrashItem"), "junk")
+  profile.trashItemsOnce[junk.variantKey("Marked", 1, 10, nil)] = { link = "Marked" }
+  updateButton()
+  assert(scans > 0 and MerchantSellAllJunkButton.enabled, "One-time junk marks must still enable the button")
+  profile.trashItems, profile.trashItemsOnce, C_Container.GetContainerNumSlots = trash, once, readSlots
+  updateButton()
+end
 MerchantFrame_Update()
 assert(MerchantSellAllJunkButton.enabled, "Blizzard's updates must retain marked-item availability")
 assert(#actions == 0, "Opening or cancelling confirmation must not sell anything")

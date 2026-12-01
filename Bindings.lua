@@ -557,6 +557,8 @@ local lastBestItemBindingKeys
 local bestItemRefreshPending = false
 local bestItemBindingsActive = false
 local bestItemBagUpdates = false
+local bestItemOverrides = {}
+local selectBestUseItem
 
 --- Stop inventory updates when the parent addon is disabled.
 function stopBestItemBagUpdates()
@@ -612,7 +614,7 @@ function bindBestUseItems()
   lastBestItemBindingKeys = bestItemBindingSignature()
   if #bound == 0 and not bestItemBindingsActive then return end
   bestItemBindingsActive = #bound > 0
-  ClearOverrideBindings(Self.itemBindingFrame)
+  local desired = {}
   if #bound > 0 then
     local itemIDs, seen = {}, {}
     for _, itemMap in ipairs(bound) do
@@ -625,20 +627,37 @@ function bindBestUseItems()
     end
     -- Each bound category shares one bag scan, including items used by multiple categories.
     local available = findItemsByItemIDs(itemIDs)
-    for _, itemMap in ipairs(bound) do bindBestUseItem(itemMap, available) end
+    for _, itemMap in ipairs(bound) do
+      local itemID = selectBestUseItem(itemMap, available)
+      if itemID then
+        for _, key in ipairs({ GetBindingKey(itemMap.BINDING_NAME) }) do desired[key] = "item:" .. itemID end
+      end
+    end
+  end
+  local changed = false
+  for key, item in pairs(desired) do
+    if bestItemOverrides[key] ~= item then changed = true; break end
+  end
+  if not changed then
+    for key in pairs(bestItemOverrides) do
+      if not desired[key] then changed = true; break end
+    end
+  end
+  if changed then
+    bestItemOverrides = desired
+    ClearOverrideBindings(Self.itemBindingFrame)
+    for key, item in pairs(desired) do SetOverrideBindingItem(Self.itemBindingFrame, true, key, item) end
   end
 end
 
---- Select and bind the strongest available item for an action with a configured key.
+--- Select the strongest available item for an action with a configured key.
 ---@param bestItemMap table Item strengths and the native binding action.
----@param available table|nil Items already found by a shared bag scan.
-function bindBestUseItem(bestItemMap, available)
-  local containerItemInfos = available or findItemsByItemIDs(keys(bestItemMap))
-  if available then
-    containerItemInfos = {}
-    for _, info in ipairs(available) do
-      if bestItemMap[info.itemID] ~= nil then containerItemInfos[#containerItemInfos + 1] = info end
-    end
+---@param available table Items already found by a shared bag scan.
+---@return number|nil itemID Selected item, if available.
+selectBestUseItem = function(bestItemMap, available)
+  local containerItemInfos = {}
+  for _, info in ipairs(available) do
+    if bestItemMap[info.itemID] ~= nil then containerItemInfos[#containerItemInfos + 1] = info end
   end
   if isDebugging() and containerItemInfos then
     -- log(getBindingDescription(bestItemMap.BINDING_NAME) .. ": found items:")
@@ -673,16 +692,7 @@ function bindBestUseItem(bestItemMap, available)
     end
     log("Best found smallest stack itemID: " .. bestItemID)
 
-    -- Bind the item directly:
-    if bestItemID then
-      local desiredBindingKeys = { GetBindingKey(bestItemMap.BINDING_NAME) }
-      if #desiredBindingKeys > 0 then
-        for i, key in ipairs(desiredBindingKeys) do
-          log("Binding ID " .. bestItemID .. " " .. C_Item.GetItemNameByID(bestItemID) .. " to " .. key)
-          SetOverrideBindingItem(Self.itemBindingFrame, true, key, "item:" .. bestItemID)
-        end
-      end
-    end
+    return bestItemID
   end
 end
 

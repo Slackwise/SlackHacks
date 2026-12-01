@@ -5536,7 +5536,9 @@ updateMerchantJunkButton = function()
   if junk.deferInteractionWork then return end
   if not merchantOpen or not isModuleEnabled() or not _G.MerchantSellAllJunkButton
     or not C_MerchantFrame or not C_MerchantFrame.GetNumJunkItems then return end
-  local hasItems = C_MerchantFrame.GetNumJunkItems() > 0 or forEachSellableTrashSlot() > 0
+  local bag = settings()
+  local hasItems = C_MerchantFrame.GetNumJunkItems() > 0
+    or (next(bag.trashItems) ~= nil or next(bag.trashItemsOnce) ~= nil) and forEachSellableTrashSlot() > 0
   MerchantSellAllJunkButton.Icon:SetDesaturated(not hasItems)
   MerchantSellAllJunkButton:SetEnabled(hasItems)
 end

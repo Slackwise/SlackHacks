@@ -1325,7 +1325,7 @@ BINDINGS = {
       {"SHIFT-C",       "Freezing Trap"},
       {"CTRL-C",        "Freezing Trap"},
       {"CTRL-SHIFT-C",  "Explosive Trap"},
-      {"ALT-CTRL-C",    {"VOLLEY_TARGET", "/cast [@player] !Volley"}},
+      {"ALT-CTRL-C",    {"VOLLEY_SELF", "/cast [@player] !Volley"}},
       {"V",             "MONKEY", BT.MACRO},
       {"SHIFT-Z",       "Aspect of the Pack"},
       {"CTRL-Z",        {"FEIGN", "/cast !Feign Death"}},

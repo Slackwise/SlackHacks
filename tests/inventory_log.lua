@@ -1900,6 +1900,73 @@ assert(#data.entries == 0, "A transaction for one variant must not record an unm
 
 reset(5)
 MerchantFrame:Show()
+do
+  local originalGmatch, parses = string.gmatch, 0
+  --- Count variant-link parsing during repeated purchase checks.
+  ---@param text string Link payload.
+  ---@param pattern string Match pattern.
+  ---@return function iterator Native iterator.
+  function string.gmatch(text, pattern)
+    if pattern == "(.-):" then parses = parses + 1 end
+    return originalGmatch(text, pattern)
+  end
+  hooks.BuyMerchantItem(1, 1)
+  log:OnAcquiredBagUpdate()
+  string.gmatch = originalGmatch
+  assert(parses == 0 and #data.entries == 0,
+    "Repeated unconfirmed purchase checks must reuse cached variant identities")
+end
+reset(5)
+MerchantFrame:Show()
+do
+  local bagModule = SlackHacks.ListviewBag
+  local getMetadata, lookups = bagModule.GetInventoryLogMetadata, 0
+  --- Count full-snapshot metadata lookups during unconfirmed purchase checks.
+  ---@param ... any Native slot and item arguments.
+  ---@return table item Inventory metadata.
+  function bagModule:GetInventoryLogMetadata(...)
+    lookups = lookups + 1
+    return getMetadata(self, ...)
+  end
+  bags[0][2] = stack(other, 2)
+  hooks.BuyMerchantItem(1, 1)
+  log:OnAcquiredBagUpdate()
+  assert(lookups == 0 and #data.entries == 0,
+    "Unconfirmed purchases must not rebuild metadata for unrelated inventory changes")
+  bags[0][1].stackCount = 6
+  log:OnAcquiredBagUpdate()
+  assert(lookups > 0, "A confirmed purchase must still reconcile the complete inventory")
+  check(1, "Purchased", 1, 1)
+  bagModule.GetInventoryLogMetadata = getMetadata
+end
+reset(5)
+MerchantFrame:Show()
+equipped[1] = link
+log:ResetTracking()
+hooks.BuyMerchantItem(1, 1)
+equipped[1] = nil
+bags[0][1].stackCount = 6
+log:OnAcquiredBagUpdate()
+assert(#data.entries == 0, "Moving an equipped item to bags must not confirm a purchase")
+bags[0][1].stackCount = 7
+log:OnAcquiredBagUpdate()
+check(1, "Purchased", 1, 1)
+
+reset(5)
+MerchantFrame:Show()
+mail[1], bags[0][1].stackCount = { link = link, count = 2 }, 3
+log:ResetTracking()
+hooks.SendMail("Recipient")
+mail = {}
+hooks.BuyMerchantItem(1, 1)
+log:OnAcquiredBagUpdate()
+assert(#data.entries == 0, "Submitted mail in escrow must not look like a purchased gain")
+bags[0][1].stackCount = 4
+log:OnAcquiredBagUpdate()
+check(1, "Purchased", 1, 1)
+
+reset(5)
+MerchantFrame:Show()
 bags[0] = {}
 log:ResetTracking()
 hooks.BuyMerchantItem(1)
