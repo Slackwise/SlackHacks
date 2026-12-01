@@ -5,13 +5,15 @@
 ### Inventory
 
 #### InventoryLog
-- Reduced repeated inventory scans when confirming purchases and transfers.
+- Reduced repeated inventory scans when confirming purchases and transfers; disabled recording sources no longer scan when all are off.
+- Paused inventory tracking listeners when all recording sources are disabled.
 
 ### Keybindings
-- Reduced inventory-update work for best-item keybindings.
+- Reduced inventory-update work for best-item keybindings and stopped listening for bag updates when none are bound.
 
 ### Utilities
-- Disabled loot-container categories no longer trigger inventory scans.
+- Disabled loot-container categories and the disabled Utilities module no longer trigger loot-container scans.
+- Disabled loot-container and node-nameplate features no longer keep their event listeners active.
 
 ## v46
 

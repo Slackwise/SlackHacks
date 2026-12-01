@@ -1,14 +1,34 @@
 -- Run with Lua 5.1 from the addon root: lua tests/node_nameplate_polling.lua
 
 local frames = {}
-local forever, resting, combat = true, false, false
+local forever, resting, combat, enabled = true, false, false, true
+local cvars = {
+  SoftTargetInteract = "1", SoftTargetNameplateInteract = "0", SoftTargetInteractRange = "10",
+  SoftTargetInteractArc = "1", SoftTargetInteractOnlyInRange = "1", SoftTargetIconGameObject = "0",
+}
+C_CVar = {
+  --- Read a managed node CVar.
+  ---@param name string CVar name.
+  ---@return string|nil value Original or modified value.
+  GetCVar = function(name) return cvars[name] end,
+  --- Write a managed node CVar.
+  ---@param name string CVar name.
+  ---@param value string New value.
+  SetCVar = function(name, value) cvars[name] = value end,
+}
 local addon = setmetatable({}, { __index = _G })
 SlackHacks = addon
 addon.Self = addon
 
 --- Supplies the Utilities module.
 ---@return table module
-function addon:NewModule() return {} end
+function addon:NewModule()
+  return {
+    --- Reports the Utilities lifecycle state.
+    ---@return boolean active Whether the module is enabled.
+    IsEnabled = function() return enabled end,
+  }
+end
 
 --- Reports the mocked client type.
 ---@return boolean isForeverClient
@@ -33,6 +53,8 @@ function CreateFrame()
   --- Records an event registration.
   ---@param event string Event name.
   function frame:RegisterEvent(event) self.events[event] = true end
+  --- Removes all event registrations.
+  function frame:UnregisterAllEvents() self.events = {} end
   --- Sets whether the frame receives updates.
   ---@param shown boolean Visibility.
   function frame:SetShown(shown) self.shown = shown end
@@ -55,8 +77,10 @@ end
 assert(loadfile("Utilities.lua"))()
 local module = addon.Utilities
 local events, poller = frames[1], module.nodeNameplatePoller
+assert(not next(events.events), "Node events must not be registered before the feature is enabled")
 local settings = { enabled = true, ore = true, herbs = false, quest = false }
-module:InitializeNodeNameplates(settings, {})
+local storage = {}
+module:InitializeNodeNameplates(settings, storage)
 
 local evaluations = 0
 --- Counts evaluations without invoking client APIs.
@@ -77,10 +101,11 @@ end
 
 module:UpdateNodeNameplatePoller()
 assert(poller.shown)
+assert(evaluations == 1, "Enabling tracking must immediately evaluate the current target")
 tick(0.49)
-assert(evaluations == 0)
+assert(evaluations == 1)
 tick(0.02)
-assert(evaluations == 1, "The active poller must evaluate after 0.5 seconds")
+assert(evaluations == 2, "The active poller must evaluate after 0.5 seconds")
 
 resting = true
 fire("PLAYER_UPDATE_RESTING")
@@ -117,15 +142,35 @@ fire("PLAYER_UPDATE_RESTING")
 assert(poller.shown, "Leaving a rested area outside combat must resume polling")
 
 module:SetNodeNameplateOption("ore", false)
-assert(not poller.shown, "Polling requires an enabled category")
+assert(not poller.shown and not next(events.events), "Disabled categories must not poll or listen")
 module:SetNodeNameplateOption("ore", true)
-assert(poller.shown, "Enabling a category must resume polling")
+assert(poller.shown and events.events.QUEST_LOG_UPDATE, "Enabling a category must resume polling and events")
 module:SetNodeNameplateOption("enabled", false)
-assert(not poller.shown, "Polling requires the master option")
+assert(not poller.shown and not next(events.events), "The disabled master option must remove listeners")
 module:SetNodeNameplateOption("enabled", true)
 assert(poller.shown, "Enabling the master option must resume polling")
+assert(cvars.SoftTargetInteractRange == "60" and storage.nodesSavedCVars,
+  "Enabled node nameplates must save and apply native CVar settings")
+combat = true
+module:SetNodeNameplateOption("enabled", false)
+assert(events.events.PLAYER_REGEN_ENABLED and not events.events.QUEST_LOG_UPDATE,
+  "Only the deferred CVar restore should listen while disabled in combat")
+combat = false
+fire("PLAYER_REGEN_ENABLED")
+assert(not next(events.events) and cvars.SoftTargetInteractRange == "10" and not storage.nodesSavedCVars,
+  "Completing the deferred restore must restore CVars and remove its listener")
+module:SetNodeNameplateOption("enabled", true)
+enabled, combat = false, true
+module:DisableInteractableNodeHighlights()
+assert(not poller.shown and events.events.PLAYER_REGEN_ENABLED and not events.events.QUEST_LOG_UPDATE)
+combat = false
+fire("PLAYER_REGEN_ENABLED")
+assert(not next(events.events) and cvars.SoftTargetInteractRange == "10" and not storage.nodesSavedCVars,
+  "A disabled module must restore native settings and stop listening after combat")
+enabled = true
+module:SetNodeNameplateOption("enabled", true)
 forever = false
 module:UpdateNodeNameplatePoller()
-assert(not poller.shown, "Polling is exclusive to Forever")
+assert(not poller.shown and not next(events.events), "Node tracking is exclusive to Forever")
 
 print("Node nameplate polling tests passed")

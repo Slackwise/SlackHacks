@@ -1404,10 +1404,10 @@ local function inventoryLogActionOptions()
       --- Read whether this action should be recorded.
       ---@return boolean enabled Recording preference.
       get = function() return Self.InventoryLog:GetSettings().sourcesToLog[id] ~= false end,
-      --- Change recording without invalidating transaction correlation.
+      --- Change recording, retaining correlation while any source remains enabled.
       ---@param _ table AceConfig option path.
       ---@param value boolean Recording preference.
-      set = function(_, value) Self.InventoryLog:GetSettings().sourcesToLog[id] = value end,
+      set = function(_, value) Self.InventoryLog:SetRecordingSource(id, value) end,
     }
   end
   return actions
@@ -3176,7 +3176,7 @@ options = {
           ---@param value boolean Whether to inject icon search.
           set = function(_, value)
             db.profile.utilities.addIconPickerSearch = value
-            ApplyNativeIconPickerSearch()
+            Self.Utilities:ApplyAll()
           end,
           order = 2.6
         },

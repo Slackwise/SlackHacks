@@ -6,6 +6,7 @@ local module = {}
 local inventory, opened, messages = {}, {}, {}
 local now, combat, mounted, casting, cursor, loot = 0, false, false, false, false, 0
 local enabled, consume = true, true
+local utilityEvents = {}
 local cooldown = 0
 local dead, scans = false, 0
 local afterCombat = {}
@@ -16,6 +17,13 @@ function addon:NewModule() return module end
 --- Reports the module lifecycle state.
 ---@return boolean enabled
 function module:IsEnabled() return enabled end
+--- Tracks the module's AceEvent subscriptions.
+---@param event string Event name.
+---@param handler string Callback method.
+function module:RegisterEvent(event, handler) utilityEvents[event] = handler end
+--- Removes one module subscription.
+---@param event string Event name.
+function module:UnregisterEvent(event) utilityEvents[event] = nil end
 --- Leaves the unrelated node-nameplate code inactive.
 ---@return boolean forever
 function addon.isForever() return false end
@@ -159,14 +167,16 @@ do
   local baselineScans = scans
   module:SetLootContainerEnabled("clams", false)
   module:SetLootContainerEnabled("holidayRewards", false)
-  assert(module.lootContainerCounts == nil and not frame.shown)
+  assert(module.lootContainerCounts == nil and not frame.shown and not next(frame.events),
+    "No loot-container category should leave inventory or interaction events registered")
   baselineScans = scans
   put(0, 1, 5523)
-  fire()
+  frame.scripts.OnEvent(frame, "BAG_UPDATE_DELAYED")
   tick()
   assert(scans == baselineScans and #opened == 0, "Disabled categories must not scan on inventory changes")
   module:SetLootContainerEnabled("clams", true)
-  assert(scans == baselineScans + 1 and not frame.shown, "Enabling must baseline existing items without opening them")
+  assert(scans == baselineScans + 1 and not frame.shown and frame.events.BAG_UPDATE_DELAYED,
+    "Enabling must register events and baseline existing items without opening them")
   fire()
   tick()
   assert(#opened == 0, "Items present before enabling must remain untouched")
@@ -326,7 +336,7 @@ for _, category in ipairs(module.LootContainers) do
   module:SetLootContainerEnabled(category.key, false)
   reset()
   put(0, 1, category.ids[1])
-  fire()
+  if frame.events.BAG_UPDATE_DELAYED then fire() end
   tick()
   assert(#opened == 0 and not frame.shown, category.name)
   settings[category.key] = previous
@@ -513,9 +523,9 @@ assert(addon.dbDefaults.profile.utilities.addIconPickerSearch == false)
 assert(pickerSearch.order > addon.options.args.utilities.args.showInGameNavigation.order)
 assert(pickerSearch.desc == "Adds a Search box to the Macro and Equipment Set icon pickers.")
 pickerSearch.set(nil, true)
-assert(pickerSearch.get() and nativeSearchApplications == 1)
+assert(pickerSearch.get() and nativeSearchApplications == 1 and utilityEvents.ADDON_LOADED)
 pickerSearch.set(nil, false)
-assert(not pickerSearch.get() and nativeSearchApplications == 2)
+assert(not pickerSearch.get() and nativeSearchApplications == 2 and not utilityEvents.ADDON_LOADED)
 local profileCallbacks = {}
 --- Capture the Utilities module's AceDB profile callbacks.
 ---@param target table Callback target.
@@ -529,11 +539,17 @@ module:OnInitialize()
 addon.db.profile.utilities.tomtomWayCommand = false
 addon.db.profile.utilities.addIconPickerSearch = true
 profileCallbacks.OnProfileChanged()
-assert(nativeSearchApplications == 3 and appliedSearchPreference)
+assert(nativeSearchApplications == 3 and appliedSearchPreference and utilityEvents.ADDON_LOADED)
 addon.db.profile.utilities.addIconPickerSearch = false
 profileCallbacks.OnProfileCopied()
 profileCallbacks.OnProfileReset()
-assert(nativeSearchApplications == 5 and not appliedSearchPreference)
+assert(nativeSearchApplications == 5 and not appliedSearchPreference and not utilityEvents.ADDON_LOADED)
+addon.db.profile = { utilities = { autoOpenLootContainers = {} } }
+profileCallbacks.OnProfileChanged()
+assert(not next(frame.events), "A profile with no enabled categories must unregister loot-container events")
+addon.db.profile = { utilities = { autoOpenLootContainers = { clams = true } } }
+profileCallbacks.OnProfileChanged()
+assert(frame.events.BAG_UPDATE_DELAYED, "Switching back to an enabled profile must restore event tracking")
 local group = addon.options.args.utilities.args.autoOpenLootContainers
 local path = { "utilities", "autoOpenLootContainers", "clams" }
 addon.db.profile.utilities.tomtomWayCommand = true
@@ -554,10 +570,38 @@ end
 assert(toggleCount == 3 and not options.professionKnowledge and not options.dailyQuestRewards
   and not options.otherRewards and not options.dungeonRewards and not options.helpfulGoods and not options.pumpkin)
 
--- Shutdown unregisters acquisition events and stops the queue.
+-- Shutdown, profile changes, option changes, and stale callbacks must not scan while disabled.
 --- Supplies the unrelated AceEvent cleanup.
 function module:UnregisterAllEvents() end
+reset()
+combat = true
+put(0, 1, 5523)
+fire()
+tick()
+local disabledCallback = assert(afterCombat[1])
+baselineScans = scans
+enabled = false
 module:OnDisable()
-assert(next(frame.events) == nil and not frame.shown)
+assert(next(frame.events) == nil and not frame.shown and scans == baselineScans)
+module:SetLootContainerEnabled("clams", false)
+module:SetLootContainerEnabled("clams", true)
+addon.db.profile = { utilities = { autoOpenLootContainers = { clams = true } } }
+profileCallbacks.OnProfileChanged()
+disabledCallback()
+frame.scripts.OnEvent(frame, "PLAYER_ENTERING_WORLD")
+module:ScanNewLootContainers()
+assert(scans == baselineScans and not frame.shown, "Disabled Utilities must never scan or resume stale work")
+combat = false
+enabled = true
+module:EnableLootContainerTracking()
+assert(scans == baselineScans + 1, "Re-enabling must establish a new inventory baseline")
+fire()
+tick()
+assert(#opened == 0, "Containers acquired while disabled must not be opened retroactively")
+put(0, 1, 5523, 2)
+fire()
+tick()
+tick()
+assert(#opened == 1, "New containers must still be opened after re-enabling")
 
 print("Utilities loot-container tests passed")

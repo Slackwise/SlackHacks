@@ -556,6 +556,15 @@ end
 local lastBestItemBindingKeys
 local bestItemRefreshPending = false
 local bestItemBindingsActive = false
+local bestItemBagUpdates = false
+
+--- Stop inventory updates when the parent addon is disabled.
+function stopBestItemBagUpdates()
+  if bestItemBagUpdates then
+    Self:UnregisterEvent("BAG_UPDATE_DELAYED")
+    bestItemBagUpdates = false
+  end
+end
 
 --- Captures all saved best-item keys so override-binding events do not cause a refresh loop.
 ---@return string signature
@@ -577,24 +586,36 @@ end
 
 --- Rebuilds the best-item override bindings for the current bags and saved keys.
 function bindBestUseItems()
+  local bound = {}
+  for _, itemMap in pairs(BEST_ITEMS) do
+    -- Unbound actions cannot use an item, so avoid scanning every bag for them.
+    if GetBindingKey(itemMap.BINDING_NAME) then bound[#bound + 1] = itemMap end
+  end
+  if #bound > 0 and not bestItemBagUpdates then
+    Self:RegisterEvent("BAG_UPDATE_DELAYED")
+    bestItemBagUpdates = true
+  elseif #bound == 0 then
+    stopBestItemBagUpdates()
+  end
   if InCombatLockdown() then
     if not bestItemRefreshPending then
       bestItemRefreshPending = true
       --- Coalesce bag and binding events until protected overrides can be changed.
       runAfterCombat(function()
         bestItemRefreshPending = false
-        bindBestUseItems()
+        if Self:IsEnabled() then bindBestUseItems() end
       end)
     end
     return
   end
 
   lastBestItemBindingKeys = bestItemBindingSignature()
-  local bound, itemIDs, seen = {}, {}, {}
-  for _, itemMap in pairs(BEST_ITEMS) do
-    -- Unbound actions cannot use an item, so avoid scanning every bag for them.
-    if GetBindingKey(itemMap.BINDING_NAME) then
-      bound[#bound + 1] = itemMap
+  if #bound == 0 and not bestItemBindingsActive then return end
+  bestItemBindingsActive = #bound > 0
+  ClearOverrideBindings(Self.itemBindingFrame)
+  if #bound > 0 then
+    local itemIDs, seen = {}, {}
+    for _, itemMap in ipairs(bound) do
       for itemID in pairs(itemMap) do
         if type(itemID) == "number" and not seen[itemID] then
           seen[itemID] = true
@@ -602,11 +623,6 @@ function bindBestUseItems()
         end
       end
     end
-  end
-  if #bound == 0 and not bestItemBindingsActive then return end
-  bestItemBindingsActive = #bound > 0
-  ClearOverrideBindings(Self.itemBindingFrame)
-  if #bound > 0 then
     -- Each bound category shares one bag scan, including items used by multiple categories.
     local available = findItemsByItemIDs(itemIDs)
     for _, itemMap in ipairs(bound) do bindBestUseItem(itemMap, available) end

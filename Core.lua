@@ -82,8 +82,8 @@ function Self:OnEnable()
   self:RegisterEvent("PLAYER_REGEN_ENABLED")
   -- self:RegisterEvent("PLAYER_REGEN_DISABLED")
   self:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED")
-  self:RegisterEvent("BAG_UPDATE_DELAYED")
   self:RegisterEvent("UPDATE_BINDINGS")
+  bindBestUseItems()
   updateNameplateCastEventRegistration()
   initBagsFrameHiding()
   -- self:RegisterEvent("VIGNETTE_MINIMAP_UPDATED")
@@ -91,6 +91,7 @@ end
 
 function Self:OnDisable()
   merchantVisit = merchantVisit + 1
+  stopBestItemBagUpdates()
   setNameplateCastEventRegistration(false)
   resetNameplateCastLift()
 end

@@ -1656,6 +1656,59 @@ do
   check(2, "Purchased", 1, 1)
 end
 
+-- Disabling every source cancels pending scans; re-enabling starts from current inventory.
+reset(5)
+do
+  local originalRead, scans = C_Container.GetContainerNumSlots, 0
+  --- Count all bag and bank reads while source tracking is disabled.
+  ---@param bag number Bag identifier.
+  ---@return number slots Number of slots.
+  function C_Container.GetContainerNumSlots(bag)
+    scans = scans + 1
+    return originalRead(bag)
+  end
+  log:Expect("Looted", link, 1, 1)
+  local queued = log.timers[#log.timers]
+  for _, source in ipairs(log.SOURCES) do log:SetRecordingSource(source.id, false) end
+  assert(queued.cancelled and scans == 0, "Turning off the last source must cancel work without scanning")
+  assert(not log.events.BAG_UPDATE and not log.events.BAG_UPDATE_DELAYED and not log.events.LOOT_READY
+    and not log.events.UNIT_SPELLCAST_SUCCEEDED and not log.events.BANKFRAME_OPENED
+    and not log.events.MAIL_INBOX_UPDATE and not log.events.GET_ITEM_INFO_RECEIVED
+    and not log.events.QUEST_DATA_LOAD_RESULT, "Unused tracking and metadata listeners must be removed")
+  bags[0][1].stackCount = 7
+  log:SyncProfile()
+  log:OnInteraction("BANKFRAME_OPENED")
+  log:OnInteraction("GUILDBANKFRAME_OPENED")
+  log:OnLootOpened("LOOT_READY")
+  log:OnQuestLootReceived("QUEST_LOOT_RECEIVED", 277, link, 1)
+  local noticeCount = #notices
+  hooks.TakeInboxItem(1, 1)
+  hooks.SendMail()
+  hooks.BuyMerchantItem(1)
+  log:OnAcquiredBagUpdate()
+  log:QueueReconcile()
+  log:Reconcile()
+  log:ConfirmTransfers("Trade Received", { { link = link, count = 1 } }, 1)
+  assert(scans == 0 and #data.entries == 0 and #notices == noticeCount,
+    "With every source off, callbacks must not scan or report untracked actions")
+  log:Disable()
+  log:SetRecordingSource("Loot", true)
+  log:SetRecordingSource("Loot", false)
+  log:Enable()
+  assert(scans == 0 and not log.events.BAG_UPDATE_DELAYED,
+    "Re-enabling with every source off must not scan or register inventory listeners")
+  log:SetRecordingSource("Loot", true)
+  assert(scans > 0 and log.events.BAG_UPDATE_DELAYED and log.events.LOOT_READY,
+    "Re-enabling a source must register tracking events and establish a fresh baseline")
+  log:Reconcile()
+  assert(#data.entries == 0, "Existing inventory and discarded candidates must not be recorded retroactively")
+  log:Expect("Looted", link, 1, 1)
+  bags[0][1].stackCount = 8
+  log:Reconcile()
+  check(1, "Looted", 1, 1)
+  C_Container.GetContainerNumSlots = originalRead
+end
+
 reset(5)
 issecretvalue = nil
 lootItems, lootSources = { { link = link, count = 1 } }, { corpseGUID }
@@ -1698,14 +1751,26 @@ reset(5)
 questTitleLoads = {}
 log:OnQuestLootReceived("QUEST_LOOT_RECEIVED", 881, link, 1)
 log:OnQuestLootReceived("QUEST_LOOT_RECEIVED", 881, other, 1)
-assert(#questTitleLoads == 1 and questTitleLoads[1] == 881 and data.entries[1].questID == 881
+assert(log.events.QUEST_DATA_LOAD_RESULT and #questTitleLoads == 1 and questTitleLoads[1] == 881 and data.entries[1].questID == 881
   and data.entries[1].questName == nil,
   "Uncached quest titles must be requested once without delaying or inventing reward records")
 questTitles[881] = "A Newly Loaded Quest"
 log:OnQuestDataLoaded("QUEST_DATA_LOAD_RESULT", 881, true)
 assert(#data.entries == 2 and data.entries[1].questName == questTitles[881]
-  and data.entries[2].questName == questTitles[881],
+  and data.entries[2].questName == questTitles[881] and not log.events.QUEST_DATA_LOAD_RESULT,
   "Loaded quest metadata must fill every matching reward without creating extra records")
+
+reset(5)
+log:OnQuestLootReceived("QUEST_LOOT_RECEIVED", 883, link, 1)
+log:OnQuestLootReceived("QUEST_LOOT_RECEIVED", 884, other, 1)
+for _, source in ipairs(log.SOURCES) do log:SetRecordingSource(source.id, false) end
+questTitles[883], questTitles[884] = "First Pending Quest", "Second Pending Quest"
+log:OnQuestDataLoaded("QUEST_DATA_LOAD_RESULT", 883, true)
+assert(log.events.QUEST_DATA_LOAD_RESULT and data.entries[1].questName == questTitles[883],
+  "Pending quest titles must continue loading after recording stops")
+log:OnQuestDataLoaded("QUEST_DATA_LOAD_RESULT", 884, true)
+assert(not log.events.QUEST_DATA_LOAD_RESULT and data.entries[2].questName == questTitles[884],
+  "The title listener must stop after the final pending request")
 
 reset(5)
 log:OnQuestLootReceived("QUEST_LOOT_RECEIVED", 882, link, 1)
@@ -2034,6 +2099,11 @@ assert(data.actions.Sold == false and SlackHacks.db.profile.listviewBag.flagFilt
 data.actions.Sold = true
 log:Open()
 local panel = frames.SlackHacksInventoryLogFrame
+assert(log.events.GET_ITEM_INFO_RECEIVED, "Opening the ledger must enable metadata updates")
+panel.scripts.OnHide()
+assert(not log.events.GET_ITEM_INFO_RECEIVED, "Closing the ledger must stop metadata updates")
+panel.scripts.OnShow()
+assert(log.events.GET_ITEM_INFO_RECEIVED, "Reopening the ledger must restore metadata updates")
 assert(panel.width == 410 and panel.height == 424 * 1.5 and panel.template == "ButtonFrameTemplate"
   and panel.TitleContainer.TitleText.text == "Inventory Log" and panel.buttonBarHidden and panel.Inset.shown,
   "The ledger must use MailFrame's native title bar and inset without the bottom button bar")

@@ -44,11 +44,40 @@ local merchantOpen, bankOpen, guildBankOpen, tradeOpen = false, false, false, fa
 local loot, tradeItems, outgoingMail = {}, {}, {}
 local inbox = {}
 local questTitleRequests = {}
+local pendingQuestTitles = 0
 local lootSourceRetries = {}
 local legacyAuctionLink, legacyAuctionRequest, outgoingMailRecipient
 local lastCursorLink, gatheringUntil, gatheringKind, reconcileTimer
 local window
-local observing = false
+local observing, trackingSources = false, false
+
+local trackingEvents = {
+  BAG_UPDATE_DELAYED = "QueueReconcile", PLAYER_EQUIPMENT_CHANGED = "QueueReconcile",
+  MAIL_SEND_INFO_UPDATE = "QueueReconcile", TRADE_PLAYER_ITEM_CHANGED = "OnTradeUpdated",
+  TRADE_TARGET_ITEM_CHANGED = "OnTradeUpdated", TRADE_ACCEPT_UPDATE = "OnTradeUpdated",
+  BANKFRAME_OPENED = "OnInteraction", BANKFRAME_CLOSED = "OnInteraction",
+  GUILDBANKFRAME_OPENED = "OnInteraction", GUILDBANKFRAME_CLOSED = "OnInteraction",
+  TRADE_SHOW = "OnInteraction", TRADE_CLOSED = "OnInteraction",
+  MERCHANT_SHOW = "OnInteraction", MERCHANT_CLOSED = "OnInteraction",
+  PLAYER_ENTERING_WORLD = "ResetTracking", BAG_UPDATE = "OnAcquiredBagUpdate",
+  GUILDBANKBAGSLOTS_CHANGED = "OnGuildBankUpdate", CURSOR_CHANGED = "OnCursorChanged",
+  LOOT_READY = "OnLootOpened", LOOT_OPENED = "OnLootOpened", LOOT_SLOT_CLEARED = "OnLootSlotCleared",
+  UNIT_SPELLCAST_SUCCEEDED = "OnSpellSucceeded", QUEST_LOOT_RECEIVED = "OnQuestLootReceived",
+  UI_INFO_MESSAGE = "OnInfoMessage", MAIL_SEND_SUCCESS = "OnMailSuccess", MAIL_FAILED = "OnMailFailed",
+  MAIL_SHOW = "OnInboxUpdate", MAIL_INBOX_UPDATE = "OnInboxUpdate", MAIL_CLOSED = "OnInboxUpdate",
+}
+
+--- Register shared correlation events only while at least one source needs them.
+---@param active boolean Whether inventory tracking is active.
+function module:SetTrackingEvents(active)
+  for event, handler in pairs(trackingEvents) do
+    if active then self:RegisterEvent(event, handler) else self:UnregisterEvent(event) end
+  end
+  if GetAuctionSellItemInfo then
+    if active then self:RegisterEvent("NEW_AUCTION_UPDATE", "OnAuctionSellChanged")
+    else self:UnregisterEvent("NEW_AUCTION_UPDATE") end
+  end
+end
 
 --- Identify auction-house attachments using the sender captured from the inbox.
 ---@param sender string|nil Inbox sender.
@@ -168,6 +197,25 @@ end
 ---@return boolean enabled Whether to observe inventory changes.
 function module:IsLoggingEnabled()
   return self:GetSettings().enabled == true
+end
+
+--- Report whether at least one source is configured to record inventory changes.
+---@return boolean enabled Whether inventory tracking is needed.
+function module:HasRecordingSources()
+  local sources = self:GetSettings().sourcesToLog
+  for _, source in ipairs(self.SOURCES) do
+    if sources[source.id] ~= false then return true end
+  end
+  return false
+end
+
+--- Change one source and establish a fresh baseline when tracking starts or stops.
+---@param source string Recording source.
+---@param enabled boolean Whether to record the source.
+function module:SetRecordingSource(source, enabled)
+  local wasTracking = self:HasRecordingSources()
+  self:GetSettings().sourcesToLog[source] = enabled
+  if observing and wasTracking ~= self:HasRecordingSources() then self:ResetTracking() end
 end
 
 --- Report whether the module's current lifecycle permits inventory observation.
@@ -355,7 +403,8 @@ end
 ---@param counterparty string|nil Mail sender captured before an inbox attachment is claimed.
 ---@return table|nil candidate Pending correlation, if logging is enabled.
 function module:Expect(action, link, count, direction, item, details, counterparty)
-  if not observing or not self:IsLoggingEnabled() or not link or count <= 0 then return end
+  if not observing or not trackingSources or not self:IsLoggingEnabled()
+    or not link or count <= 0 then return end
   local candidate = { action = action, link = link, identity = itemIdentity(link), remaining = count,
     direction = direction, item = item, details = details, counterparty = counterparty,
     expires = GetTime() + CORRELATION_SECONDS }
@@ -397,7 +446,7 @@ end
 ---@param counterparty string|nil Mail recipient or trade partner captured before confirmation.
 ---@param details table|nil Quest metadata captured with an award.
 function module:ConfirmTransfers(action, items, direction, counterparty, details)
-  if not observing or not self:IsLoggingEnabled() then return end
+  if not observing or not trackingSources or not self:IsLoggingEnabled() then return end
   if not next(items) then return end
   local current = direction > 0 and readInventory()
   for _, transfer in pairs(items) do
@@ -415,7 +464,7 @@ end
 function module:Reconcile(current)
   if reconcileTimer then self:CancelTimer(reconcileTimer, true) end
   reconcileTimer = nil
-  if not observing or not self:IsLoggingEnabled() then return end
+  if not observing or not trackingSources or not self:IsLoggingEnabled() then return end
   -- A picked-up/split stack has temporarily left its slot. Wait until it is placed or deleted.
   if GetCursorInfo and GetCursorInfo() == "item" then return end
   current = current or readInventory()
@@ -467,14 +516,14 @@ end
 
 --- Coalesce native notifications so attachment and bag updates settle before comparison.
 function module:QueueReconcile()
-  if observing and self:IsLoggingEnabled() and not reconcileTimer then
+  if observing and trackingSources and self:IsLoggingEnabled() and not reconcileTimer then
     reconcileTimer = self:ScheduleTimer("Reconcile", 0.3)
   end
 end
 
 --- Capture acquisitions before immediate consumption or resale can hide a net-zero delta.
 function module:OnAcquiredBagUpdate()
-  if not observing or not self:IsLoggingEnabled() or not snapshot then return end
+  if not observing or not trackingSources or not self:IsLoggingEnabled() or not snapshot then return end
   local current
   for _, candidate in ipairs(pending) do
     if (candidate.action == "Purchased" or candidate.action == "Auction"
@@ -506,10 +555,13 @@ function module:ResetTracking()
   bankOpen = BankFrame and BankFrame:IsShown() or false
   guildBankOpen = GuildBankFrame and GuildBankFrame:IsShown() or false
   tradeOpen = TradeFrame and TradeFrame:IsShown() or false
-  if self:IsLoggingEnabled() and (not GetCursorInfo or GetCursorInfo() ~= "item") then
-    snapshot = readInventory()
+  local wasTracking = trackingSources
+  trackingSources = self:IsLoggingEnabled() and self:HasRecordingSources()
+  if trackingSources ~= wasTracking then self:SetTrackingEvents(trackingSources) end
+  if trackingSources then
+    if not GetCursorInfo or GetCursorInfo() ~= "item" then snapshot = readInventory() end
+    self:OnInboxUpdate()
   end
-  self:OnInboxUpdate()
   self:Refresh()
 end
 
@@ -613,7 +665,7 @@ end
 
 --- Remember the item on the cursor before a possible confirmed deletion.
 function module:OnCursorChanged()
-  if not observing or not self:IsLoggingEnabled() then return end
+  if not observing or not trackingSources or not self:IsLoggingEnabled() then return end
   local kind, _, link = GetCursorInfo()
   if kind == "item" then lastCursorLink = link end
   self:QueueReconcile()
@@ -700,7 +752,7 @@ end
 --- Capture loot identities, source names, and location before cleared slots disappear.
 ---@param event string Native loot-ready/open event.
 function module:OnLootOpened(event)
-  if not observing or not self:IsLoggingEnabled() then return end
+  if not observing or not trackingSources or not self:IsLoggingEnabled() then return end
   if event == "LOOT_OPENED" and next(loot) then return end
   loot = {}
   for slot = 1, GetNumLootItems() do
@@ -748,7 +800,7 @@ end
 ---@param event string Native event.
 ---@param slot number Cleared loot slot.
 function module:OnLootSlotCleared(event, slot)
-  if not observing then return end
+  if not observing or not trackingSources then return end
   local item = loot[slot]
   if item then
     if item.sources and not item.lootSource then
@@ -771,7 +823,7 @@ end
 ---@param castGUID string Cast identity.
 ---@param spellID number Completed spell.
 function module:OnSpellSucceeded(event, unit, castGUID, spellID)
-  if not observing or unit ~= "player" or not self:IsLoggingEnabled() then return end
+  if not observing or not trackingSources or unit ~= "player" or not self:IsLoggingEnabled() then return end
   local getName = C_Spell and C_Spell.GetSpellName or GetSpellInfo
   local name = getName(spellID)
   for _, id in ipairs({ 2575, 2366, 8613, 7620 }) do
@@ -790,7 +842,7 @@ end
 ---@param link string Actual reward hyperlink.
 ---@param quantity number Awarded item quantity.
 function module:OnQuestLootReceived(event, questID, link, quantity)
-  if not observing or not self:IsLoggingEnabled() then return end
+  if not observing or not trackingSources or not self:IsLoggingEnabled() then return end
   if type(link) ~= "string" or link == "" or type(quantity) ~= "number" or quantity < 1
     or quantity >= math.huge or quantity ~= math.floor(quantity) then
     prn("Could not identify a confirmed quest reward; its inventory change will remain unattributed.")
@@ -804,6 +856,8 @@ function module:OnQuestLootReceived(event, questID, link, quantity)
     and C_QuestLog.RequestLoadQuestByID and questTitleRequests[questID] == nil
     and self:GetSettings().sourcesToLog.Quest ~= false then
     questTitleRequests[questID] = true
+    pendingQuestTitles = pendingQuestTitles + 1
+    self:RegisterEvent("QUEST_DATA_LOAD_RESULT", "OnQuestDataLoaded")
     C_QuestLog.RequestLoadQuestByID(questID)
   end
   self:QueueReconcile()
@@ -817,6 +871,8 @@ function module:OnQuestDataLoaded(event, questID, success)
   if not observing then return end
   if questTitleRequests[questID] ~= true then return end
   questTitleRequests[questID] = false
+  pendingQuestTitles = pendingQuestTitles - 1
+  if pendingQuestTitles == 0 then self:UnregisterEvent("QUEST_DATA_LOAD_RESULT") end
   local title = success and questTitle(questID)
   if not title then
     prn("Could not load the quest name for Inventory Log (quest " .. questID .. ").")
@@ -830,7 +886,7 @@ end
 
 --- Capture both sides and the partner of a trade before the native window clears them.
 function module:OnTradeUpdated()
-  if not observing or not self:IsLoggingEnabled() or not tradeOpen then return end
+  if not observing or not trackingSources or not self:IsLoggingEnabled() or not tradeOpen then return end
   tradeItems = { player = attachments("player"), target = attachments("target"),
     counterparty = tradeItems.counterparty or unitFullName("NPC") }
   self:QueueReconcile()
@@ -838,7 +894,7 @@ end
 
 --- Remember the selected legacy auction variant before posting clears its sell-slot data.
 function module:OnAuctionSellChanged()
-  if not observing or not self:IsLoggingEnabled() then return end
+  if not observing or not trackingSources or not self:IsLoggingEnabled() then return end
   local itemID, guid = select(10, GetAuctionSellItemInfo())
   if not itemID and not guid then self:QueueReconcile(); return end
   legacyAuctionLink = guid and C_Item.GetItemLinkByGUID and C_Item.GetItemLinkByGUID(guid)
@@ -859,7 +915,7 @@ end
 ---@param messageType number Native message identifier.
 ---@param message string Localized message.
 function module:OnInfoMessage(event, messageType, message)
-  if not observing then return end
+  if not observing or not trackingSources then return end
   if message ~= ERR_TRADE_COMPLETE then return end
   self:ConfirmTransfers("Traded", tradeItems.player or {}, -1, tradeItems.counterparty)
   self:ConfirmTransfers("Trade Received", tradeItems.target or {}, 1, tradeItems.counterparty)
@@ -869,7 +925,7 @@ end
 
 --- Attribute outgoing attachments after the server confirms mail delivery.
 function module:OnMailSuccess()
-  if not observing then return end
+  if not observing or not trackingSources then return end
   local sent, recipient = outgoingMail, outgoingMailRecipient
   outgoingMail, outgoingMailRecipient = {}, nil
   self:ConfirmTransfers("Sent", sent, -1, recipient)
@@ -878,7 +934,7 @@ end
 
 --- Release submitted-mail escrow after failure; returning draft items are not new acquisitions.
 function module:OnMailFailed()
-  if not observing then return end
+  if not observing or not trackingSources then return end
   outgoingMail, outgoingMailRecipient = {}, nil
   self:QueueReconcile()
 end
@@ -886,7 +942,7 @@ end
 --- Cache inbox senders and attachments before native pickup requests remove their information.
 ---@param event string|nil Native mailbox event, or nil for a baseline or pickup-time refresh.
 function module:OnInboxUpdate(event)
-  if not observing then return end
+  if not observing or not trackingSources then return end
   local previous = inbox
   inbox = {}
   if event == "MAIL_CLOSED" or not GetInboxNumItems or not GetInboxItemLink
@@ -915,7 +971,7 @@ end
 --- Track merchant context and refresh accessible bank/trade holdings at native interaction boundaries.
 ---@param event string Native open/close event.
 function module:OnInteraction(event)
-  if not observing or not self:IsLoggingEnabled() then return end
+  if not observing or not trackingSources or not self:IsLoggingEnabled() then return end
   if event == "MERCHANT_SHOW" then
     -- Automatic sales can run during this event before Blizzard shows MerchantFrame.
     merchantOpen = true
@@ -977,7 +1033,7 @@ function module:InstallHooks()
   ---@param slot number Slot identifier.
   ---@param onSelf boolean|nil True when explicitly using rather than selling the item.
   local function sold(bag, slot, onSelf)
-    if not observing or onSelf or not module:IsLoggingEnabled()
+    if not observing or not trackingSources or onSelf or not module:IsLoggingEnabled()
       or not (merchantOpen or (MerchantFrame and MerchantFrame:IsShown())) then return end
     local item = snapshot and snapshot.slots[bag .. ":" .. slot]
     if item then module:Expect("Sold", item.link, item.count, -1, item.item) end
@@ -988,7 +1044,7 @@ function module:InstallHooks()
     ---@param index number Merchant item index.
     ---@param quantity number|nil Explicit units; nil buys the displayed bundle.
     self:SecureHook("BuyMerchantItem", function(index, quantity)
-      if not observing or not module:IsLoggingEnabled() then return end
+      if not observing or not trackingSources or not module:IsLoggingEnabled() then return end
       local link = GetMerchantItemLink(index)
       if quantity == nil then
         if C_MerchantFrame and C_MerchantFrame.GetItemInfo then
@@ -1009,7 +1065,7 @@ function module:InstallHooks()
   if C_MerchantFrame and C_MerchantFrame.SellAllJunkItems then
     --- Observe Blizzard's bulk sale without bypassing its own eligibility checks.
     self:SecureHook(C_MerchantFrame, "SellAllJunkItems", function()
-      if not observing or not module:IsLoggingEnabled() or not snapshot
+      if not observing or not trackingSources or not module:IsLoggingEnabled() or not snapshot
         or not (merchantOpen or (MerchantFrame and MerchantFrame:IsShown())) then return end
       for _, item in pairs(snapshot.items) do
         if item.quality == 0 then module:Expect("Sold", item.link, item.count, -1) end
@@ -1019,7 +1075,7 @@ function module:InstallHooks()
   if DeleteCursorItem then
     --- Confirm deletion through the matching negative delta.
     self:SecureHook("DeleteCursorItem", function()
-      if not observing then return end
+      if not observing or not trackingSources then return end
       local item = snapshot and snapshot.items[itemIdentity(lastCursorLink)]
       if item then module:Expect("Destroyed", item.link, item.count, -1) end
       module:QueueReconcile()
@@ -1029,7 +1085,7 @@ function module:InstallHooks()
     --- Keep the submitted recipient and draft until MAIL_SEND_SUCCESS confirms delivery.
     ---@param recipient string Mail recipient passed to Blizzard's send request.
     self:SecureHook("SendMail", function(recipient)
-      if observing and module:IsLoggingEnabled() then
+      if observing and trackingSources and module:IsLoggingEnabled() then
         outgoingMail = attachments("mail")
         outgoingMailRecipient = recipient
         module:Reconcile()
@@ -1040,7 +1096,7 @@ function module:InstallHooks()
   ---@param index number Inbox message index.
   ---@param slot number|nil Attachment index; nil requests all attachments.
   local function receivedMail(index, slot)
-    if not observing or not module:IsLoggingEnabled() then return end
+    if not observing or not trackingSources or not module:IsLoggingEnabled() then return end
     local items = inbox[index]
     -- Open All can see attachments that were unavailable when the earlier mailbox event was cached.
     if not items or not next(items) or (slot and not items[slot]) then
@@ -1073,7 +1129,8 @@ function module:InstallHooks()
   ---@param duration number Listing duration.
   ---@param quantity number Requested quantity.
   local function auctioned(location, duration, quantity)
-    if not observing or not module:IsLoggingEnabled() or not snapshot or not location:IsBagAndSlot() then return end
+    if not observing or not trackingSources or not module:IsLoggingEnabled()
+      or not snapshot or not location:IsBagAndSlot() then return end
     local bag, slot = location:GetBagAndSlot()
     local item = snapshot.slots[bag .. ":" .. slot]
     if item then
@@ -1085,7 +1142,7 @@ function module:InstallHooks()
   ---@param duration number Listing duration.
   ---@param quantity number Confirmed quantity.
   local function auctionConfirmed(location, duration, quantity)
-    if not observing or not module:IsLoggingEnabled() or not location:IsBagAndSlot() then return end
+    if not observing or not trackingSources or not module:IsLoggingEnabled() or not location:IsBagAndSlot() then return end
     local bag, slot = location:GetBagAndSlot()
     local candidate = auctionRequests[bag .. ":" .. slot]
     if candidate and candidate.remaining == quantity then
@@ -1110,7 +1167,7 @@ function module:InstallHooks()
     ---@param numStacks number Number of listings.
     ---@param confirmed boolean|nil Whether this is a delayed native confirmation.
     local function legacyPosted(minimumBid, buyout, duration, stackSize, numStacks, confirmed)
-      if not observing or not module:IsLoggingEnabled() or not legacyAuctionLink then return end
+      if not observing or not trackingSources or not module:IsLoggingEnabled() or not legacyAuctionLink then return end
       local quantity = stackSize * numStacks
       if confirmed and legacyAuctionRequest and legacyAuctionRequest.link == legacyAuctionLink
         and legacyAuctionRequest.remaining == quantity then
@@ -1137,32 +1194,6 @@ end
 function module:OnEnable()
   if not self:IsLoggingEnabled() then self:Disable(); return end
   self:InstallHooks()
-  for _, event in ipairs({ "BAG_UPDATE_DELAYED", "PLAYER_EQUIPMENT_CHANGED", "MAIL_SEND_INFO_UPDATE",
-    "TRADE_PLAYER_ITEM_CHANGED", "TRADE_TARGET_ITEM_CHANGED", "TRADE_ACCEPT_UPDATE" }) do
-    self:RegisterEvent(event, event:match("^TRADE_") and "OnTradeUpdated" or "QueueReconcile")
-  end
-  for _, event in ipairs({ "BANKFRAME_OPENED", "BANKFRAME_CLOSED", "GUILDBANKFRAME_OPENED",
-    "GUILDBANKFRAME_CLOSED", "TRADE_SHOW", "TRADE_CLOSED", "MERCHANT_SHOW", "MERCHANT_CLOSED" }) do
-    self:RegisterEvent(event, "OnInteraction")
-  end
-  self:RegisterEvent("PLAYER_ENTERING_WORLD", "ResetTracking")
-  self:RegisterEvent("BAG_UPDATE", "OnAcquiredBagUpdate")
-  self:RegisterEvent("GUILDBANKBAGSLOTS_CHANGED", "OnGuildBankUpdate")
-  self:RegisterEvent("CURSOR_CHANGED", "OnCursorChanged")
-  self:RegisterEvent("LOOT_READY", "OnLootOpened")
-  self:RegisterEvent("LOOT_OPENED", "OnLootOpened")
-  self:RegisterEvent("LOOT_SLOT_CLEARED", "OnLootSlotCleared")
-  self:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED", "OnSpellSucceeded")
-  self:RegisterEvent("QUEST_LOOT_RECEIVED", "OnQuestLootReceived")
-  self:RegisterEvent("QUEST_DATA_LOAD_RESULT", "OnQuestDataLoaded")
-  self:RegisterEvent("UI_INFO_MESSAGE", "OnInfoMessage")
-  self:RegisterEvent("MAIL_SEND_SUCCESS", "OnMailSuccess")
-  self:RegisterEvent("MAIL_FAILED", "OnMailFailed")
-  for _, event in ipairs({ "MAIL_SHOW", "MAIL_INBOX_UPDATE", "MAIL_CLOSED" }) do
-    self:RegisterEvent(event, "OnInboxUpdate")
-  end
-  self:RegisterEvent("GET_ITEM_INFO_RECEIVED", "Refresh")
-  if GetAuctionSellItemInfo then self:RegisterEvent("NEW_AUCTION_UPDATE", "OnAuctionSellChanged") end
   observing = true
   self:ResetTracking()
   self:Purge()
@@ -1172,7 +1203,7 @@ end
 --- Stop observations and hide the ledger when the module or its parent is disabled.
 function module:OnDisable()
   -- AceAddon preserves a child's desired enabledState when its parent shuts down.
-  observing = false
+  observing, trackingSources = false, false
   self:UnregisterAllEvents()
   self:CancelAllTimers()
   -- Blizzard secure hooks cannot be removed; AceHook stops dispatching their observation callbacks.
@@ -1181,6 +1212,7 @@ function module:OnDisable()
   pending, metadataCache, auctionRequests = {}, {}, {}
   loot, tradeItems, outgoingMail = {}, {}, {}
   lootSourceRetries, questTitleRequests = {}, {}
+  pendingQuestTitles = 0
   legacyAuctionLink, legacyAuctionRequest, outgoingMailRecipient = nil, nil, nil
   lastCursorLink, gatheringUntil, gatheringKind = nil, nil, nil
   reconcileTimer, snapshot, inbox = nil, nil, {}
@@ -1501,9 +1533,14 @@ local function createWindow()
   window.empty:SetJustifyH("CENTER")
   --- Refit the ledger and update results each time it is opened.
   window:SetScript("OnShow", function()
+    if observing then module:RegisterEvent("GET_ITEM_INFO_RECEIVED", "Refresh") end
     -- MailFrame is load-on-demand; its native ButtonFrameTemplate height is 424 before it loads.
     window:SetHeight(math.min((MailFrame and MailFrame:GetHeight() or 424) * 1.5, UIParent:GetHeight() * 0.9))
     module:Refresh()
+  end)
+  --- Stop listening for item metadata while the ledger is hidden.
+  window:SetScript("OnHide", function()
+    module:UnregisterEvent("GET_ITEM_INFO_RECEIVED")
   end)
   window:Hide()
   table.insert(UISpecialFrames, window:GetName())
