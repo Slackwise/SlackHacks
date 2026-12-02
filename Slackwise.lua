@@ -996,16 +996,20 @@ BINDINGS = {
       {"B",                      "FOLLOWTARGET", BT.COMMAND},
       
       --Click-Casting
-      {"BUTTON1",                 "Flash of Light", BT.CLICKCAST},
-      {"SHIFT-BUTTON1",           "Holy Light", BT.CLICKCAST},
-      {"ALT-CTRL-BUTTON1",        "Redemption", BT.CLICKCAST},
-      {"ALT-CTRL-SHIFT-BUTTON1",  "Redemption", BT.CLICKCAST},
-      {"BUTTON2",                 "Holy Light", BT.CLICKCAST},
-      {"ALT-CTRL-BUTTON1",        "Lay on Hands", BT.CLICKCAST},
+      {"BUTTON1",                 "Flash of Light",         BT.CLICKCAST},
+      {"SHIFT-BUTTON1",           "Holy Light",             BT.CLICKCAST},
+      {"ALT-CTRL-BUTTON1",        "Redemption",             BT.CLICKCAST},
+      {"ALT-CTRL-SHIFT-BUTTON1",  "Redemption",             BT.CLICKCAST},
+      {"BUTTON2",                 "Holy Light",             BT.CLICKCAST},
+      {"ALT-CTRL-BUTTON1",        "Lay on Hands",           BT.CLICKCAST},
       {"BUTTON4",                 "Blessing of Sacrifice",  BT.CLICKCAST},
       {"SHIFT-BUTTON4",           "Blessing of Freedom",    BT.CLICKCAST},
       {"CTRL-BUTTON4",            "Blessing of Protection", BT.CLICKCAST},
-      {"BUTTON5",                 "Purify",     BT.CLICKCAST},
+      {"ALT-BUTTON4",             "Blessing of Wisdom",     BT.CLICKCAST},
+      {"ALT-SHIFT-BUTTON4",       "Blessing of Salvation",  BT.CLICKCAST},
+      {"CTRL-SHIFT-BUTTON4",      "Blessing of Might",      BT.CLICKCAST},
+      {"ALT-CTRL-SHIFT-BUTTON4",  "Blessing of Kings",      BT.CLICKCAST},
+      {"BUTTON5",                 "Purify",                 BT.CLICKCAST},
 
       -- General
       {"F9",      "SHAPESHIFTBUTTON1", BT.COMMAND},
