@@ -1,5 +1,13 @@
 # SlackHacks Changelog
 
+## v49
+
+### Changes
+- Bumped to game retail version 12.1.7
+
+### Minimap
+- Fixed the native zone background appearing over the square minimap.
+
 ## v48
 
 ### Changes
