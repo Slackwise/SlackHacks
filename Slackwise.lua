@@ -776,6 +776,11 @@ BINDINGS = {
     },
     PRIEST = {
       CLASS = {
+        -- Click-Casting
+        {"BUTTON1",               "Flash Heal",         BT.CLICKCAST},
+        {"CTRL-SHIFT-BUTTON1",    "Resurrection",       BT.CLICKCAST},
+        {"ALT-CTRL-SHIFT-BUTTON1","Resurrection",       BT.CLICKCAST},
+
         {"2",                "Flash Heal"},
         {"4",                "Shadow Word: Pain"},
         {"Q",                ""},
@@ -809,6 +814,12 @@ BINDINGS = {
       DISCIPLINE = {
       },
       HOLY = {
+        -- Click-Casting
+        {"SHIFT-BUTTON1",         "Prayer of Healing",  BT.CLICKCAST},
+        {"BUTTON2",               "Prayer of Mending",  BT.CLICKCAST},
+        {"BUTTON3",               "Holy Word: Serenity",BT.CLICKCAST},
+        {"BUTTON4",               "Guardian Spirit",    BT.CLICKCAST},
+        {"BUTTON5",               "Purify",             BT.CLICKCAST},
         {"1",                "Holy Word: Serenity"},
         {"4",                "Holy Word: Chastise"},
         {"R",                "Holy Fire"},
