@@ -127,6 +127,7 @@ local origMinimapContainerPoints
 local squareMinimapWidth, squareMinimapHeight
 local origContainerScale
 local isSquareClusterApplied = false
+local savedZoneBorder
 local origSetHeaderUnderneath
 local origSetRotateMinimap
 local origShouldShowSetting
@@ -717,6 +718,32 @@ local function applySquareSelectionBounds()
   end
 end
 
+--- Hides the new native zone-text background while retaining its original visibility.
+local function hideZoneTextBorder()
+  local border = MinimapCluster and MinimapCluster.ZoneTextButton and MinimapCluster.ZoneTextButton.BorderTop
+  if not border then return end
+  if not savedZoneBorder then
+    savedZoneBorder = { frame = border, shown = border:IsShown() }
+  end
+  if not border.slackHacksHookedOnShow then
+    border.slackHacksHookedOnShow = true
+    --- Keeps Blizzard from showing the native background over the square title bar.
+    ---@param self Frame - Native zone-text background.
+    border:HookScript("OnShow", function(self)
+      if savedZoneBorder and savedZoneBorder.frame == self then self:Hide() end
+    end)
+  end
+  border:Hide()
+end
+
+--- Restores the zone-text background's visibility from before square mode.
+local function restoreZoneTextBorder()
+  if not savedZoneBorder then return end
+  local saved = savedZoneBorder
+  savedZoneBorder = nil
+  saved.frame:SetShown(saved.shown)
+end
+
 --- Replaces Blizzard's round cluster layout with the square border/title-bar geometry.
 -- This is skipped in combat because cluster sizing and anchoring are protected; the regen event calls
 -- `ApplyAll` to catch up. Blizzard's layout method is temporarily neutralized so it cannot immediately
@@ -725,6 +752,7 @@ local function applySquareMinimapCluster()
   if not MinimapCluster then return end
   if InCombatLockdown() then return end -- MinimapCluster:SetSize() is protected in combat; PLAYER_REGEN_ENABLED re-applies
   cacheMinimapClusterDefaults()
+  hideZoneTextBorder()
 
   -- Disable Blizzard's MinimapCluster layout so it doesn't fight our sizing or points
   if not origMinimapClusterLayout and MinimapCluster.Layout then
@@ -785,6 +813,7 @@ end
 -- Native indicators are detached before the indicator frame is shown; otherwise Blizzard can evaluate
 -- a stale custom anchor and report a circular-anchor error during its own layout cascade.
 local function restoreRoundMinimapCluster()
+  restoreZoneTextBorder()
   if not MinimapCluster or not isSquareClusterApplied then return end
   if InCombatLockdown() then return end -- MinimapCluster:SetSize() is protected in combat; PLAYER_REGEN_ENABLED re-applies
 
