@@ -1,5 +1,12 @@
 # SlackHacks Changelog
 
+## v50
+
+### Inventory
+
+#### InventoryLog
+- Fixed some mail attachments being missed when messages shift during Open All.
+
 ## v49
 
 ### Changes

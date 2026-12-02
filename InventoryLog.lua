@@ -1162,8 +1162,27 @@ function module:InstallHooks()
   local function receivedMail(index, slot)
     if not observing or not trackingSources or not module:IsLoggingEnabled() then return end
     local items = inbox[index]
-    -- Open All can see attachments that were unavailable when the earlier mailbox event was cached.
-    if not items or not next(items) or (slot and not items[slot]) then
+    local refresh = not items or not next(items) or (slot and not items[slot])
+    if GetInboxNumItems and GetInboxItemLink and GetInboxItem then
+      local sender = GetInboxHeaderInfo and select(3, GetInboxHeaderInfo(index))
+      local reindexed = GetInboxNumItems() < #inbox
+      if sender == "" then sender = nil end
+      for attachment = slot or 1, slot or (ATTACHMENTS_MAX_RECEIVE or ATTACHMENTS_MAX or 16) do
+        local link = GetInboxItemLink(index, attachment)
+        local count = link and select(4, GetInboxItem(index, attachment))
+        if link and count and count > 0 then
+          local old = items and items[attachment]
+          -- A removed message can shift another into the same index before MAIL_INBOX_UPDATE.
+          if reindexed or not old or old.link ~= link
+            or old.count ~= count or old.sender ~= sender then
+            refresh = true
+            break
+          end
+        end
+      end
+    end
+    -- Keep cached attachments when the native pickup already hid their live data.
+    if refresh then
       module:OnInboxUpdate()
       items = inbox[index]
     end
