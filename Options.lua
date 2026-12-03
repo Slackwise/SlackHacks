@@ -1344,25 +1344,79 @@ local function essentialItemOptions()
       order = 0,
     },
   }
+  local groups = {}
   for index, item in ipairs(Self.ListviewBag.ESSENTIAL_ITEMS) do
     local id, defaultName = item.id, item.name
-    args["item:" .. id] = {
+    if item.group then
+      local group = groups[item.group]
+      if not group then
+        group = { ids = {}, order = index }
+        groups[item.group] = group
+      end
+      group.ids[#group.ids + 1] = id
+    else
+      args["item:" .. id] = {
+        type = "toggle",
+        name = function() return item.category and defaultName or C_Item.GetItemInfo(id) or defaultName end,
+        --- Hide built-in items unavailable on this client.
+        ---@return boolean hidden Whether the item is unavailable.
+        hidden = function() return not Self.ListviewBag:IsEssentialItemAvailable(id) end,
+        get = function() syncEssentialSearch(); return db.profile.listviewBag.essentialItems[id] ~= false end,
+        set = function(_, value)
+          syncEssentialSearch()
+          db.profile.listviewBag.essentialItems[id] = value
+          if Self.ListviewBag then Self.ListviewBag:Refresh() end
+        end,
+        width = 1.5,
+        order = index,
+      }
+    end
+  end
+  for key, group in pairs(groups) do
+    args[key] = {
       type = "toggle",
-      name = function() return C_Item.GetItemInfo(id) or defaultName end,
-      --- Hide built-in items unavailable on this client.
-      ---@return boolean hidden Whether the item is unavailable.
-      hidden = function() return not Self.ListviewBag:IsEssentialItemAvailable(id) end,
-      get = function() syncEssentialSearch(); return db.profile.listviewBag.essentialItems[id] ~= false end,
+      tristate = true,
+      name = key == "rods" and "Enchanting Rods (All)" or "Shaman Totems (All)",
+      desc = "A mixed checkbox preserves previous individual choices until changed.",
+      --- Hide groups with no items available on this client.
+      ---@return boolean hidden Whether all group items are unavailable.
+      hidden = function()
+        for _, id in ipairs(group.ids) do
+          if Self.ListviewBag:IsEssentialItemAvailable(id) then return false end
+        end
+        return true
+      end,
+      --- Reflect mixed legacy preferences without overwriting them.
+      ---@return boolean|nil enabled Group state, or nil when selections differ.
+      get = function()
+        syncEssentialSearch()
+        local enabled
+        for _, id in ipairs(group.ids) do
+          if Self.ListviewBag:IsEssentialItemAvailable(id) then
+            local value = db.profile.listviewBag.essentialItems[id] ~= false
+            if enabled ~= nil and enabled ~= value then return nil end
+            enabled = value
+          end
+        end
+        return enabled
+      end,
+      --- Set the available members together, preserving preferences for other clients.
+      ---@param _ table AceConfig info.
+      ---@param value boolean|nil Requested checkbox state.
       set = function(_, value)
         syncEssentialSearch()
-        db.profile.listviewBag.essentialItems[id] = value
+        for _, id in ipairs(group.ids) do
+          if Self.ListviewBag:IsEssentialItemAvailable(id) then
+            db.profile.listviewBag.essentialItems[id] = value == true
+          end
+        end
         if Self.ListviewBag then Self.ListviewBag:Refresh() end
       end,
       width = 1.5,
-      order = index,
+      order = group.order,
     }
   end
-  for index, choice in ipairs({ { key = "arrows", name = "Arrows" }, { key = "soulShards", name = "Soul Shards" } }) do
+  for index, choice in ipairs({ { key = "arrows", name = "Arrows (All)" }, { key = "soulShards", name = "Soul Shards" } }) do
     local key = choice.key
     args[key] = {
       type = "toggle",

@@ -7,6 +7,9 @@
 #### InventoryLog
 - Fixed some mail attachments being missed when messages shift during Open All.
 
+#### ListviewBag
+- Essentials now groups fishing poles, enchanting rods, and Shaman totems under shared options.
+
 ## v49
 
 ### Changes

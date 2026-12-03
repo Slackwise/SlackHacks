@@ -148,6 +148,7 @@ end
 do
   local classify = upvalue(upvalue(module.OnMailSendSuccess, "collectRecipientMailItems"), "itemCategory")
   local saved = profile.essentialItems
+  local savedRefreshes = refreshes
   profile.essentialItems = { [211527] = false, [20815] = false, arrows = true, soulShards = true }
   profile.customEssentialItems = { [280612] = { name = "Night Watchman's Torch" } }
   --- Rebuild the Essentials options for a selected client.
@@ -159,20 +160,40 @@ do
     return getOptions().args.inventory.args.listviewBag.args.essentials.args
   end
   local options = checkClient(true, false)
+  assert(options.totems.hidden() and not options.rods.hidden()
+    and options["item:6256"].name() == "Fishing Poles (All)" and options.arrows.name == "Arrows (All)",
+    "Grouped Essentials must have accurate labels and hide unavailable totems")
   for _, id in ipairs({ 5175, 5176, 5177, 5178 }) do
-    local option = options["item:" .. id]
-    assert(option and option.hidden(), "Retail must hide the removed elemental totem " .. id)
     assert(classify({ itemID = id, classID = 12, quality = 1 }, profile) == "quest",
       "Retail must not treat a removed elemental totem as Essential")
   end
-  for _, id in ipairs({ 211527, 280612, 4471, 6339, 11130, 11145, 16207, 20824 }) do
+  for _, id in ipairs({ 211527, 280612, 4471, 20824 }) do
     assert(options["item:" .. id].hidden(), "Retail must hide unavailable item " .. id)
     assert(classify({ itemID = id, classID = 15, quality = 1 }, profile) == "other",
       "Retail must not classify unavailable item " .. id .. " as Essential")
   end
-  for _, id in ipairs({ 6948, 2901, 7005, 5956, 6219, 10498, 6256, 6218, 20815, 40892, 40893, 40772 }) do
+  for _, id in ipairs({ 6948, 2901, 7005, 5956, 6219, 10498, 6256, 20815, 40892, 40893, 40772 }) do
     assert(not options["item:" .. id].hidden(), "Retail must show available item " .. id)
   end
+  local pole = { itemID = 6365, classID = 2, subclassID = 20, equipLoc = "INVTYPE_2HWEAPON", quality = 1 }
+  local retailPole = { itemID = 198225, classID = 19, subclassID = 9,
+    equipLoc = "INVTYPE_PROFESSION_TOOL", quality = 1 }
+  local fishingHat = { itemID = 100001, classID = 19, subclassID = 9,
+    equipLoc = "INVTYPE_PROFESSION_GEAR", quality = 1 }
+  local rod = { itemID = 201601, classID = 19, subclassID = 8,
+    equipLoc = "INVTYPE_PROFESSION_TOOL", quality = 1 }
+  assert(classify(pole, profile) == "special" and classify(retailPole, profile) == "special"
+    and classify(fishingHat, profile) ~= "special" and classify(rod, profile) == "special",
+    "Native item types must include poles and enchanting tools without including profession accessories")
+  options["item:6256"].set(nil, false)
+  assert(classify(pole, profile) ~= "special" and classify(retailPole, profile) ~= "special"
+    and classify({ itemID = 6256, classID = 2, subclassID = 20, quality = 1 }, profile) ~= "special",
+    "The existing fishing-pole opt-out must apply to the entire category")
+  options["item:6256"].set(nil, true)
+  options.rods.set(nil, false)
+  assert(classify(rod, profile) ~= "special" and profile.essentialItems[6339] == nil,
+    "Retail group changes must not overwrite options unavailable on this client")
+  options.rods.set(nil, true)
   local itemInfo = C_Item.GetItemInfo
   C_Item.GetItemInfo = function() return nil end
   assert(not options["item:6948"].hidden() and options["item:6948"].name() == "Hearthstone",
@@ -184,23 +205,35 @@ do
     and classify({ itemID = 2512, classID = 6, subclassID = 2, quality = 1 }, profile) == "other",
     "Retail must ignore saved arrow and Soul Shard preferences.")
   options = checkClient(false, true)
+  assert(not options.totems.hidden() and options.totems.get() and options.rods.get())
   for _, id in ipairs({ 5175, 5176, 5177, 5178 }) do
-    local option = options["item:" .. id]
     local item = { itemID = id, classID = 12, quality = 1 }
-    assert(option and not option.hidden() and option.get() and classify(item, profile) == "special",
-      "Forever elemental totems must be visible and classified as Essentials by default")
-    option.set(nil, false)
-    assert(not option.get() and classify(item, profile) == "quest",
-      "Disabling an elemental totem must restore its normal category")
-    option.set(nil, true)
+    assert(classify(item, profile) == "special", "Forever elemental totems must be Essentials by default")
   end
+  profile.essentialItems[5175] = false
+  assert(options.totems.get() == nil and classify({ itemID = 5175, classID = 12, quality = 1 }, profile) == "quest"
+    and classify({ itemID = 5176, classID = 12, quality = 1 }, profile) == "special",
+    "Mixed legacy choices must remain unchanged and show a mixed state")
+  options.totems.set(nil, false)
+  for _, id in ipairs({ 5175, 5176, 5177, 5178 }) do
+    assert(classify({ itemID = id, classID = 12, quality = 1 }, profile) == "quest",
+      "Disabling the totem group must disable all elemental totems")
+  end
+  options.totems.set(nil, true)
+  profile.essentialItems[6339] = false
+  assert(options.rods.get() == nil and classify({ itemID = 6339, classID = 15, quality = 1 }, profile) == "other",
+    "Mixed rod preferences must be preserved")
+  options.rods.set(nil, false)
+  assert(classify({ itemID = 6218, classID = 15, quality = 1 }, profile) == "other"
+    and classify({ itemID = 16207, classID = 15, quality = 1 }, profile) == "other")
+  options.rods.set(nil, true)
   for _, id in ipairs({ 20815, 20824, 40892, 40893, 40772 }) do
     assert(options["item:" .. id].hidden(), "Forever must hide unavailable item " .. id)
     assert(classify({ itemID = id, classID = 15, quality = 1 }, profile) == "other",
       "Forever must not classify unavailable item " .. id .. " as Essential")
   end
   for _, id in ipairs({ 6948, 211527, 280612, 2901, 7005, 5956, 4471, 6219, 10498, 6256,
-    6218, 6339, 11130, 11145, 16207 }) do
+    }) do
     assert(not options["item:" .. id].hidden(), "Forever must show available item " .. id)
   end
   assert(not options.arrows.hidden() and not options.soulShards.hidden()
@@ -212,8 +245,17 @@ do
     and classify({ itemID = 2512, classID = 6, subclassID = 2, quality = 1 }, profile) == "special")
   options = checkClient(false, false)
   assert(options["item:280612"].hidden(), "The Forever-only torch must not appear on other clients.")
+  assert(classify({ itemID = 22461, classID = 15, quality = 1 }, profile) == "special"
+    and classify({ itemID = 46978, classID = 4, quality = 1 }, profile) == "special",
+    "Other Classic clients must include later enchanting rods and the combined Shaman totem")
+  options.rods.set(nil, false)
+  options.totems.set(nil, false)
+  assert(classify({ itemID = 22461, classID = 15, quality = 1 }, profile) ~= "special"
+    and classify({ itemID = 46978, classID = 4, quality = 1 }, profile) ~= "special",
+    "Grouped choices must also control later Classic additions")
   retail, forever = false, true
   profile.essentialItems, profile.customEssentialItems = saved, {}
+  refreshes = savedRefreshes
 end
 local tinderOption = bagOptions.essentials.args["item:4471"]
 assert(tinderOption and tinderOption.get()
@@ -386,7 +428,8 @@ assert(essentials.inline and essentials.name == '"Essentials" Filter Items'
   and essentials.order > bagOptions.autoBankItems.order)
 assert(essentials.args.description.name == "These items are common to all players but you usually don't interact with them directly.")
 for _, item in ipairs(module.ESSENTIAL_ITEMS) do
-  assert(essentials.args["item:" .. item.id].get(), item.name .. " must be checked by default")
+  local option = essentials.args[item.group or "item:" .. item.id]
+  if not option.hidden() then assert(option.get(), item.name .. " must be checked by default") end
 end
 assert(not essentials.args.arrows.get() and not essentials.args.soulShards.get())
 essentials.args["item:6948"].set(nil, false)
