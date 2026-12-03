@@ -53,7 +53,7 @@ function SlackHacks:NewModule()
   end
   --- Record an event subscription.
   ---@param event string Event name.
-  function module:RegisterEvent(event) self.events[event] = true end
+  function module:RegisterEvent(event, handler) self.events[event] = handler or true end
   --- Clear event subscriptions.
   function module:UnregisterAllEvents() self.events = {} end
   module.events = {}
@@ -101,6 +101,9 @@ local function standaloneWindow()
   function window:SetShown(shown) self.shown = shown end
   --- Hide the window.
   function window:Hide() self.shown = false end
+    --- Report standalone visibility.
+    ---@return boolean visible Whether the window is shown.
+    function window:IsVisible() return self.shown end
   return window
 end
 
@@ -173,5 +176,69 @@ assert(guildies.active and #stackedWindow.ScrollBox.sections == 2 and not guildW
 info:SetStackLists(false)
 assert(not stackedWindow.shown and friendWindow.shown and guildWindow.shown,
   "Unstacking must restore both standalone windows")
+
+do
+  local timers, redraws = {}, 0
+  C_Timer = {
+    After = function(delay, callback) timers[#timers + 1] = { delay = delay, callback = callback } end,
+  }
+  local originalRefresh = info.RefreshPlayersOnline
+  --- Count refreshes without rebuilding the standalone windows.
+  function info:RefreshPlayersOnline() redraws = redraws + 1 end
+  friendWindow.shown, guildWindow.shown = false, false
+  friends.events.FRIENDLIST_UPDATE()
+  friends.events.SOCIAL_QUEUE_UPDATE()
+  guildies.events.GUILD_ROSTER_UPDATE()
+  guildies.events.SOCIAL_QUEUE_UPDATE()
+  assert(#timers == 2 and redraws == 0 and timers[1].delay == 0.2 and timers[2].delay == 0.2,
+    "Friend and guild event bursts must each defer and coalesce their refresh")
+  timers[1].callback()
+  timers[2].callback()
+  assert(redraws == 2, "Deferred events must refresh both lists, including when stacked")
+
+  friends.events.FRIENDLIST_UPDATE()
+  guildies.events.GUILD_ROSTER_UPDATE()
+  local oldFriend, oldGuild = timers[3].callback, timers[4].callback
+  friends:Disable()
+  guildies:Disable()
+  friends:Enable()
+  guildies:Enable()
+  friends.events.FRIENDLIST_UPDATE()
+  guildies.events.GUILD_ROSTER_UPDATE()
+  local before = redraws
+  oldFriend()
+  oldGuild()
+  assert(redraws == before, "Callbacks from a disabled lifecycle must not run a new lifecycle's refresh early")
+  friendWindow.shown, guildWindow.shown = false, false
+  timers[5].callback()
+  timers[6].callback()
+  assert(redraws == before + 2, "New lifecycle callbacks must still refresh both lists")
+
+  local _, refreshFriends = upvalue(friends.events.FRIENDLIST_UPDATE, "refresh")
+  friends.events.FRIENDLIST_UPDATE()
+  local oldRefresh = timers[#timers].callback
+  refreshFriends()
+  friends.events.FRIENDLIST_UPDATE()
+  before = redraws
+  oldRefresh()
+  assert(redraws == before, "A superseded refresh timer must not run a newer event's refresh early")
+  timers[#timers].callback()
+  assert(redraws == before + 1, "The newer event must retain its own delayed refresh")
+
+  local requests = 0
+  IsInGuild = function() return true end
+  C_GuildInfo = { GuildRoster = function() requests = requests + 1 end }
+  guildies.events.PLAYER_ENTERING_WORLD()
+  local oldRoster = timers[#timers].callback
+  guildies:Disable()
+  guildies:Enable()
+  guildies.events.PLAYER_ENTERING_WORLD()
+  local newRoster = timers[#timers].callback
+  guildies.events.GUILD_ROSTER_UPDATE()
+  oldRoster()
+  newRoster()
+  assert(requests == 1, "Only the active lifecycle may request a delayed guild roster")
+  info.RefreshPlayersOnline = originalRefresh
+end
 
 print("Players Online lifecycle tests passed")

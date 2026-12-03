@@ -85,6 +85,7 @@ local instanceIcons -- Zone name -> inline icon markup; built once by getInstanc
 -- Untruncated widths of the widest name and location, measured by populate().
 local nameColumnWidth, zoneColumnWidth = 0, 0
 local refreshPending = false
+local refreshGeneration = 0
 
 --- Returns a lookup from instance name to its inline Dungeon/Raid/Delve icon, built once from local game data
 --- (the Encounter Journal), so it costs no server requests.
@@ -646,8 +647,10 @@ end
 local function scheduleRefresh()
   if refreshPending then return end
   refreshPending = true
+  refreshGeneration = refreshGeneration + 1
+  local generation = refreshGeneration
   C_Timer.After(REFRESH_DELAY, function()
-    if refreshPending then refresh() end
+    if generation == refreshGeneration and refreshPending then refresh() end
   end)
 end
 
@@ -954,6 +957,8 @@ end
 --- Stops listening for friend changes, hides the window and its opacity panel, and drops the Friends section
 --- from the stacked Players Online window.
 function module:OnDisable()
+  refreshGeneration = refreshGeneration + 1
+  refreshPending = false
   self:UnregisterAllEvents()
   if window then window:Hide() end
   if opacityPanel then opacityPanel:Hide() end

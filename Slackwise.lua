@@ -776,6 +776,13 @@ BINDINGS = {
     },
     PRIEST = {
       CLASS = {
+        -- Click-Casting
+        {"BUTTON1",               "Flash Heal",         BT.CLICKCAST},
+        {"CTRL-SHIFT-BUTTON1",    "Resurrection",       BT.CLICKCAST},
+        {"ALT-CTRL-SHIFT-BUTTON1","Resurrection",       BT.CLICKCAST},
+        {"CTRL-BUTTON4",          "Leap of Faith",      BT.CLICKCAST},
+        {"CTRL-BUTTON5",          "Levitate",           BT.CLICKCAST},
+
         {"2",                "Flash Heal"},
         {"4",                "Shadow Word: Pain"},
         {"Q",                ""},
@@ -791,9 +798,8 @@ BINDINGS = {
         {"G",                "ULT", BT.MACRO},
         {"SHIFT-G",          "PI_SELF", BT.MACRO},
         {"Z",                "FEATHER_SELF", BT.MACRO},
-        {"SHIFT-Z",          "Fade"},
-        {"CTRL-Z",           "Shadowmeld"},
-        {"CTRL-SHIFT-Z",     "Shadowmeld"},
+        {"SHIFT-Z",          "Will to Survive"},
+        {"CTRL-Z",           "Fade"},
         {"ALT-CTRL-Z",       "REZ", BT.MACRO},
         {"X",                "LEVITATE_SELF", BT.MACRO},
         {"C",                "Holy Nova"},
@@ -809,6 +815,12 @@ BINDINGS = {
       DISCIPLINE = {
       },
       HOLY = {
+        -- Click-Casting
+        {"SHIFT-BUTTON1",         "Prayer of Healing",  BT.CLICKCAST},
+        {"BUTTON2",               "Prayer of Mending",  BT.CLICKCAST},
+        {"BUTTON3",               "Holy Word: Serenity",BT.CLICKCAST},
+        {"BUTTON4",               "Guardian Spirit",    BT.CLICKCAST},
+        {"BUTTON5",               "Purify",             BT.CLICKCAST},
         {"1",                "Holy Word: Serenity"},
         {"4",                "Holy Word: Chastise"},
         {"R",                "Holy Fire"},
@@ -985,16 +997,20 @@ BINDINGS = {
       {"B",                      "FOLLOWTARGET", BT.COMMAND},
       
       --Click-Casting
-      {"BUTTON1",                 "Flash of Light", BT.CLICKCAST},
-      {"SHIFT-BUTTON1",           "Holy Light", BT.CLICKCAST},
-      {"ALT-CTRL-BUTTON1",        "Redemption", BT.CLICKCAST},
-      {"ALT-CTRL-SHIFT-BUTTON1",  "Redemption", BT.CLICKCAST},
-      {"BUTTON2",                 "Holy Light", BT.CLICKCAST},
-      {"ALT-CTRL-BUTTON1",        "Lay on Hands", BT.CLICKCAST},
+      {"BUTTON1",                 "Flash of Light",         BT.CLICKCAST},
+      {"SHIFT-BUTTON1",           "Holy Light",             BT.CLICKCAST},
+      {"ALT-CTRL-BUTTON1",        "Redemption",             BT.CLICKCAST},
+      {"ALT-CTRL-SHIFT-BUTTON1",  "Redemption",             BT.CLICKCAST},
+      {"BUTTON2",                 "Holy Light",             BT.CLICKCAST},
+      {"ALT-CTRL-BUTTON1",        "Lay on Hands",           BT.CLICKCAST},
       {"BUTTON4",                 "Blessing of Sacrifice",  BT.CLICKCAST},
       {"SHIFT-BUTTON4",           "Blessing of Freedom",    BT.CLICKCAST},
       {"CTRL-BUTTON4",            "Blessing of Protection", BT.CLICKCAST},
-      {"BUTTON5",                 "Purify",     BT.CLICKCAST},
+      {"ALT-BUTTON4",             "Blessing of Wisdom",     BT.CLICKCAST},
+      {"ALT-SHIFT-BUTTON4",       "Blessing of Salvation",  BT.CLICKCAST},
+      {"CTRL-SHIFT-BUTTON4",      "Blessing of Might",      BT.CLICKCAST},
+      {"ALT-CTRL-SHIFT-BUTTON4",  "Blessing of Kings",      BT.CLICKCAST},
+      {"BUTTON5",                 "Purify",                 BT.CLICKCAST},
 
       -- General
       {"F9",      "SHAPESHIFTBUTTON1", BT.COMMAND},

@@ -149,21 +149,28 @@ module.ESSENTIAL_ITEMS = {
   { id = 4471, name = "Flint and Tinder", unavailableRetail = true },
   { id = 6219, name = "Arclight Spanner" },
   { id = 10498, name = "Gyromatic Micro-Adjustor" },
-  { id = 6256, name = "Fishing Pole" },
+  { id = 6256, name = "Fishing Poles (All)", category = true },
   { id = 20815, name = "Jeweler's Toolset", unavailableForever = true },
   { id = 20824, name = "Simple Grinder", unavailableRetail = true, unavailableForever = true },
   { id = 40892, name = "Hammer Pick", unavailableForever = true },
   { id = 40893, name = "Bladed Pickaxe", unavailableForever = true },
   { id = 40772, name = "Gnomish Army Knife", unavailableForever = true },
-  { id = 6218, name = "Runed Copper Rod" },
-  { id = 6339, name = "Runed Silver Rod", unavailableRetail = true },
-  { id = 11130, name = "Runed Golden Rod", unavailableRetail = true },
-  { id = 11145, name = "Runed Truesilver Rod", unavailableRetail = true },
-  { id = 16207, name = "Runed Arcanite Rod", unavailableRetail = true },
-  { id = 5175, name = "Earth Totem", unavailableRetail = true },
-  { id = 5176, name = "Fire Totem", unavailableRetail = true },
-  { id = 5177, name = "Water Totem", unavailableRetail = true },
-  { id = 5178, name = "Air Totem", unavailableRetail = true },
+  { id = 6218, name = "Runed Copper Rod", group = "rods" },
+  { id = 6339, name = "Runed Silver Rod", group = "rods", unavailableRetail = true },
+  { id = 11130, name = "Runed Golden Rod", group = "rods", unavailableRetail = true },
+  { id = 11145, name = "Runed Truesilver Rod", group = "rods", unavailableRetail = true },
+  { id = 16207, name = "Runed Arcanite Rod", group = "rods", unavailableRetail = true },
+  { id = 22461, name = "Runed Fel Iron Rod", group = "rods", unavailableRetail = true, unavailableForever = true },
+  { id = 22462, name = "Runed Adamantite Rod", group = "rods", unavailableRetail = true, unavailableForever = true },
+  { id = 22463, name = "Runed Eternium Rod", group = "rods", unavailableRetail = true, unavailableForever = true },
+  { id = 44452, name = "Runed Titanium Rod", group = "rods", unavailableRetail = true, unavailableForever = true },
+  { id = 52723, name = "Runed Elementium Rod", group = "rods", unavailableRetail = true, unavailableForever = true },
+  { id = 164766, name = "Iwen's Enchanting Rod", group = "rods", unavailableForever = true },
+  { id = 5175, name = "Earth Totem", group = "totems", unavailableRetail = true },
+  { id = 5176, name = "Fire Totem", group = "totems", unavailableRetail = true },
+  { id = 5177, name = "Water Totem", group = "totems", unavailableRetail = true },
+  { id = 5178, name = "Air Totem", group = "totems", unavailableRetail = true },
+  { id = 46978, name = "Totem of the Earthen Ring", group = "totems", unavailableRetail = true, unavailableForever = true },
 }
 local ESSENTIAL_ITEM_IDS = {}
 for _, item in ipairs(module.ESSENTIAL_ITEMS) do ESSENTIAL_ITEM_IDS[item.id] = item end
@@ -1453,9 +1460,15 @@ local function itemCategory(group, bag, ignoreEssentials)
   if not ignoreEssentials then
     bag = bag or settings()
     local arrow = group.classID == PROJECTILE_CLASS_ID and group.subclassID == ARROW_SUBCLASS_ID
+    local professionTool = group.classID == 19 and group.equipLoc == "INVTYPE_PROFESSION_TOOL"
+    local fishingPole = group.classID == 2 and group.subclassID == 20
+      or professionTool and group.subclassID == 9
+    local enchantingRod = professionTool and group.subclassID == 8
     if not (arrow and isRetail()) and module:IsEssentialItemAvailable(group.itemID)
       and (bag.customEssentialItems[group.itemID]
         or (ESSENTIAL_ITEM_IDS[group.itemID] and bag.essentialItems[group.itemID] ~= false)
+        or (fishingPole and bag.essentialItems[6256] ~= false)
+        or (enchantingRod and bag.essentialItems[6218] ~= false)
         or (group.itemID == SOUL_SHARD_ITEM_ID and bag.essentialItems.soulShards)
         or (arrow and bag.essentialItems.arrows)) then
       return "special"

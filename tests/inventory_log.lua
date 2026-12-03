@@ -987,6 +987,60 @@ assert(data.entries[1].counterparty == "Bulk Sender-Realm",
 
 reset(5)
 MailFrame:Show()
+inbox = { { sender = "Bulk Sender-Realm", { link = link, count = 1 } } }
+log:OnInboxUpdate("MAIL_SHOW")
+inbox[1][2] = { link = other, count = 2 }
+hooks.AutoLootMailItem(1)
+bags[0][1].stackCount, bags[0][2] = 6, stack(other, 2)
+log:OnAcquiredBagUpdate()
+local partial = {}
+for _, entry in ipairs(data.entries) do partial[entry.link] = entry end
+assert(#data.entries == 2 and partial[link] and partial[other] and partial[other].quantity == 2,
+  "Bulk pickup must refresh missing attachments even when another attachment was already cached")
+
+reset(5)
+MailFrame:Show()
+inbox = { { sender = "First Sender-Realm", { link = link, count = 1 } },
+  { sender = "Second Sender-Realm", { link = other, count = 2 } } }
+log:OnInboxUpdate("MAIL_SHOW")
+hooks.TakeInboxItem(1, 1)
+table.remove(inbox, 1)
+hooks.TakeInboxItem(1, 1)
+bags[0][1].stackCount, bags[0][2] = 6, stack(other, 2)
+log:OnAcquiredBagUpdate()
+local reindexed = {}
+for _, entry in ipairs(data.entries) do reindexed[entry.link] = entry end
+assert(#data.entries == 2 and reindexed[link] and reindexed[other]
+  and reindexed[link].counterparty == "First Sender-Realm"
+  and reindexed[other].counterparty == "Second Sender-Realm",
+  "Open All must identify a reindexed message even before the inbox update event")
+
+reset(5)
+MailFrame:Show()
+inbox = { { sender = "Same Sender-Realm", { link = link, count = 1 } },
+  { sender = "Same Sender-Realm", { link = link, count = 1 } } }
+log:OnInboxUpdate("MAIL_SHOW")
+hooks.TakeInboxItem(1, 1)
+table.remove(inbox, 1)
+hooks.TakeInboxItem(1, 1)
+bags[0][1].stackCount = 7
+log:OnAcquiredBagUpdate()
+assert(#data.entries == 2 and data.entries[1].quantity == 1 and data.entries[2].quantity == 1,
+  "Reindexed identical messages from the same sender must have separate request tokens")
+
+reset(5)
+MailFrame:Show()
+inbox = { { sender = "Original Sender-Realm", { link = link, count = 1 } } }
+log:OnInboxUpdate("MAIL_SHOW")
+inbox[1][1] = nil
+hooks.TakeInboxItem(1, 1)
+bags[0][1].stackCount = 6
+log:OnAcquiredBagUpdate()
+assert(#data.entries == 1 and data.entries[1].counterparty == "Original Sender-Realm",
+  "A post-hook must retain cached attachment data if native pickup already hid the slot")
+
+reset(5)
+MailFrame:Show()
 inbox = { { sender = "Money Sender-Realm" } }
 log:OnInboxUpdate("MAIL_SHOW")
 local beforeMoneyNotices = #notices
@@ -1220,6 +1274,40 @@ check(1, "Traded", 5, -1); check(2, "Trade Received", 5, 1)
 assert(#data.entries == 2 and data.entries[1].counterparty == "Late Partner-Realm"
   and data.entries[2].counterparty == "Late Partner-Realm",
   "Trade updates must capture a late-available partner for both sides of a net-zero exchange")
+
+reset(5)
+do
+  local first = "|Hitem:101:0:0:0:0:0:0:0:77:0|h[Example Item]|h"
+  local second = "|Hitem:101:0:0:0:0:0:0:0:78:0|h[Example Item]|h"
+  bags[-1] = { stack(first, 20), stack(second, 30) }
+  local original, parses = string.gmatch, 0
+  --- Count variant parsing while opening the bank.
+  ---@param text string Link payload.
+  ---@param pattern string Match pattern.
+  ---@return function iterator Native iterator.
+  function string.gmatch(text, pattern)
+    if pattern == "(.-):" then parses = parses + 1 end
+    return original(text, pattern)
+  end
+  log:OnInteraction("BANKFRAME_OPENED")
+  assert(parses == 0, "Opening a bank must postpone processing captured item identities")
+  bags[0][1].stackCount, bags[-1][1].stackCount = 4, 21
+  log:OnInteraction("BANKFRAME_OPENED")
+  log:Reconcile()
+  string.gmatch = original
+  assert(parses > 0, "Reconciliation must normalize the captured bank baseline")
+  check(1, "Banked", 1, -1)
+  assert(#data.entries == 1, "An immediate deposit and duplicate open event must preserve the opening baseline")
+  log:OnInteraction("BANKFRAME_CLOSED")
+end
+
+reset(5)
+guildBank = { { stack(link, 20) } }
+log:OnInteraction("GUILDBANKFRAME_OPENED")
+bags[0][1].stackCount, guildBank[1][1].stackCount = 4, 21
+log:OnInteraction("GUILDBANKFRAME_CLOSED")
+check(1, "Guild Banked", 1, -1)
+assert(#data.entries == 1, "Closing a guild bank before the timer must still record its transfer")
 
 reset(5)
 bags[-1] = { stack(link, 100) }

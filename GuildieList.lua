@@ -56,6 +56,7 @@ local OPACITY_STEP = 0.05
 local SCROLL_BAR_IDLE_ALPHA = 0.3 -- The scroll bar is dimmed until the window is hovered, like the DamageMeter.
 local FADE_DURATION = 0.25
 local ROSTER_REQUEST_DELAY = 2 -- GuildMembersOnline waits for roster data to settle after a loading screen.
+local REFRESH_DELAY = 0.2 -- Match the Friends List's event batching.
 local SETTINGS_MENU_TAG = "MENU_SLACKHACKS_GUILDIE_LIST_SETTINGS"
 
 -- Sort choices in menu order; `key` is the saved `sortBy` value.
@@ -79,6 +80,8 @@ local instanceIcons -- Zone name -> inline icon markup; built once by getInstanc
 -- Untruncated widths of the widest name and zone, measured by populate().
 local nameColumnWidth, zoneColumnWidth = 0, 0
 local memberClubInfo = {} -- Member GUID -> { faction, race, role, timerunningSeasonID }; filled by scanMemberClubInfo().
+local refreshPending, refreshGeneration = false, 0
+local lifecycleGeneration = 0
 
 --- Returns the Enum.PvPFaction for a race, used when club member info omits the faction (it often comes back nil).
 --- Neutral races (e.g. Pandaren, Dracthyr) have no fixed faction, so they return nil.
@@ -170,8 +173,20 @@ end
 
 --- Redraws the list wherever it's showing: this module's own window and the stacked Players Online window.
 local function refresh()
+  refreshPending = false
   if window and window:IsVisible() then populate() end
   Self.InfoDisplay:RefreshPlayersOnline()
+end
+
+--- Batch roster and social events without losing updates to a stacked list.
+local function scheduleRefresh()
+  if refreshPending then return end
+  refreshPending = true
+  refreshGeneration = refreshGeneration + 1
+  local generation = refreshGeneration
+  C_Timer.After(REFRESH_DELAY, function()
+    if generation == refreshGeneration and refreshPending then refresh() end
+  end)
 end
 
 --- Saves the list's sort order and re-sorts the list wherever it's showing.
@@ -813,9 +828,14 @@ function module:OnEnable()
   setOpacity(getSettings().opacity)
   setFitToContent(getSettings().fitToContent) -- Window is still hidden, so the fit itself happens in OnShow.
   applyListWindowInteraction(window, getSettings())
-  self:RegisterEvent("PLAYER_ENTERING_WORLD", function() C_Timer.After(ROSTER_REQUEST_DELAY, requestRoster) end)
-  self:RegisterEvent("GUILD_ROSTER_UPDATE", refresh)
-  self:RegisterEvent("SOCIAL_QUEUE_UPDATE", refresh) -- A member joined or left a group (see addGroupIcon).
+  self:RegisterEvent("PLAYER_ENTERING_WORLD", function()
+    local generation = lifecycleGeneration
+    C_Timer.After(ROSTER_REQUEST_DELAY, function()
+      if generation == lifecycleGeneration then requestRoster() end
+    end)
+  end)
+  self:RegisterEvent("GUILD_ROSTER_UPDATE", scheduleRefresh)
+  self:RegisterEvent("SOCIAL_QUEUE_UPDATE", scheduleRefresh) -- A member joined or left a group (see addGroupIcon).
   self:UpdateWindowShown()
   Self.InfoDisplay:RefreshPlayersOnline()
 end
@@ -823,6 +843,9 @@ end
 --- Stops listening for roster changes, hides the window and its opacity panel, and drops the Guildies section
 --- from the stacked Players Online window.
 function module:OnDisable()
+  lifecycleGeneration = lifecycleGeneration + 1
+  refreshGeneration = refreshGeneration + 1
+  refreshPending = false
   self:UnregisterAllEvents()
   if window then window:Hide() end
   if opacityPanel then opacityPanel:Hide() end

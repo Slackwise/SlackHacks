@@ -39,6 +39,7 @@ local CORRELATION_SECONDS = 5
 local ROW_HEIGHT = 23
 local PAPER_ICON = "Interface\\Icons\\INV_Scroll_03"
 local snapshot, pending, metadataCache, identityCache = nil, {}, {}, {}
+local bankBaseline, guildBankBaseline
 local auctionRequests = {}
 local merchantOpen, bankOpen, guildBankOpen, tradeOpen = false, false, false, false
 local loot, tradeItems, outgoingMail = {}, {}, {}
@@ -303,8 +304,9 @@ end
 --- Read visible bank quantities without rescanning player bags or equipped items.
 ---@param playerBags table Player bag identifiers to exclude.
 ---@param lastBag number Highest player bag identifier.
----@return table bank Quantities indexed by item identity.
-local function readBank(playerBags, lastBag)
+---@param raw boolean|nil Preserve links for deferred identity processing.
+---@return table bank Quantities indexed by identity, or by original link when raw.
+local function readBank(playerBags, lastBag, raw)
   local bank = {}
   if bankOpen then
     local bankBags = { [BANK_CONTAINER or -1] = true }
@@ -320,7 +322,7 @@ local function readBank(playerBags, lastBag)
         for slot = 1, C_Container.GetContainerNumSlots(bag) do
           local info = C_Container.GetContainerItemInfo(bag, slot)
           if info and info.hyperlink then
-            local identity = itemIdentity(info.hyperlink)
+            local identity = raw and info.hyperlink or itemIdentity(info.hyperlink)
             bank[identity] = (bank[identity] or 0) + info.stackCount
           end
         end
@@ -331,8 +333,9 @@ local function readBank(playerBags, lastBag)
 end
 
 --- Read accessible guild-bank quantities separately from personal and account banks.
----@return table bank Guild-bank quantities indexed by item identity.
-local function readGuildBank()
+---@param raw boolean|nil Preserve links for deferred identity processing.
+---@return table bank Guild-bank quantities indexed by identity, or by original link when raw.
+local function readGuildBank(raw)
   local bank = {}
   if guildBankOpen and GetNumGuildBankTabs then
     for tab = 1, GetNumGuildBankTabs() do
@@ -340,11 +343,23 @@ local function readGuildBank()
         local link = GetGuildBankItemLink(tab, slot)
         if link then
           local count = select(2, GetGuildBankItemInfo(tab, slot))
-          local identity = itemIdentity(link)
+          local identity = raw and link or itemIdentity(link)
           bank[identity] = (bank[identity] or 0) + count
         end
       end
     end
+  end
+  return bank
+end
+
+--- Convert the captured opening quantities after the window can render.
+---@param raw table Quantities indexed by original item link.
+---@return table bank Quantities indexed by stable item identity.
+local function normalizeBankBaseline(raw)
+  local bank = {}
+  for link, count in pairs(raw) do
+    local identity = itemIdentity(link)
+    bank[identity] = (bank[identity] or 0) + count
   end
   return bank
 end
@@ -533,6 +548,13 @@ function module:Reconcile(current)
   if not observing or not trackingSources or not self:IsLoggingEnabled() then return end
   -- A picked-up/split stack has temporarily left its slot. Wait until it is placed or deleted.
   if GetCursorInfo and GetCursorInfo() == "item" then return end
+  -- The raw baseline must be finalized before comparing an action that arrived before the timer.
+  if snapshot and bankBaseline then
+    snapshot.bank, bankBaseline = normalizeBankBaseline(bankBaseline), nil
+  end
+  if snapshot and guildBankBaseline then
+    snapshot.guildBank, guildBankBaseline = normalizeBankBaseline(guildBankBaseline), nil
+  end
   current = current or readInventory()
   if snapshot then
     local identities = {}
@@ -611,6 +633,7 @@ function module:ResetTracking()
   self:UnregisterEvent("PLAYER_REGEN_ENABLED")
   lootSourceRetries = {}
   pending, metadataCache, identityCache, snapshot, auctionRequests = {}, {}, {}, nil, {}
+  bankBaseline, guildBankBaseline = nil, nil
   loot, tradeItems, outgoingMail = {}, {}, {}
   inbox = {}
   legacyAuctionLink, legacyAuctionRequest, outgoingMailRecipient = nil, nil, nil
@@ -1042,26 +1065,29 @@ function module:OnInteraction(event)
   elseif event == "MERCHANT_CLOSED" then
     merchantOpen = false
   elseif event == "BANKFRAME_OPENED" or event == "GUILDBANKFRAME_OPENED" then
+    local alreadyOpen = event == "BANKFRAME_OPENED" and bankOpen or event == "GUILDBANKFRAME_OPENED" and guildBankOpen
     if event == "BANKFRAME_OPENED" then bankOpen = true else guildBankOpen = true end
     -- Opening a bank must not make all of its pre-existing contents look like new deposits.
-    if snapshot then
+    if snapshot and not alreadyOpen then
       if event == "BANKFRAME_OPENED" then
         local playerBags, lastBag = {}, 0
         for _, bag in ipairs(Self.ListviewBag:GetInventoryBagIDs()) do
           playerBags[bag], lastBag = true, math.max(lastBag, bag)
         end
-        snapshot.bank = readBank(playerBags, lastBag)
+        bankBaseline = readBank(playerBags, lastBag, true)
       else
-        snapshot.guildBank = readGuildBank()
+        guildBankBaseline = readGuildBank(true)
       end
     end
   elseif event == "BANKFRAME_CLOSED" or event == "GUILDBANKFRAME_CLOSED" then
     self:Reconcile()
     if event == "BANKFRAME_CLOSED" then
       bankOpen = false
+      bankBaseline = nil
       if snapshot then snapshot.bank = {} end
     else
       guildBankOpen = false
+      guildBankBaseline = nil
       if snapshot then snapshot.guildBank = {} end
     end
   elseif event == "TRADE_SHOW" then
@@ -1162,8 +1188,27 @@ function module:InstallHooks()
   local function receivedMail(index, slot)
     if not observing or not trackingSources or not module:IsLoggingEnabled() then return end
     local items = inbox[index]
-    -- Open All can see attachments that were unavailable when the earlier mailbox event was cached.
-    if not items or not next(items) or (slot and not items[slot]) then
+    local refresh = not items or not next(items) or (slot and not items[slot])
+    if GetInboxNumItems and GetInboxItemLink and GetInboxItem then
+      local sender = GetInboxHeaderInfo and select(3, GetInboxHeaderInfo(index))
+      local reindexed = GetInboxNumItems() < #inbox
+      if sender == "" then sender = nil end
+      for attachment = slot or 1, slot or (ATTACHMENTS_MAX_RECEIVE or ATTACHMENTS_MAX or 16) do
+        local link = GetInboxItemLink(index, attachment)
+        local count = link and select(4, GetInboxItem(index, attachment))
+        if link and count and count > 0 then
+          local old = items and items[attachment]
+          -- A removed message can shift another into the same index before MAIL_INBOX_UPDATE.
+          if reindexed or not old or old.link ~= link
+            or old.count ~= count or old.sender ~= sender then
+            refresh = true
+            break
+          end
+        end
+      end
+    end
+    -- Keep cached attachments when the native pickup already hid their live data.
+    if refresh then
       module:OnInboxUpdate()
       items = inbox[index]
     end
@@ -1274,6 +1319,7 @@ function module:OnDisable()
   self:UnhookAll()
   merchantOpen, bankOpen, guildBankOpen, tradeOpen = false, false, false, false
   pending, metadataCache, identityCache, auctionRequests = {}, {}, {}, {}
+  bankBaseline, guildBankBaseline = nil, nil
   loot, tradeItems, outgoingMail = {}, {}, {}
   lootSourceRetries, questTitleRequests = {}, {}
   pendingQuestTitles = 0
