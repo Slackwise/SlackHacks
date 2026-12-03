@@ -780,6 +780,8 @@ BINDINGS = {
         {"BUTTON1",               "Flash Heal",         BT.CLICKCAST},
         {"CTRL-SHIFT-BUTTON1",    "Resurrection",       BT.CLICKCAST},
         {"ALT-CTRL-SHIFT-BUTTON1","Resurrection",       BT.CLICKCAST},
+        {"CTRL-BUTTON4",          "Leap of Faith",      BT.CLICKCAST},
+        {"CTRL-BUTTON5",          "Levitate",           BT.CLICKCAST},
 
         {"2",                "Flash Heal"},
         {"4",                "Shadow Word: Pain"},
