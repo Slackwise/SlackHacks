@@ -1276,6 +1276,40 @@ assert(#data.entries == 2 and data.entries[1].counterparty == "Late Partner-Real
   "Trade updates must capture a late-available partner for both sides of a net-zero exchange")
 
 reset(5)
+do
+  local first = "|Hitem:101:0:0:0:0:0:0:0:77:0|h[Example Item]|h"
+  local second = "|Hitem:101:0:0:0:0:0:0:0:78:0|h[Example Item]|h"
+  bags[-1] = { stack(first, 20), stack(second, 30) }
+  local original, parses = string.gmatch, 0
+  --- Count variant parsing while opening the bank.
+  ---@param text string Link payload.
+  ---@param pattern string Match pattern.
+  ---@return function iterator Native iterator.
+  function string.gmatch(text, pattern)
+    if pattern == "(.-):" then parses = parses + 1 end
+    return original(text, pattern)
+  end
+  log:OnInteraction("BANKFRAME_OPENED")
+  assert(parses == 0, "Opening a bank must postpone processing captured item identities")
+  bags[0][1].stackCount, bags[-1][1].stackCount = 4, 21
+  log:OnInteraction("BANKFRAME_OPENED")
+  log:Reconcile()
+  string.gmatch = original
+  assert(parses > 0, "Reconciliation must normalize the captured bank baseline")
+  check(1, "Banked", 1, -1)
+  assert(#data.entries == 1, "An immediate deposit and duplicate open event must preserve the opening baseline")
+  log:OnInteraction("BANKFRAME_CLOSED")
+end
+
+reset(5)
+guildBank = { { stack(link, 20) } }
+log:OnInteraction("GUILDBANKFRAME_OPENED")
+bags[0][1].stackCount, guildBank[1][1].stackCount = 4, 21
+log:OnInteraction("GUILDBANKFRAME_CLOSED")
+check(1, "Guild Banked", 1, -1)
+assert(#data.entries == 1, "Closing a guild bank before the timer must still record its transfer")
+
+reset(5)
 bags[-1] = { stack(link, 100) }
 local readBagSlots, readEquipped = C_Container.GetContainerNumSlots, GetInventoryItemLink
 --- Reject rescanning player bags while capturing the bank's opening baseline.

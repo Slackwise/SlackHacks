@@ -6,9 +6,13 @@
 
 #### InventoryLog
 - Fixed some mail attachments being missed when messages shift during Open All.
+- Reduced processing when opening banks while preserving immediate transfers.
 
 #### ListviewBag
 - Essentials now groups fishing poles, enchanting rods, and Shaman totems under shared options.
+
+### Info Display
+- Coalesced guild roster updates to reduce repeated Friends and Guildie list refreshes.
 
 ## v49
 
