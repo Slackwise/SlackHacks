@@ -13,6 +13,7 @@
 ## OptionalDeps: Auctionator, Auctionator_PriceHistoryTrends
 embeds.xml
 Init.lua
+Scheduler.lua
 Debug.lua
 Core.lua
 StaticData.lua

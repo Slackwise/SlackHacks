@@ -3243,9 +3243,9 @@ options = {
           ---@param info table AceConfig option path.
           ---@return boolean enabled Whether this container is enabled.
           get = function(info) return db.profile.utilities.autoOpenLootContainers[info[#info]] end,
-          --- Updates acquisition tracking without opening containers already in the bags.
+          --- Updates container tracking and opens enabled containers already in the bags.
           ---@param info table AceConfig option path.
-          ---@param value boolean Whether to open newly acquired containers.
+          ---@param value boolean Whether to open carried containers.
           set = function(info, value) Self.Utilities:SetLootContainerEnabled(info[#info], value) end,
           args = {},
         },
