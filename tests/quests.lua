@@ -671,7 +671,11 @@ function CreateFrame(kind, name, parent, template)
   if not template then
     assert(kind == "Frame" and not name and not parent)
     scriptMS = scriptMS + 0.15
-    local frame = {}
+    local frame = { points = {}, scripts = {} }
+    --- Record native widget callbacks without adding timers or game events.
+    ---@param event string Widget callback.
+    ---@param callback function Handler.
+    function frame:SetScript(event, callback) self.scripts[event] = callback end
     --- Detach/reparent only the owned marker.
     ---@param value table|nil Parent.
     function frame:SetParent(value) self.parent = value end
@@ -686,13 +690,24 @@ function CreateFrame(kind, name, parent, template)
     ---@param y number Vertical offset.
     function frame:SetPoint(point, relative, relativePoint, x, y)
       self.point, self.relative, self.relativePoint, self.x, self.y = point, relative, relativePoint, x, y
+      self.points[point] = { relative = relative, relativePoint = relativePoint, x = x, y = y }
+      if self.points.TOPRIGHT and self.points.BOTTOMRIGHT then
+        self:SetSize(self.width, relative.height)
+      end
     end
     --- Clear the old plate anchor.
-    function frame:ClearAllPoints() self.relative = nil end
+    function frame:ClearAllPoints() self.relative = nil; self.points = {} end
     --- Record marker dimensions.
     ---@param width number Width.
     ---@param height number Height.
-    function frame:SetSize(width, height) self.width, self.height = width, height end
+    function frame:SetSize(width, height)
+      local changed = self.width ~= width or self.height ~= height
+      self.width, self.height = width, height
+      if changed and self.scripts.OnSizeChanged then self.scripts.OnSizeChanged(self, width, height) end
+    end
+    --- Apply the callback's width adjustment with native size-change semantics.
+    ---@param width number New width.
+    function frame:SetWidth(width) self:SetSize(width, self.height) end
     --- Show the marker.
     function frame:Show() self.shown = true end
     --- Hide the marker.
@@ -1602,7 +1617,7 @@ end
 ---@return table plate
 local function addPlate(unit, id, kind)
   local plate = { namePlateUnitToken = unit }
-  local host, bar = {}, {}
+  local host, bar = {}, { height = 10 }
   plate.UnitFrame, host.healthBar = host, bar
   --- Report native root restrictions.
   ---@return boolean forbidden
@@ -1681,7 +1696,21 @@ for _, unit in ipairs({ "nameplate105", "nameplateRootCredit", "nameplatePlayer"
   "nameplateFriendly", "nameplateForbidden", "nameplateForbiddenHost", "nameplateForbiddenBar", "nameplateSecret",
   "nameplateSecretEnemy" }) do assert(not marker(unit), "Unrelated/restricted units must not get markers") end
 assert(marker("nameplate101").relative == plates.nameplate101.UnitFrame.healthBar
-  and marker("nameplate101").level == 4 and marker("nameplate101").x == -2)
+  and marker("nameplate101").level == 4)
+local sizedMarker, sizedBar = marker("nameplate101"), plates.nameplate101.UnitFrame.healthBar
+assert(sizedMarker.width == sizedBar.height and sizedMarker.height == sizedBar.height,
+  "Icons must match the actual bar height rather than a fixed 16-pixel size")
+assert(sizedMarker.points.TOPRIGHT.relative == sizedBar
+  and sizedMarker.points.TOPRIGHT.relativePoint == "TOPLEFT"
+  and sizedMarker.points.BOTTOMRIGHT.relative == sizedBar
+  and sizedMarker.points.BOTTOMRIGHT.relativePoint == "BOTTOMLEFT"
+  and sizedMarker.points.TOPRIGHT.x == -6 and sizedMarker.points.BOTTOMRIGHT.x == -6
+  and sizedMarker.points.TOPRIGHT.y == 0 and sizedMarker.points.BOTTOMRIGHT.y == 0,
+  "Native top/bottom anchors must keep icons centered with a 6-pixel gap as bars resize")
+sizedBar.height = 18
+sizedMarker:SetSize(sizedMarker.width, sizedBar.height)
+assert(sizedMarker.width == 18 and sizedMarker.height == 18,
+  "Native resize notifications must preserve square cursor artwork without polling")
 beforeReads, beforeDrops = reads, dropReads
 addPlate("nameplateVehicle", 101, "Vehicle")
 module:OnNameplateAdded("NAME_PLATE_UNIT_ADDED", "nameplateVehicle")
@@ -1716,10 +1745,12 @@ local recycled, allocations = marker("nameplate107"), #markerFrames
 plateUnits.nameplate107.guid = nil
 module:OnNameplateRemoved("NAME_PLATE_UNIT_REMOVED", "nameplate107")
 assert(not recycled.shown and not recycled.parent and not recycled.relative)
-addPlate("nameplate107", 106, "Vehicle")
+addPlate("nameplate107", 106, "Vehicle").UnitFrame.healthBar.height = 14
 module:OnNameplateAdded("NAME_PLATE_UNIT_ADDED", "nameplate107")
 assert(marker("nameplate107").kind == "kill" and #markerFrames == allocations,
   "Recycled units must reuse detached frames without stale icons or GUID assumptions")
+assert(marker("nameplate107").width == 14 and marker("nameplate107").height == 14,
+  "Recycled icons must match the new unit's health-bar size rather than retaining the old dimensions")
 module:OnQuestStateChanged("QUEST_REMOVED", 120002); drain()
 assert(not marker("nameplate106") and not marker("nameplate107"), "Removed quests must override stale log rows")
 module:OnQuestStateChanged("QUEST_ACCEPTED", 1, 120002); drain()

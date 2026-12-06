@@ -711,6 +711,14 @@ local function objectiveIncomplete(objective)
   end
 end
 
+--- Keep cursor artwork square when native health-bar anchors resize the marker.
+---@param icon Frame Owned marker.
+---@param width number Current width.
+---@param height number Current height.
+local function keepNameplateIconSquare(icon, width, height)
+  if height > 0 and width ~= height then icon:SetWidth(height) end
+end
+
 --- Release an owned marker without relying on a removed unit's GUID.
 ---@param unit string Nameplate unit token.
 local function releaseNameplate(unit)
@@ -749,12 +757,14 @@ local function updateNameplate(unit)
     frame:SetSize(16, 16)
     frame.Icon = frame:CreateTexture(nil, "OVERLAY")
     frame.Icon:SetAllPoints(frame)
+    frame:SetScript("OnSizeChanged", keepNameplateIconSquare)
   end
   nameplateFrames[unit] = frame
   frame:SetParent(host)
   frame:SetFrameLevel(anchor:GetFrameLevel() + 1)
   frame:ClearAllPoints()
-  frame:SetPoint("RIGHT", anchor, "LEFT", -2, 0)
+  frame:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -6, 0)
+  frame:SetPoint("BOTTOMRIGHT", anchor, "BOTTOMLEFT", -6, 0)
   if frame.kind ~= objective then
     frame.Icon:SetTexture(objective == "kill" and "Interface\\Cursor\\Attack"
       or "Interface\\GossipFrame\\VendorGossipIcon")
