@@ -487,6 +487,71 @@ state.vehicle = true; module:Summon("general"); assert(state.exited); state.vehi
 state.combat = true; state.summoned = nil; module:Summon("general"); assert(not state.summoned); state.combat = false
 module:SetEnabled(false); module:Summon("general"); assert(not state.summoned)
 
+-- Exercise the separate static Mount binding without an account identity gate.
+do
+  local class, outdoors, submerged, modifier = "MAGE", true, false, false
+  --- Returns the mocked player's class token.
+  ---@return string class
+  function SlackHacks.getClassName() return class end
+  --- Reports whether the player is outdoors.
+  ---@return boolean outdoors
+  function IsOutdoors() return outdoors end
+  --- Reports whether the player is submerged.
+  ---@return boolean submerged
+  function IsSubmerged() return submerged end
+  --- Reports whether an alternative mount was requested.
+  ---@return boolean pressed
+  function IsModifierKeyDown() return modifier end
+
+  assert(loadfile("Mount.lua"))()
+  state.mounted, state.vehicle, state.flyable, state.grouped = false, false, false, false
+  outdoors = false
+  SlackHacks.mount()
+  assert(state.summoned == 0, "No presets must summon a random favorite even indoors")
+  SlackHacks.MOUNTS_BY_USAGE = { MAGE = {} }
+  SlackHacks.mount()
+  assert(state.summoned == 0, "Empty presets must summon a random favorite even indoors")
+
+  SlackHacks.MOUNTS_BY_USAGE = {
+    DEFAULT = {
+      GROUND = 1, FLYING = 2, WATER = 3, GROUND_PASSENGER = 4,
+      FLYING_PASSENGER = 5, GROUND_SHOWOFF = 6, FLYING_SHOWOFF = 7,
+    },
+    MAGE = { GROUND = 8 },
+  }
+  outdoors = true
+  SlackHacks.mount()
+  assert(state.summoned == 8, "Class presets must override defaults for any account")
+  state.flyable = true
+  SlackHacks.mount()
+  assert(state.summoned == 0, "Missing class usage must fall back to a random favorite")
+  class = "HUNTER"
+  SlackHacks.mount(); assert(state.summoned == 2)
+  state.grouped = true
+  SlackHacks.mount(); assert(state.summoned == 5)
+  modifier = true
+  SlackHacks.mount(); assert(state.summoned == 7)
+  modifier, submerged = false, true
+  SlackHacks.mount(); assert(state.summoned == 3)
+  modifier = true
+  SlackHacks.mount(); assert(state.summoned == 2)
+  state.flyable, submerged, modifier = false, false, false
+  SlackHacks.mount(); assert(state.summoned == 4)
+  modifier = true
+  SlackHacks.mount(); assert(state.summoned == 6)
+  modifier, state.grouped = false, false
+  SlackHacks.mount(); assert(state.summoned == 1)
+
+  SlackHacks.MOUNTS_BY_USAGE = { WARRIOR = { GROUND = 1 } }
+  outdoors = false
+  SlackHacks.mount()
+  assert(state.summoned == 0, "Missing class and default presets must summon a random favorite")
+  state.mounted, state.dismounted = true, false
+  SlackHacks.mount(); assert(state.dismounted); state.mounted = false
+  state.vehicle, state.exited = true, false
+  SlackHacks.mount(); assert(state.exited); state.vehicle = false
+end
+
 --- Provides a minimal keybinding control to validate the module's AceConfig options.
 ---@param action string Binding action.
 ---@param label string Binding label.

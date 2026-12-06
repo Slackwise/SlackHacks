@@ -68,12 +68,17 @@ end
 
 MOUNTS_BY_USAGE = { }
 
+--- Return the current class's static presets, or the default presets.
+---@return table|nil presets
+local function getMountPresets()
+  return MOUNTS_BY_USAGE[getClassName()] or MOUNTS_BY_USAGE.DEFAULT
+end
+
+--- Summon a configured mount for a usage, falling back to a random favorite.
+---@param usage string Mount usage key.
 function mountByUsage(usage)
-  if isDebugging() then
-    -- printDebugMapInfo()
-  end
-  local classMounts = MOUNTS_BY_USAGE[getClassName()] or MOUNTS_BY_USAGE["DEFAULT"]
-  C_MountJournal.SummonByID(classMounts[usage])
+  local presets = getMountPresets()
+  C_MountJournal.SummonByID((presets and presets[usage]) or 0)
 end
 
 function mountByName(mountName)
@@ -85,7 +90,8 @@ function isAlternativeMountRequested()
   return IsModifierKeyDown() -- This will ignore any modifiers used to trigger off a keybinding!
 end
 
-function mount()  
+--- Dismount, exit a vehicle, or summon a static preset or random favorite.
+function mount()
   if IsMounted() then
     Dismount()
     return
@@ -96,7 +102,8 @@ function mount()
     return
   end
 
-  if not isSlackwise() then
+  local presets = getMountPresets()
+  if not presets or not next(presets) then
     C_MountJournal.SummonByID(0)
     return
   end
