@@ -36,7 +36,7 @@ BINDING_NAME_SLACKHACKS_ASSIST_TANK = "Assist Tank Macro"
 -- Change implicit global scope to our addon "namespace":
 setfenv(1, _G.SlackHacks)
 
-BINDINGS = {} --#TODO: Map these to the DB/config file
+BINDINGS = nil -- Optional static presets supplied by a dependent config addon.
 
 BINDING_CATEGORY = {
   DEFAULT_BINDINGS   = 0,
@@ -696,9 +696,10 @@ selectBestUseItem = function(bestItemMap, available)
   end
 end
 
+--- Apply the configured static bindings for the current character and specialization.
 function setBindings()
-  if not isTester() then
-    print("SlackHacks Bindings: Work in progress. Cannot bind currently.")
+  if not BINDINGS then
+    print("SlackHacks Bindings: No binding presets are configured.")
     return
   end
 
@@ -715,8 +716,9 @@ function setBindings()
   pendingClickCastBindings = {}
 
   -- Global bindings: macros defined here go in the general/account-wide macro list.
-  defineMacros(BINDINGS.GLOBAL, false)
-  for _, binding in ipairs(BINDINGS.GLOBAL) do
+  local globalBindings = BINDINGS.GLOBAL or {}
+  defineMacros(globalBindings, false)
+  for _, binding in ipairs(globalBindings) do
     setBinding(binding, false)
   end
 

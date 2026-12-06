@@ -108,7 +108,6 @@ end
 -- GAME_READY = false
 function Self:PLAYER_ENTERING_WORLD(eventName, isLogin, isReload) -- Out of combat
   -- GAME_READY = true
-  setCVars()
   handleDragonriding()
   processLogs(isLogin or isReload)
   initBagsFrameHiding()
@@ -155,7 +154,7 @@ function Self:PLAYER_REGEN_DISABLED(eventName) -- In combat
 end
 
 function Self:ACTIVE_TALENT_GROUP_CHANGED(currentSpecID, previousSpecID)
-  setBindings()
+  if BINDINGS then setBindings() end
 end
 
 function Self:UPDATE_SHAPESHIFT_FORM(eventName)
@@ -381,13 +380,6 @@ function ensureCVar(cvar, value)
   end
   
   return wasSet
-end
-
-function setCVars()
-  local customConfig = CustomConfigs and CustomConfigs[getBattletag()]
-  if customConfig and customConfig.setCvars then
-    customConfig.setCvars()
-  end
 end
 
 function ensureLogging()

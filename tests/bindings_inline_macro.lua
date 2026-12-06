@@ -2,11 +2,6 @@
 
 SlackHacks = setmetatable({}, { __index = _G })
 local macros, bindings, profile = {}, {}, nil
-local isOwner = false
-
---- Report whether this binding test is running as Slackwise.
----@return boolean
-function SlackHacks.isSlackwise() return isOwner end
 
 --- Find a mocked macro by name.
 ---@param name string Macro name.
@@ -95,9 +90,45 @@ local previousBindings = {}
 for key, value in pairs(bindings) do previousBindings[key] = value end
 addon.setBindings()
 for key, value in pairs(bindings) do
-  assert(previousBindings[key] == value, "Non-owner setBindings call changed an existing binding")
+  assert(previousBindings[key] == value, "setBindings without presets changed an existing binding")
   previousBindings[key] = nil
 end
-assert(next(previousBindings) == nil, "Non-owner setBindings call cleared a binding")
+assert(next(previousBindings) == nil, "setBindings without presets cleared a binding")
+
+local appliedPresets = {}
+--- Stub loading saved default bindings.
+function LoadBindings() end
+--- Stub unwanted default binding cleanup.
+function SlackHacks.unbindUnwantedDefaults() end
+--- Stub self-cast binding configuration.
+function SlackHacks.setSelfCastAuto() end
+--- Run the unknown-client branch without mutating actual bindings.
+function SlackHacks.getGameType() return "UNSUPPORTED" end
+--- Supply the current class for binding selection.
+function SlackHacks.getClassName() return "MAGE" end
+--- Route this test to the unsupported-client branch.
+function SlackHacks.isRetail() return false end
+--- Route this test to the unsupported-client branch.
+function SlackHacks.isForever() return false end
+--- Route this test to the unsupported-client branch.
+function SlackHacks.isClassic() return false end
+--- Permit the binding path in this test.
+function InCombatLockdown() return false end
+--- Record binding presets applied by the generic implementation.
+function SlackHacks.setBinding(binding, perCharacter)
+  table.insert(appliedPresets, { binding = binding, perCharacter = perCharacter })
+end
+--- Stub click-cast application.
+function SlackHacks.applyClickCastBindings() end
+
+SlackHacks.BINDINGS = {
+  GLOBAL = {
+    { "ALT-A", "SLACKHACKS_OPTIONS", SlackHacks.BT.COMMAND },
+  },
+  RETAIL = { MAGE = {} },
+}
+SlackHacks.setBindings()
+assert(#appliedPresets == 1 and appliedPresets[1].binding[1] == "ALT-A",
+  "Configured presets must be available without an identity check")
 
 print("Inline macro binding tests passed.")

@@ -46,5 +46,3 @@ InfoDisplay.lua
 Mounts.lua
 Options.lua
 Mount.lua
-CustomConfigs.lua
-Slackwise.lua

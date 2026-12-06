@@ -10,7 +10,24 @@ function addon:NewAddon() return addon end
 function LibStub(name) return addon end
 --- Supplies unused initialization frames.
 ---@return table
-function CreateFrame() return {} end
+function CreateFrame()
+  local frame = { events = {} }
+  --- Store the event callback for tests that dispatch hooked game events.
+  ---@param script string Script name.
+  ---@param callback function Script callback.
+  function frame:SetScript(script, callback) self[script] = callback end
+  --- Record an event subscription.
+  ---@param eventName string Event name.
+  function frame:RegisterEvent(eventName) self.events[eventName] = true end
+  --- Simulate a registered event.
+  ---@param eventName string Event name.
+  ---@param ... any Event arguments.
+  function frame:Fire(eventName, ...)
+    assert(self.events[eventName], "Unregistered event: " .. eventName)
+    self.OnEvent(self, eventName, ...)
+  end
+  return frame
+end
 --- Supplies unused group-icon markup when Core.lua loads.
 ---@return string
 function CreateAtlasMarkup() return "" end
@@ -20,20 +37,21 @@ WOW_PROJECT_MAINLINE, WOW_PROJECT_CLASSIC, WOW_PROJECT_CAMELOT = 1, 2, 3
 assert(loadfile("Init.lua"))()
 assert(loadfile("Core.lua"))()
 
-addon.CustomConfigs = {}
 addon.MOUNT_IDS = {}
 addon.BINDING_TYPE = { COMMAND = 1, MACRO = 2, CLICKCAST = 3 }
+--- Capture static overrides applied by the config addon.
+---@param config table Static config.
+function addon:ApplyConfig(config) self.appliedConfig = config end
 --- Leaves unrelated macro text unchanged during configuration loading.
 ---@param text string Macro text.
 ---@return string
 function addon.multilineTrim(text) return text end
-assert(loadfile("Slackwise.lua"))()
+assert(loadfile("../SlackHacks_Config/Config.lua"))()
 
-local personal = true
 local values, writes, logging = {}, {}, false
---- Supplies the BattleTag used by the real personal-configuration gate.
+--- Supplies a different BattleTag to verify config hooks are not identity-gated.
 ---@return nil, string
-function BNGetInfo() return nil, personal and addon.SLACKWISE_BATTLETAG or "Other" end
+function BNGetInfo() return nil, "Other#1234" end
 --- Returns nil for CVars unsupported by the mocked client.
 ---@param name string CVar name.
 ---@return string?
@@ -102,7 +120,7 @@ for _, project in ipairs({ WOW_PROJECT_MAINLINE, WOW_PROJECT_CLASSIC, WOW_PROJEC
         end
       end
     end
-    addon.setCVars()
+    addon.eventHookFrame:Fire("PLAYER_ENTERING_WORLD", true, false)
     for name, target in pairs(expected) do assert(values[name] == target, name) end
     assert(values.enableFloatingCombatText == (project == WOW_PROJECT_MAINLINE and "0" or "1"))
     assert(values.floatingCombatTextFloatMode == "2", "Scroll mode must remain unchanged")
@@ -116,14 +134,15 @@ for _, project in ipairs({ WOW_PROJECT_MAINLINE, WOW_PROJECT_CLASSIC, WOW_PROJEC
       end
     end
     writes = {}
-    addon.setCVars()
+    addon.eventHookFrame:Fire("PLAYER_ENTERING_WORLD", true, false)
     assert(next(writes) == nil, "Repeated application must not rewrite unchanged CVars")
-    personal = false
-    values.enableFloatingCombatText = "0"
-    addon.setSlackwiseCvars()
-    assert(next(writes) == nil, "Personal preferences must not affect other users")
-    personal = true
+    values.advancedCombatLogging = "0"
+    addon.eventHookFrame:Fire("PLAYER_ENTERING_WORLD", true, false)
+    assert(writes.advancedCombatLogging ~= nil, "Static CVar hooks must run for other users")
   end
 end
+
+addon.eventHookFrame:Fire("ADDON_LOADED", "SlackHacks_Config")
+assert(addon.appliedConfig.profile.controls.maximumCameraZoom, "Config should apply when its addon loads")
 
 print("Slackwise combat text tests passed")

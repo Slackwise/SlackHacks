@@ -957,6 +957,7 @@ local function printSlashHelp()
   print("  " .. color("FFFFFF")("/slack bugs") .. " - View and report error logs")
   print("  " .. color("FFFFFF")("/slack reset") .. " - Reset profile and addon state to defaults")
   print("  " .. color("FFFFFF")("/slack wipoff") .. " - Disable work-in-progress modules (" .. getWIPModuleNames() .. ")")
+  print("  " .. color("FFFFFF")("/slack bind") .. " - Apply configured static binding presets")
   print("  " .. color("FFFFFF")("/slack vend <mode>") .. " - Set Self Vendor's Automatic Trade Response (e.g. vantus, flask, buffs, off)")
 end
 
@@ -982,7 +983,7 @@ function disableWIPModules()
   prn("disabled all WIP modules (" .. getWIPModuleNames() .. ").")
 end
 
---- Handle slash commands, keeping personal binding presets hidden and restricted to Slackwise.
+--- Handle slash commands.
 ---@param input string|nil - Command text following /slack or /slackhacks.
 function handleSlashCommand(input)
   local command = strlower(strtrim(input or ""))
@@ -1003,7 +1004,7 @@ function handleSlashCommand(input)
     promptResetProfile()
   elseif command == "wipoff" then
     disableWIPModules()
-  elseif command == "bind" and isSlackwise() then
+  elseif command == "bind" then
     setBindings()
   elseif command == "induce-error" then
     Self.Debug:InduceError()
@@ -1995,7 +1996,7 @@ addBindingOptions(keybindingOptions, "convenience", "Convenience", 1, {
   { "SLACKHACKS_RELOADUI", "Reload UI" },
   { "SLACKHACKS_RESTART_SOUND", "Restart Sound" },
   { "SLACKHACKS_MOUNT", "Mount" },
-  { "SLACKHACKS_SETBINDINGS", "Load Keybindings", hidden = function() return not isSlackwise() end },
+  { "SLACKHACKS_SETBINDINGS", "Load Keybindings" },
   { "SLACKHACKS_OPTIONS", "Open Options" },
   { "SLACKHACKS_LISTVIEW_BAG", "Open Listview Bag" },
   { "SLACKHACKS_QUICK_KEYBIND_MODE", "Open Quick Keybind Mode" },
@@ -5149,7 +5150,6 @@ options = {
       name = "Set Bindings",
       desc = "Set binding presets for current character's class and spec.",
       func = function() setBindings() end,
-      hidden = true -- Current just used by me
     }
   },
   -- mount = {
@@ -5164,6 +5164,23 @@ options = {
   --   }
   -- }
 }
+
+--- Merge static overrides into the current saved global and profile configuration.
+---@param config table Config table with optional `global` and `profile` subtables.
+function Self:ApplyConfig(config)
+  assert(type(config) == "table", "config must be a table")
+  assert(self.db and self.db.global and self.db.profile, "SlackHacks config is not initialized")
+  for _, scope in ipairs({ "global", "profile" }) do
+    local overrides = config[scope]
+    if overrides ~= nil then
+      assert(type(overrides) == "table", "config." .. scope .. " must be a table")
+      recursiveMerge(self.db[scope], overrides)
+    end
+  end
+
+  local registry = LibStub("AceConfigRegistry-3.0", true)
+  if registry then registry:NotifyChange("SlackHacks") end
+end
 
 -- Registers the AceConfig options table above and the Blizzard options panel entry.
 -- Called from OnInitialize, after all addon files/modules have loaded.
@@ -5182,10 +5199,6 @@ function registerOptions()
   migrateConfig()
   if checkAddonVersionUpdate then
     checkAddonVersionUpdate()
-  end
-  local customConfig = CustomConfigs and CustomConfigs[getBattletag()]
-  if customConfig and customConfig.setOptions then
-    customConfig.setOptions()
   end
   config:RegisterOptionsTable("SlackHacks", getOptions)
   Self.configDialog, Self.configCategoryID = LibStub("AceConfigDialog-3.0"):AddToBlizOptions("SlackHacks", icon(16) .. " SlackHacks")
