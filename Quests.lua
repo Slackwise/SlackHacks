@@ -693,7 +693,11 @@ function module:ShowSpawnPins(pin)
       pin:OnMouseEnter()
     end
   end
-  self.spawnJob = scheduleWork(work, done)
+  --- Start budgeted drawing after a continuous hover, without holding the render FIFO.
+  local function begin()
+    module.spawnJob = scheduleWork(work, done)
+  end
+  self.spawnJob = queue:After(begin, { initialDelay = 0.2 })
 end
 
 --- Build the static per-zone index on first use, never on frequent quest-log updates.

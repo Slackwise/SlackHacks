@@ -92,10 +92,17 @@ C_Timer = {
   end,
 }
 --- Run one active timer and enforce the slice budget with one-operation allowance.
+---@param deadline number|nil Do not run callbacks beyond this time.
 ---@return boolean ran
-local function tick()
+local function tick(deadline)
   while #timers > 0 do
-    local timer = table.remove(timers, 1)
+    local nextIndex = 1
+    for index = 2, #timers do
+      if timers[index].due < timers[nextIndex].due then nextIndex = index end
+    end
+    local timer = timers[nextIndex]
+    if not timer.cancelled and deadline and math.max(now + 1 / 60, timer.due) > deadline then return false end
+    table.remove(timers, nextIndex)
     if not timer.cancelled then
       -- A zero-delay continuation runs on a later frame, not at frozen mock time.
       now = math.max(now + 1 / 60, timer.due)
@@ -907,8 +914,29 @@ end
 
 local hoverReads, hoverSpawnReads = reads, spawnReads
 local densePin = questPin(90010)
+local hoverStarted, beforeBriefHover = now, ringAcquisitions
 densePin:OnMouseEnter()
-assert(tick())
+assert(GameTooltip:IsOwned(densePin) and GameTooltip.shown, "Hover delay must not delay the tooltip")
+module:OnQuestStateChanged("QUEST_LOG_UPDATE")
+while tick(hoverStarted + 0.199) do end
+assert(not module.refreshJob, "A pending hover delay must not block ordinary map refreshes")
+assert(not next(spawnRings()) and ringAcquisitions == beforeBriefHover,
+  "No rings may be allocated or displayed before the 0.2-second hover threshold")
+now = hoverStarted + 0.199
+densePin:OnMouseLeave()
+drain()
+assert(not module.spawnJob and ringAcquisitions == beforeBriefHover,
+  "Leaving before the hover threshold must cancel the delayed cloud")
+densePin:OnMouseEnter()
+hoverStarted = now
+now = hoverStarted + 0.1
+shift = true
+densePin:OnEvent("MODIFIER_STATE_CHANGED", "LSHIFT")
+shift = false
+densePin:OnEvent("MODIFIER_STATE_CHANGED", "LSHIFT")
+while tick(hoverStarted + 0.23) do end
+assert(now >= hoverStarted + 0.2 and #spawnRings() > 0,
+  "Continuous hover must start rings after 0.2 seconds without restarting the delay for Shift")
 assert(#spawnRings() > 0 and #spawnRings() < 128, "Dense hover clouds must yield before drawing every ring")
 densePin:OnMouseLeave()
 local cancelledRings = ringAcquisitions
@@ -981,7 +1009,7 @@ module:OnQuestStateChanged("QUEST_REMOVED", 90010)
 drain()
 for _, cleanup in ipairs({ "map-close", "module-disable" }) do
   questPin(90010):OnMouseEnter()
-  assert(tick() and #spawnRings() > 0)
+  assert(tick() and tick() and #spawnRings() > 0)
   if cleanup == "map-close" then map.shown = false; map.provider:OnHide()
   else module:SetEnabled(false) end
   assert(not next(spawnRings()) and not module.spawnJob, "Map/module shutdown must remove partial hover clouds")
