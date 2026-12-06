@@ -149,8 +149,12 @@ for index = 1, 6 do
   SlackHacks.SELF_VENDOR_MODES[index] = { key = "mode" .. index, name = "Mode", description = "Mode" }
 end
 SlackHacks.Self.Talents = { MAX_SPECS = 0 }
-SlackHacks.MOUNT_ACTIONS = {}
-SlackHacks.db = { profile = { dialog = { enabled = true, questItemButton = false } } }
+SlackHacks.MOUNT_ACTIONS = {
+  { binding = "SLACKHACKS_GENERAL_MOUNT", name = "General Mount", static = true },
+  { binding = "SLACKHACKS_OVERRIDE_FLYING_MOUNT", name = "Override Flyable Mount" },
+  { binding = "SLACKHACKS_REPAIR_MOUNT", name = "Repair Mount", static = true },
+}
+SlackHacks.db = { char = { mounts = { enabled = false } }, profile = { dialog = { enabled = true, questItemButton = false } } }
 local retail, forever = false, true
 local isOwner = false
 --- Report whether the mocked user is Slackwise.
@@ -189,6 +193,12 @@ assert(SlackHacks.dbDefaults.profile.dialog.autoClickFirstOptionServicesOnly == 
 assert(SlackHacks.dbDefaults.profile.quest == nil)
 local keybindings = SlackHacks.options.args.controls.args.keybindings
 local bindingArgs = keybindings.args
+assert(not bindingArgs.mountsBinding1Key1.disabled())
+assert(bindingArgs.mountsBinding2Key1.disabled())
+assert(not bindingArgs.mountsBinding3Key1.disabled())
+SlackHacks.db.char.mounts.enabled = true
+assert(not bindingArgs.mountsBinding2Key1.disabled())
+SlackHacks.db.char.mounts.enabled = false
 local extraAction = args.extraActionGroup
 local autoAccept = args.autoAcceptGroup
 local autoComplete = args.autoCompleteGroup
@@ -208,11 +218,8 @@ assert(autoComplete.args.autoComplete.type == "toggle")
 assert(autoComplete.args.autoCompleteKey1.type == "keybinding" and autoComplete.args.autoCompleteKey2.type == "keybinding")
 local questExtraAction = extraAction.args.extraActionKey1
 local questAutoAccept = autoAccept.args.autoAcceptKey1
-local personalBindings = bindingArgs.convenienceBinding4Key1
-assert(personalBindings.hidden())
-isOwner = true
-assert(not personalBindings.hidden())
-isOwner = false
+local staticBindings = bindingArgs.convenienceBinding3Key1
+assert(staticBindings.hidden == nil)
 local first, second = bindingArgs.dialogBinding5Key1, bindingArgs.dialogBinding5Key2
 assert(questExtraAction.type == "keybinding" and questAutoAccept.type == "keybinding")
 assert(first.type == "keybinding" and second.type == "keybinding")
@@ -273,8 +280,8 @@ assert(bindingArgs.bestUseItemsBinding1Key1.type == "keybinding" and bindingArgs
 assert(bindingArgs.dialogBinding1Key1.type == "keybinding" and bindingArgs.dialogBinding4Key2.type == "keybinding")
 assert(SlackHacks.options.args.utilities.args.bestUseItemBindings == nil)
 local convenienceActions = {
-  "SLACKHACKS_RELOADUI", "SLACKHACKS_RESTART_SOUND", "SLACKHACKS_MOUNT", "SLACKHACKS_SETBINDINGS",
-  "SLACKHACKS_OPTIONS", "SLACKHACKS_QUICK_KEYBIND_MODE", "SLACKHACKS_CLICK_CASTING"
+  "SLACKHACKS_RELOADUI", "SLACKHACKS_RESTART_SOUND", "SLACKHACKS_SETBINDINGS",
+  "SLACKHACKS_OPTIONS", "SLACKHACKS_LISTVIEW_BAG", "SLACKHACKS_QUICK_KEYBIND_MODE", "SLACKHACKS_CLICK_CASTING"
 }
 local specializationActions = {
   "SLACKHACKS_SWITCH_SPEC_1", "SLACKHACKS_SWITCH_SPEC_2", "SLACKHACKS_SWITCH_SPEC_3", "SLACKHACKS_SWITCH_SPEC_4",

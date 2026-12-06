@@ -487,7 +487,7 @@ state.vehicle = true; module:Summon("general"); assert(state.exited); state.vehi
 state.combat = true; state.summoned = nil; module:Summon("general"); assert(not state.summoned); state.combat = false
 module:SetEnabled(false); module:Summon("general"); assert(not state.summoned)
 
--- Exercise the separate static Mount binding without an account identity gate.
+-- Exercise static mounts when the Mounts module is disabled.
 do
   local class, submerged, modifier = "MAGE", false, false
   --- Returns the mocked player's class token.
@@ -503,7 +503,7 @@ do
   assert(loadfile("Mount.lua"))()
   state.mounted, state.vehicle, state.flyable, state.grouped = false, false, false, false
   state.summoned = nil
-  SlackHacks.mount()
+  SlackHacks.summonMount("general")
   assert(state.summoned == 0, "No presets must summon a random favorite")
   SlackHacks.MOUNTS_BY_USAGE = {
     DEFAULT = {
@@ -520,54 +520,54 @@ do
     },
   }
   state.outfit, state.outfitDeleted = 20, false
-  SlackHacks.mount()
+  SlackHacks.summonMount("general")
   assert(state.summoned == 2, "Named outfit and false flyability must match")
   state.outfitDeleted = true
-  SlackHacks.mount()
+  SlackHacks.summonMount("general")
   assert(state.summoned == 1, "Missing named outfits must not match")
   state.outfitDeleted = false
   state.grouped = true
-  SlackHacks.mount()
+  SlackHacks.summonMount("general")
   assert(state.summoned == 2, "First matching rule must win")
   mounts[2].usable = false
-  SlackHacks.mount()
+  SlackHacks.summonMount("general")
   assert(state.summoned == 460, "An unusable match must fall through to the next rule")
   mounts[2].usable = true
   state.flyable = true
-  SlackHacks.mount()
+  SlackHacks.summonMount("general")
   assert(state.summoned == 460, "A later matching class rule must be selected")
   state.grouped = false
   submerged, modifier = true, true
-  SlackHacks.mount(); assert(state.summoned == 280)
+  SlackHacks.summonMount("general"); assert(state.summoned == 280)
   submerged, modifier = false, false
-  SlackHacks.mount()
+  SlackHacks.summonMount("general")
   assert(state.summoned == 1, "Class default must precede global rules")
   class = "HUNTER"
   state.grouped = true
-  SlackHacks.mount(); assert(state.summoned == 460)
+  SlackHacks.summonMount("general"); assert(state.summoned == 460)
   state.grouped = false
-  SlackHacks.mount(); assert(state.summoned == 280)
+  SlackHacks.summonMount("general"); assert(state.summoned == 280)
   SlackHacks.MOUNTS_BY_USAGE.MAGE.DEFAULT = nil
   class = "MAGE"
-  SlackHacks.mount(); assert(state.summoned == 280)
+  SlackHacks.summonMount("general"); assert(state.summoned == 280)
   SlackHacks.MOUNTS_BY_USAGE.DEFAULT.DEFAULT = nil
-  SlackHacks.mount(); assert(state.summoned == 0)
+  SlackHacks.summonMount("general"); assert(state.summoned == 0)
 
   SlackHacks.MOUNTS_BY_USAGE.MAGE = {
     RULES = { { { IN_GROUP = "raid", time = { morning = true } }, 1 } },
   }
   state.grouped, state.raid, state.hour = true, true, 6
-  SlackHacks.mount(); assert(state.summoned == 1)
+  SlackHacks.summonMount("general"); assert(state.summoned == 1)
   state.raid = false
-  SlackHacks.mount(); assert(state.summoned == 460)
+  SlackHacks.summonMount("general"); assert(state.summoned == 460)
   SlackHacks.MOUNTS_BY_USAGE.MAGE.RULES = { { { FLYABL = true }, 1 } }
-  local ok, err = pcall(SlackHacks.mount)
+  local ok, err = pcall(SlackHacks.summonMount, "general")
   assert(not ok and tostring(err):find("Unknown static mount condition", 1, true))
   SlackHacks.MOUNTS_BY_USAGE.MAGE.RULES = { [2] = { {}, 1 } }
-  ok, err = pcall(SlackHacks.mount)
+  ok, err = pcall(SlackHacks.summonMount, "general")
   assert(not ok and tostring(err):find("cannot contain gaps", 1, true))
   SlackHacks.MOUNTS_BY_USAGE.MAGE.RULES = { { { TRANSMOG = "Missing", FLYABL = true }, 1 } }
-  ok, err = pcall(SlackHacks.mount)
+  ok, err = pcall(SlackHacks.summonMount, "general")
   assert(not ok and tostring(err):find("Unknown static mount condition", 1, true))
 
   local specializationInfo, getSpecName = C_SpecializationInfo, SlackHacks.getSpecName
@@ -581,23 +581,23 @@ do
     RULES = { { { SPEC = "PROTECTION", FLYABLE = false }, 1 }, { { SPEC = "HOLY" }, 2 } },
   }
   state.flyable = false
-  SlackHacks.mount(); assert(state.summoned == 1, "Matching specialization and flight state must select the rule")
+  SlackHacks.summonMount("general"); assert(state.summoned == 1, "Matching specialization and flight state must select the rule")
   state.flyable = true
-  SlackHacks.mount(); assert(state.summoned == 280, "All conditions must match the specialization rule")
+  SlackHacks.summonMount("general"); assert(state.summoned == 280, "All conditions must match the specialization rule")
   specName = "HOLY"
-  SlackHacks.mount(); assert(state.summoned == 2, "A different specialization must select a later rule")
+  SlackHacks.summonMount("general"); assert(state.summoned == 2, "A different specialization must select a later rule")
   specName = nil
-  SlackHacks.mount(); assert(state.summoned == 280, "An unavailable specialization must fall through")
+  SlackHacks.summonMount("general"); assert(state.summoned == 280, "An unavailable specialization must fall through")
   specName = "SECRET"
-  SlackHacks.mount(); assert(state.summoned == 280, "A restricted specialization must fall through")
+  SlackHacks.summonMount("general"); assert(state.summoned == 280, "A restricted specialization must fall through")
   C_SpecializationInfo = nil
-  SlackHacks.mount(); assert(state.summoned == 280, "Clients without specialization APIs must fall through")
+  SlackHacks.summonMount("general"); assert(state.summoned == 280, "Clients without specialization APIs must fall through")
   C_SpecializationInfo, SlackHacks.getSpecName = specializationInfo, getSpecName
   SlackHacks.MOUNTS_BY_USAGE.MAGE.RULES = { { { SPEC = 1 }, 1 } }
-  ok, err = pcall(SlackHacks.mount)
+  ok, err = pcall(SlackHacks.summonMount, "general")
   assert(not ok and tostring(err):find("Mount rule SPEC must be a specialization name", 1, true))
   SlackHacks.MOUNTS_BY_USAGE.MAGE.RULES = { { { SPEC = "" }, 1 } }
-  ok, err = pcall(SlackHacks.mount)
+  ok, err = pcall(SlackHacks.summonMount, "general")
   assert(not ok and tostring(err):find("Mount rule SPEC must be a specialization name", 1, true))
 
   local getMountIDs, scans = C_MountJournal.GetMountIDs, 0
@@ -612,39 +612,79 @@ do
     DEFAULT = { DEFAULT = 280 },
     MAGE = { DEFAULT = "Known Mount" },
   }
-  SlackHacks.mount()
+  SlackHacks.summonMount("general")
   assert(state.summoned == 1 and scans == 0, "Known names should use the built-in ID")
   SlackHacks.MOUNTS_BY_USAGE.MAGE.DEFAULT = 2
-  SlackHacks.mount()
+  SlackHacks.summonMount("general")
   assert(state.summoned == 2 and scans == 0, "Numeric IDs should not scan the journal")
   SlackHacks.MOUNTS_BY_USAGE.MAGE.DEFAULT = "Dragon"
-  SlackHacks.mount()
+  SlackHacks.summonMount("general")
   assert(state.summoned == 2 and scans == 1, "A stale ID should fall back to journal lookup")
-  SlackHacks.mount()
+  SlackHacks.summonMount("general")
   assert(state.summoned == 2 and scans == 1, "Resolved names should be cached")
   mounts[2].usable = false
-  SlackHacks.mount()
+  SlackHacks.summonMount("general")
   assert(state.summoned == 280 and scans == 2, "Cached mounts must be rechecked for usability")
   mounts[2].usable = true
   SlackHacks.MOUNTS_BY_USAGE.MAGE = {
     RULES = { { {}, "Missing Mount" }, { {}, "Yak" } },
   }
   local messageCount = #state.messages
-  SlackHacks.mount()
+  SlackHacks.summonMount("general")
   assert(state.summoned == 460 and scans == 3, "Unknown names should share one journal scan")
   assert(#state.messages == messageCount + 1 and state.messages[#state.messages]:find("Missing Mount", 1, true))
   SlackHacks.MOUNTS_BY_USAGE.MAGE = { DEFAULT = "Uncollected" }
-  SlackHacks.mount()
+  SlackHacks.summonMount("general")
   assert(state.summoned == 280, "Uncollected named mounts must fall through")
   C_MountJournal.GetMountIDs = getMountIDs
 
   SlackHacks.MOUNTS_BY_USAGE = {}
-  SlackHacks.mount()
+  SlackHacks.summonMount("general")
   assert(state.summoned == 0)
   state.mounted, state.dismounted = true, false
-  SlackHacks.mount(); assert(state.dismounted); state.mounted = false
+  SlackHacks.summonMount("general"); assert(state.dismounted); state.mounted = false
   state.vehicle, state.exited = true, false
-  SlackHacks.mount(); assert(state.exited); state.vehicle = false
+  SlackHacks.summonMount("general"); assert(state.exited); state.vehicle = false
+
+  SlackHacks.MOUNTS_BY_SERVICE = {
+    auction = "Gilded Brutosaur", transmog = 2237, repair = "Golden Cataclysm", mail = 2948,
+  }
+  for _, item in ipairs({ { "auction", 2265 }, { "transmog", 2237 }, { "repair", 2948 }, { "mail", 2948 } }) do
+    SlackHacks.summonMount(item[1])
+    assert(state.summoned == item[2], "Static service mount must be selected by name or ID")
+  end
+  mounts[2948].usable, state.summoned = false, nil
+  SlackHacks.summonMount("repair")
+  assert(not state.summoned and state.messages[#state.messages]:find("no usable static repair mount", 1, true))
+  mounts[2948].usable = true
+  SlackHacks.MOUNTS_BY_SERVICE.mail = nil
+  SlackHacks.summonMount("mail")
+  assert(not state.summoned and state.messages[#state.messages]:find("no usable static mail mount", 1, true))
+  SlackHacks.MOUNTS_BY_SERVICE.mail = false
+  ok, err = pcall(SlackHacks.summonMount, "mail")
+  assert(not ok and tostring(err):find("Static mount must be", 1, true))
+  state.combat = true
+  SlackHacks.summonMount("auction")
+  assert(not state.summoned and state.messages[#state.messages]:find("during combat", 1, true))
+  state.combat = false
+  state.mounted, state.dismounted = true, false
+  SlackHacks.summonMount("auction"); assert(state.dismounted); state.mounted = false
+  state.vehicle, state.exited = true, false
+  SlackHacks.summonMount("auction"); assert(state.exited); state.vehicle = false
+
+  SlackHacks.MOUNTS_BY_USAGE = { MAGE = { DEFAULT = 2 } }
+  SlackHacks.MOUNTS_BY_SERVICE.repair = 2948
+  settings.defaults.ground, settings.defaults.repair = 1, 280
+  settings.situations, state.flyable, state.swimming = {}, false, false
+  module:SetEnabled(true)
+  SlackHacks.summonMount("general")
+  assert(state.summoned == 1, "Enabled Mounts module must override static general presets")
+  SlackHacks.summonMount("repair")
+  assert(state.summoned == 280, "Enabled Mounts module must override static service mounts")
+  module:SetEnabled(false)
+  SlackHacks.summonMount("general"); assert(state.summoned == 2)
+  SlackHacks.summonMount("repair"); assert(state.summoned == 2948)
+  SlackHacks.MOUNTS_BY_USAGE, SlackHacks.MOUNTS_BY_SERVICE = {}, {}
 end
 
 --- Provides a minimal keybinding control to validate the module's AceConfig options.
@@ -652,9 +692,10 @@ end
 ---@param label string Binding label.
 ---@param slot number Key slot.
 ---@param order number Display order.
+---@param unavailable function|nil Whether the binding is unavailable.
 ---@return table option
-local function bindingOption(action, label, slot, order)
-  return { type = "keybinding", name = label .. slot, order = order }
+local function bindingOption(action, label, slot, order, unavailable)
+  return { type = "keybinding", name = label .. slot, order = order, disabled = unavailable }
 end
 local options = module:GetOptions(bindingOption)
 for _, key in ipairs({ "ground", "flying", "swimming", "repair", "transmog", "mail", "auction" }) do
@@ -668,6 +709,8 @@ assert(settings.defaults.ground == nil)
 for _, action in ipairs(SlackHacks.MOUNT_ACTIONS) do
   assert(options.args.keybindings.args[action.key .. "1"])
   assert(options.args.keybindings.args[action.key .. "2"])
+  local unavailable = options.args.keybindings.args[action.key .. "1"].disabled
+  if action.static then assert(not unavailable) else assert(unavailable and unavailable()) end
 end
 local bindings = options.args.keybindings.args
 assert(bindings.general2.order < bindings.overrideFlying1.order

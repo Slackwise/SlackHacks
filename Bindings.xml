@@ -5,26 +5,23 @@
   <Binding name="SLACKHACKS_RESTART_SOUND" category="BINDING_HEADER_SLACKHACKS">
     Sound_GameSystem_RestartSoundSystem()
   </Binding>
-  <Binding name="SLACKHACKS_MOUNT" category="BINDING_HEADER_SLACKHACKS">
-    SlackHacks.mount()
-  </Binding>
   <Binding name="SLACKHACKS_GENERAL_MOUNT" category="BINDING_HEADER_SLACKHACKS">
-    SlackHacks.Mounts:Summon("general")
+    SlackHacks.summonMount("general")
   </Binding>
   <Binding name="SLACKHACKS_OVERRIDE_FLYING_MOUNT" category="BINDING_HEADER_SLACKHACKS">
     SlackHacks.Mounts:Summon("overrideFlying")
   </Binding>
   <Binding name="SLACKHACKS_REPAIR_MOUNT" category="BINDING_HEADER_SLACKHACKS">
-    SlackHacks.Mounts:Summon("repair")
+    SlackHacks.summonMount("repair")
   </Binding>
   <Binding name="SLACKHACKS_TRANSMOG_MOUNT" category="BINDING_HEADER_SLACKHACKS">
-    SlackHacks.Mounts:Summon("transmog")
+    SlackHacks.summonMount("transmog")
   </Binding>
   <Binding name="SLACKHACKS_MAIL_MOUNT" category="BINDING_HEADER_SLACKHACKS">
-    SlackHacks.Mounts:Summon("mail")
+    SlackHacks.summonMount("mail")
   </Binding>
   <Binding name="SLACKHACKS_AUCTION_MOUNT" category="BINDING_HEADER_SLACKHACKS">
-    SlackHacks.Mounts:Summon("auction")
+    SlackHacks.summonMount("auction")
   </Binding>
   <Binding name="SLACKHACKS_RANDOM_FAVORITE_MOUNT" category="BINDING_HEADER_SLACKHACKS">
     SlackHacks.Mounts:Summon("randomFavorite")

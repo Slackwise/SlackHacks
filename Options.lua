@@ -1995,7 +1995,6 @@ local ASSIST_TANK_BINDING_DETAIL = "Runs the generated Assist Tank Macro once it
 addBindingOptions(keybindingOptions, "convenience", "Convenience", 1, {
   { "SLACKHACKS_RELOADUI", "Reload UI" },
   { "SLACKHACKS_RESTART_SOUND", "Restart Sound" },
-  { "SLACKHACKS_MOUNT", "Mount" },
   { "SLACKHACKS_SETBINDINGS", "Load Keybindings" },
   { "SLACKHACKS_OPTIONS", "Open Options" },
   { "SLACKHACKS_LISTVIEW_BAG", "Open Listview Bag" },
@@ -2027,9 +2026,9 @@ local mountBindingEntries = {}
 for _, action in ipairs(MOUNT_ACTIONS) do
   mountBindingEntries[#mountBindingEntries + 1] = {
     action.binding, action.name,
-    --- Disables this control while the character's Mounts module is off.
+    --- Disables module-only controls while the character's Mounts module is off.
     ---@return boolean unavailable
-    function() return not db.char.mounts.enabled end,
+    function() return not action.static and not db.char.mounts.enabled end,
   }
 end
 addBindingOptions(keybindingOptions, "mounts", "Mounts", 250, mountBindingEntries)

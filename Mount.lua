@@ -67,6 +67,7 @@ function isDragonriding()
 end
 
 MOUNTS_BY_USAGE = { }
+MOUNTS_BY_SERVICE = { }
 
 local staticConditionKeys = {
   flight = true, swimming = true, location = true, group = true, pvp = true,
@@ -256,8 +257,23 @@ function isAlternativeMountRequested()
   return IsModifierKeyDown() -- This will ignore any modifiers used to trigger off a keybinding!
 end
 
---- Dismount, exit a vehicle, or summon the first usable static preset or a random favorite.
-function mount()
+--- Use the enabled Mounts module or summon a static general or service mount.
+---@param category string General or service mount action.
+function summonMount(category)
+  if Self.Mounts:IsEnabled() and db.char.mounts.enabled then
+    Self.Mounts:Summon(category)
+    return
+  end
+  assert(category == "general" or category == "repair" or category == "transmog"
+      or category == "mail" or category == "auction", "Unknown static mount action: " .. tostring(category))
+  if not Self.Mounts:IsSupported() then
+    prn("the mount journal is not supported on this client.")
+    return
+  end
+  if category ~= "general" and InCombatLockdown() then
+    prn("mounts cannot be summoned during combat.")
+    return
+  end
   if IsMounted() then
     Dismount()
     return
@@ -268,9 +284,20 @@ function mount()
     return
   end
 
-  local class = getClassName()
-  local classPresets = class and MOUNTS_BY_USAGE[class]
   local lookup = {}
-  local mountID = selectStaticMount(classPresets, lookup) or selectStaticMount(MOUNTS_BY_USAGE.DEFAULT, lookup) or 0
+  local mountID
+  if category == "general" then
+    local class = getClassName()
+    local classPresets = class and MOUNTS_BY_USAGE[class]
+    mountID = selectStaticMount(classPresets, lookup) or selectStaticMount(MOUNTS_BY_USAGE.DEFAULT, lookup) or 0
+  else
+    assert(type(MOUNTS_BY_SERVICE) == "table", "Static service mounts must be a table")
+    local configured = MOUNTS_BY_SERVICE[category]
+    if configured ~= nil then mountID = resolveStaticMount(configured, lookup) end
+    if not mountID then
+      prn("no usable static " .. category .. " mount is configured.")
+      return
+    end
+  end
   C_MountJournal.SummonByID(mountID)
 end

@@ -2630,6 +2630,7 @@ MOUNT_IDS = { -- from https://wowpedia.fandom.com/wiki/MountID (Use the ID from 
   ["Lightwing Dragonhawk"]         = 2568,
   ["Royal Voidwing"]               = 2606,
   ["Starspark Netherdrake"]        = 2719,
+  ["Hearthkeeper's Wandering Caravan"] = 2982,
 }
 
 ACTUALLY_FLYABLE_MAP_IDS = {
