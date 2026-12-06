@@ -62,7 +62,7 @@ Use the **Filters** groupbox in Quests Options or the native map's **Map Filter*
 unexplored areas, and click-to-track. Both controls share the same saved settings.
 Map filters, Alt-click, and hidden-quest controls are disabled while pins are turned off or unavailable.
 **Show Quest Objectives on Nameplates**, above Alt-click, is enabled by default once the module is enabled.
-It adds native kill/loot icons beside enemy health bars for unfinished objectives of quests in your log,
+It adds native crossed-swords (kill) and vendor-bag (loot) icons beside enemy health bars for unfinished objectives of quests in your log,
 independently of map pins. Objective definitions and item-drop sources are cached; quest updates share the
 existing cancellable 2ms work queue, and newly visible plates use a cached NPC lookup without database scans.
 Like Questie, markers are suppressed inside Forever instances; forbidden plates and restricted unit data

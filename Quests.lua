@@ -756,8 +756,8 @@ local function updateNameplate(unit)
   frame:ClearAllPoints()
   frame:SetPoint("RIGHT", anchor, "LEFT", -2, 0)
   if frame.kind ~= objective then
-    frame.Icon:SetTexture(objective == "kill" and "Interface\\Icons\\Ability_DualWield"
-      or "Interface\\Icons\\INV_Misc_Bag_08")
+    frame.Icon:SetTexture(objective == "kill" and "Interface\\Minimap\\Tracking\\BattleMaster"
+      or "Interface\\GossipFrame\\VendorGossipIcon")
     frame.Icon:SetTexCoord(0, 1, 0, 1)
     frame.kind = objective
   end

@@ -1686,6 +1686,8 @@ beforeReads, beforeDrops = reads, dropReads
 addPlate("nameplateVehicle", 101, "Vehicle")
 module:OnNameplateAdded("NAME_PLATE_UNIT_ADDED", "nameplateVehicle")
 assert(marker("nameplateVehicle").kind == "kill" and reads == beforeReads and dropReads == beforeDrops)
+local switchedMarker = marker("nameplate101")
+assert(switchedMarker.Icon.texture == "Interface\\Minimap\\Tracking\\BattleMaster")
 nativeObjectives[120001][1].numFulfilled = 3
 module:OnQuestStateChanged("QUEST_LOG_UPDATE")
 local objectiveJob = module.nameplateJob
@@ -1694,6 +1696,9 @@ assert(module.nameplateJob == objectiveJob, "Quest-log bursts must coalesce rath
 drain()
 assert(marker("nameplate101").kind == "loot" and marker("nameplateVehicle").kind == "loot",
   "Completed kills must give way to unfinished loot objectives even before the finished flag catches up")
+assert(marker("nameplate101") == switchedMarker
+  and switchedMarker.Icon.texture == "Interface\\GossipFrame\\VendorGossipIcon",
+  "An existing kill marker must switch to the native vendor bag when only loot remains")
 assert(reads == beforeReads and dropReads == beforeDrops, "Progress updates must reuse definitions/drop sources")
 nativeObjectives[120001][6].finished = true
 module:OnQuestStateChanged("QUEST_LOG_UPDATE"); drain()

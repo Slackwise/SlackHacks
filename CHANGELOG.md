@@ -9,7 +9,7 @@
 
 ### Quests
 - Added a lightweight module that shows pins for available quests. Depends on **QuestieDB** to function.
-- Added default-enabled enemy nameplate kill/loot icons for unfinished quest objectives, independently of map pins.
+- Added default-enabled enemy nameplate crossed-swords (kill) and vendor-bag (loot) icons for unfinished quest objectives, independently of map pins.
 
 ## v51
 
