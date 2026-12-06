@@ -100,6 +100,36 @@ local function isAllowed()
   return isRetail() and db.profile.infoDisplay.enabled and settings().enabled
 end
 
+local raidDifficulties = {
+  [7] = "lfr", [17] = "lfr",
+  [3] = "normal", [4] = "normal", [9] = "normal", [14] = "normal",
+  [5] = "heroic", [6] = "heroic", [15] = "heroic", [16] = "mythic",
+}
+
+--- Checks the current leadership and raid difficulty without disabling eligibility listeners.
+---@return boolean available Whether Raid Status can operate here.
+---@return string|nil reason Explanation for an unavailable manual action.
+function module:IsAvailable()
+  if not isAllowed() then return false, "Enable Info Display and Raid Status in Options first." end
+  if settings().onlyRaidLeader then
+    local leader = UnitIsGroupLeader("player")
+    if not IsInRaid() or isSecret(leader) or not leader then
+      return false, "Only enable when Raid Leader is selected; you must be the raid leader."
+    end
+  end
+  local _, instanceType, difficulty = GetInstanceInfo()
+  if isSecret(instanceType) or isSecret(difficulty) then
+    return false, "The current instance difficulty is unavailable."
+  end
+  if instanceType == "raid" then
+    local key = raidDifficulties[difficulty]
+    if not key or not settings().difficulties[key] then
+      return false, "Raid Status is not enabled for this raid difficulty."
+    end
+  end
+  return true
+end
+
 --- Gets a localized spell name when the client has it available.
 ---@param id number Spell ID.
 ---@return string|nil name Localized spell name.
@@ -745,6 +775,11 @@ end
 
 --- Refreshes the roster and displayed checks if the window is open.
 function module:Refresh()
+  if not self:IsAvailable() then
+    reopenAfterCombat = false
+    if window then window:Hide() end
+    return
+  end
   if InCombatLockdown() or not window or not window:IsShown() then return end
   buildRoster()
   render()
@@ -752,7 +787,7 @@ end
 
 --- Shows the window and starts live aura updates.
 function module:Show()
-  if not isAllowed() or InCombatLockdown() then return end
+  if not self:IsAvailable() or InCombatLockdown() then return end
   if not window then createWindow() end
   setMinimized(false)
   buildRoster()
@@ -765,7 +800,7 @@ end
 --- followed by a summary of how many group members have all selected buffs.
 ---@param reuseRoster boolean|nil Use the just-scanned ready-check roster instead of scanning again.
 function module:Report(reuseRoster)
-  if not isAllowed() then return end
+  if not self:IsAvailable() then return end
   local destination = settings().reportDestination
   local inRaid = IsInRaid()
   if destination == "none" then
@@ -944,10 +979,11 @@ end
 --- Checks whether a manual action is available and explains any restriction.
 ---@return boolean allowed Whether the action can run.
 local function canRequest()
+  local available, reason = module:IsAvailable()
   if not isRetail() then
     Self:Print("Raid Status: This feature is only available on Retail.")
-  elseif not isAllowed() then
-    Self:Print("Raid Status: Enable Info Display and Raid Status in Options first.")
+  elseif not available then
+    Self:Print("Raid Status: " .. reason)
   elseif InCombatLockdown() then
     Self:Print("Raid Status: Checks are unavailable during combat.")
   else
@@ -976,6 +1012,7 @@ end
 ---@param unit string Changed unit token.
 ---@param updateInfo table|nil Aura update details.
 function module:UNIT_AURA(event, unit, updateInfo)
+  if not self:IsAvailable() then self:Refresh(); return end
   if InCombatLockdown() or not window or not window:IsShown() or isSecret(unit) then return end
   local entry = entriesByUnit[unit]
   if not entry then return end
@@ -1067,7 +1104,7 @@ end
 --- Handles the manual window and report commands.
 ---@param input string Slash command arguments.
 function module:HandleCommand(input)
-  if input:match("^%s*report%s*$") then self:Report()
+  if input:match("^%s*report%s*$") then self:RequestReport()
   elseif input:match("^%s*$") then self:RequestWindow()
   else Self:Print("Raid Status: Use /shraidstatus or /shraidstatus report.") end
 end
@@ -1091,6 +1128,8 @@ function module:OnEnable()
   self:RegisterEvent("READY_CHECK_CONFIRM")
   self:RegisterEvent("READY_CHECK_FINISHED")
   self:RegisterEvent("GROUP_ROSTER_UPDATE")
+  self:RegisterEvent("PLAYER_ENTERING_WORLD", "Refresh")
+  self:RegisterEvent("PLAYER_DIFFICULTY_CHANGED", "Refresh")
   self:RegisterEvent("PLAYER_REGEN_DISABLED")
   self:RegisterEvent("PLAYER_REGEN_ENABLED")
   if SlashCmdList and SlashCmdList.ACECONSOLE_SHRAIDSTATUS then

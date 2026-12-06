@@ -17,6 +17,7 @@ dbDefaults = {
     },
   },
   char = {
+    quests = { hidden = {} },
     mounts = { enabled = false, defaults = {}, situations = {} },
     inventoryLog = { entries = {}, actions = {}, bindings = {}, categories = {} },
     listviewBag = {
@@ -139,6 +140,25 @@ dbDefaults = {
       spacebar = false,
       questItemButton = false
     },
+    -- New opt-in module; additive defaults do not alter any existing saved settings.
+    quests = {
+      enabled = false,
+      showAvailable = false,
+      showHidden = false,
+      showNameplateObjectives = true,
+      altClickHide = true,
+      showUnexplored = true,
+      showNormal = true,
+      showClass = true,
+      showDungeon = true,
+      showPvP = true,
+      showProfession = true,
+      showItemStart = true,
+      showSeasonal = true,
+      showRepeatable = true,
+      showBooks = true,
+      enablePinTracking = false,
+    },
     combat = {
       assistTankMacro = {
         enabled = false,
@@ -255,6 +275,8 @@ dbDefaults = {
       enabled = false,
       raidStatus = {
         enabled = false,
+        onlyRaidLeader = false,
+        difficulties = { lfr = false, normal = true, heroic = true, mythic = true },
         reportDestination = "group",
         fitToContent = true, width = 655, height = 420,
         point = "CENTER", relativePoint = "CENTER", x = 0, y = 0,
@@ -725,7 +747,8 @@ local isRaidStatusActive = listActiveChecker("raidStatus")
 --- Returns whether the Raid Status report is available on this client.
 ---@return boolean active Whether the module and its master switch are enabled.
 local function canReportRaidStatus()
-  return isRetail() and Self.RaidStatus and Self.RaidStatus:IsEnabled() and isRaidStatusActive() or false
+  return isRetail() and Self.RaidStatus and Self.RaidStatus:IsEnabled()
+    and isRaidStatusActive() and Self.RaidStatus:IsAvailable() or false
 end
 
 --- Runs the same Raid Status report as the keybinding.
@@ -1169,6 +1192,154 @@ local function listviewFlagItemOptions(itemsField, flagName)
   return args
 end
 
+--- Disable pin-dependent options unless rendering is enabled and available.
+---@return boolean disabled
+local function questPinsDisabled()
+  return not db.profile.quests.enabled or not db.profile.quests.showAvailable
+    or Self.Quests:GetUnavailableReason() ~= nil
+end
+
+--- Build the character's hidden quest list with the same native rows as bag flag lists.
+---@return table args Hidden quest controls.
+local function hiddenQuestOptions()
+  local args = {
+    clear = {
+      type = "execute", name = "Unhide All", width = "full", order = 0,
+      confirm = true, confirmText = "Unhide all quests for this character?",
+      --- Disable clearing when pins are unavailable or the character list is empty.
+      ---@return boolean disabled
+      disabled = function() return questPinsDisabled() or not next(db.char.quests.hidden) end,
+      --- Restore every manually hidden quest.
+      func = function() Self.Quests:UnhideQuest() end,
+    },
+  }
+  local quests = {}
+  for id, name in pairs(db.char.quests.hidden) do quests[#quests + 1] = { id = id, name = name } end
+  table.sort(quests,
+    --- Sort hidden quests by their saved localized titles, then by ID.
+    ---@param a table Hidden quest.
+    ---@param b table Hidden quest.
+    ---@return boolean before
+    function(a, b) return a.name == b.name and a.id < b.id or a.name < b.name end)
+  for order, quest in ipairs(quests) do
+    local id = quest.id
+    local row = removableItemRow({ name = quest.name, suffix = "(" .. id .. ")" },
+      --- Restore the selected quest without changing the other hidden entries.
+      function() Self.Quests:UnhideQuest(id) end, "Unhide this quest.", order)
+    row.args.remove.name = "Unhide"
+    args["quest:" .. id] = row
+  end
+  return args
+end
+
+--- Build the independent Forever quest module's sidebar options.
+---@return table options AceConfig group.
+local function questModuleOptions()
+  local args = {
+    enabled = {
+      type = "toggle", name = "Enable Quests Module", width = "full", order = 0,
+      --- Return the module's profile switch independently of Dialog automation.
+      ---@return boolean enabled
+      get = function() return db.profile.quests.enabled end,
+      --- Apply the independent quest module's master switch.
+      ---@param _ table Option path.
+      ---@param value boolean New switch value.
+      set = function(_, value) Self.Quests:SetEnabled(value) end,
+    },
+    showAvailable = {
+      type = "toggle", name = "Show Available Quests on Map", width = "full", order = 1,
+      desc = "Adds map pins for where you can pick up new quests.",
+      descStyle = "inline",
+      --- Disable pin rendering when the module, database, or addon compatibility prevents it.
+      ---@return boolean disabled
+      disabled = function() return not db.profile.quests.enabled or Self.Quests:GetUnavailableReason() ~= nil end,
+      --- Return the saved pin-rendering preference.
+      ---@return boolean enabled
+      get = function() return db.profile.quests.showAvailable end,
+      --- Apply pin rendering and its event subscriptions.
+      ---@param _ table Option path.
+      ---@param value boolean New preference.
+      set = function(_, value) Self.Quests:SetOption("showAvailable", value) end,
+    },
+    questieDisclaimer = {
+      type = "description", width = "full", order = 1.05,
+      name = "|TInterface\\DialogFrame\\UI-Dialog-Icon-AlertNew:16:16|t |cffff8000Install the \"QuestieDB\" addon to enable this functionality. (Incompatible with \"Questie\" itself and \"Forever Quest Pins\".)|r",
+    },
+    status = {
+      type = "description", width = "full", order = 1.1,
+      --- Expose database incompatibility, build failures, or unavailable native objective data.
+      ---@return string message
+      name = function() return Self.Quests:GetUnavailableReason() or Self.Quests.nameplateStatus or "" end,
+    },
+    showNameplateObjectives = {
+      type = "toggle", name = "Show Quest Objectives on Nameplates", width = "full", order = 2,
+      desc = "Adds kill or loot icons to enemy nameplates for unfinished objectives of quests in your log. Works independently of map pins. Like Questie, icons are suppressed inside Forever instances.",
+      descStyle = "inline",
+      --- Require the module and compatible database, but not map pins.
+      ---@return boolean disabled
+      disabled = function() return not db.profile.quests.enabled or Self.Quests:GetUnavailableReason() ~= nil end,
+      --- Read the default-enabled nameplate preference.
+      ---@return boolean enabled
+      get = function() return db.profile.quests.showNameplateObjectives end,
+      --- Reconcile objective markers and their owned events.
+      ---@param _ table Option path.
+      ---@param value boolean New preference.
+      set = function(_, value) Self.Quests:SetOption("showNameplateObjectives", value) end,
+    },
+    altClickHide = {
+      type = "toggle", name = "Alt-Click Pins to Hide or Unhide Quests", width = "full", order = 3,
+      disabled = questPinsDisabled,
+      desc = "Alt-click a quest pin to hide or unhide it for this character. Shared pins let you choose a quest. Enable Show Hidden Quests to see hidden pins, or restore quests from the list below.",
+      --- Read the visibility-toggle gesture preference.
+      ---@return boolean enabled
+      get = function() return db.profile.quests.altClickHide end,
+      --- Enable or disable the visibility-toggle gesture.
+      ---@param _ table Option path.
+      ---@param value boolean New preference.
+      set = function(_, value) Self.Quests:SetOption("altClickHide", value) end,
+    },
+    filters = {
+      type = "group", name = "Filters", inline = true, order = 4,
+      disabled = questPinsDisabled, args = {
+        showHidden = {
+          type = "toggle", name = "Show Hidden Quests", width = "full", order = #Self.Quests.filters + 1,
+          desc = "Show manually hidden quests when they are still available and pass the map filters.",
+          --- Read the visibility override without deleting saved hidden quests.
+          ---@return boolean enabled
+          get = function() return db.profile.quests.showHidden end,
+          --- Apply the hidden-pin visibility override.
+          ---@param _ table Option path.
+          ---@param value boolean New preference.
+          set = function(_, value) Self.Quests:SetOption("showHidden", value) end,
+        },
+      },
+    },
+    hiddenQuests = {
+      type = "group", name = "Hidden Quests", inline = true, order = 5,
+      disabled = questPinsDisabled, args = {},
+    },
+  }
+  for order, filter in ipairs(Self.Quests.filters) do
+    local key = filter.key
+    args.filters.args[key] = {
+      type = "toggle", name = filter.name, width = "full", order = order,
+      --- Read the same profile preference used by the native map menu.
+      ---@return boolean enabled
+      get = function() return db.profile.quests[key] end,
+      --- Apply the shared preference and refresh quest pins.
+      ---@param _ table Option path.
+      ---@param value boolean New preference.
+      set = function(_, value) Self.Quests:SetOption(key, value) end,
+    }
+  end
+  return {
+    type = "group", name = "Quests", order = 9.6, args = args,
+    --- Only expose this module on the Forever client.
+    ---@return boolean hidden
+    hidden = function() return not isForever() end,
+  }
+end
+
 local essentialSearch = { query = "" }
 
 --- Reset the temporary search when the active profile changes.
@@ -1512,9 +1683,10 @@ end
 
 local bindingKeyOption
 
---- Refresh dynamic inventory and mount controls whenever AceConfig requests the options table.
+--- Refresh dynamic inventory, quest, and mount controls whenever AceConfig requests the options table.
 ---@return table options The shared addon options table.
 local function getOptions()
+  options.args.quests.args.hiddenQuests.args = hiddenQuestOptions()
   options.args.mounts = Self.Mounts:GetOptions(bindingKeyOption)
   options.args.inventory.args.inventoryLog.args.actionsToLog.args = inventoryLogActionOptions()
   options.args.inventory.args.listviewBag.args.autoVendorItems.args =
@@ -1699,7 +1871,36 @@ local function raidStatusChecks()
       end,
     }
   end
+
   return options
+end
+
+--- Builds the raid-instance difficulty switches; parties and outdoor groups remain available.
+---@return table args Difficulty checkbox options.
+local function raidStatusDifficultyOptions()
+  local args = {
+    description = {
+      type = "description", order = 0,
+      name = "Enable the window, checks, and reports in these raid difficulties. Outside raid instances, only the leadership restriction applies.",
+    },
+  }
+  for index, choice in ipairs({ { "lfr", "LFR" }, { "normal", "Normal" }, { "heroic", "Heroic" }, { "mythic", "Mythic" } }) do
+    local key = choice[1]
+    args[key] = {
+      type = "toggle", name = choice[2], order = index,
+      --- Reads this difficulty's preference.
+      ---@return boolean enabled Whether the difficulty is enabled.
+      get = function() return db.profile.infoDisplay.raidStatus.difficulties[key] end,
+      --- Applies this difficulty's preference immediately.
+      ---@param _ table Option path.
+      ---@param value boolean Whether the difficulty is enabled.
+      set = function(_, value)
+        db.profile.infoDisplay.raidStatus.difficulties[key] = value
+        Self.RaidStatus:Refresh()
+      end,
+    }
+  end
+  return args
 end
 
 local function infoDisplayCharSheetDisabled()
@@ -4328,6 +4529,24 @@ options = {
               --- Opens the status window.
               func = function() Self.RaidStatus:RequestWindow() end,
             },
+            onlyRaidLeader = {
+              type = "toggle", name = "Only enable when Raid Leader", order = 2.6, width = "full",
+              desc = "Only show the window and run checks or reports while you are the raid leader.",
+              --- Reads the leadership restriction.
+              ---@return boolean enabled Whether raid leadership is required.
+              get = function() return db.profile.infoDisplay.raidStatus.onlyRaidLeader end,
+              --- Applies the leadership restriction immediately.
+              ---@param _ table Option path.
+              ---@param value boolean Whether raid leadership is required.
+              set = function(_, value)
+                db.profile.infoDisplay.raidStatus.onlyRaidLeader = value
+                Self.RaidStatus:Refresh()
+              end,
+            },
+            difficulties = {
+              type = "group", name = "Raid Difficulties", inline = true, order = 2.7,
+              args = raidStatusDifficultyOptions(),
+            },
             fitToContent = {
               type = "toggle", name = "Fit to Content", order = 2.25,
               desc = "Automatically size the window for the current group. Turn this off to show a resize handle and size the window manually.",
@@ -5097,6 +5316,7 @@ options = {
         }
       }
     },
+    quests = questModuleOptions(),
     vendor = {
       type = "group",
       name = "Self Vendor",

@@ -6,11 +6,11 @@
 ## AddonCompartmentFuncOnEnter: SlackHacks_OnAddonCompartmentEnter
 ## AddonCompartmentFuncOnLeave: SlackHacks_OnAddonCompartmentLeave
 ## Author: Slack — Moon Guard
-## Version: 51
+## Version: 52
 ## X-Website: https://github.com/Slackwise/SlackHacks
 ## X-Feedback: https://github.com/Slackwise
 ## SavedVariables: SlackHacksDB
-## OptionalDeps: Auctionator, Auctionator_PriceHistoryTrends
+## OptionalDeps: Auctionator, Auctionator_PriceHistoryTrends, QuestieDB
 embeds.xml
 Init.lua
 Scheduler.lua
@@ -39,6 +39,8 @@ Utilities.lua
 Graphics.lua
 MouseRing.lua
 Dialog.lua
+Quests.lua
+Quests.xml
 CharSheet.lua
 GuildieList.lua
 FriendsList.lua

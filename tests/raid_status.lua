@@ -4,6 +4,7 @@ SlackHacks.Self = SlackHacks
 SlackHacks.RUNE_BUFF_IDS = { 1264426 }
 SlackHacks.db = { profile = { infoDisplay = { enabled = true, raidStatus = {
   enabled = true, reportDestination = "group", fitToContent = true, width = 655, height = 420,
+  onlyRaidLeader = false, difficulties = { lfr = false, normal = true, heroic = true, mythic = true },
   point = "CENTER", relativePoint = "CENTER", x = 0, y = 0,
   food = true, flask = true, rune = false, vantus = false,
   intellect = true, attackPower = false, stamina = false, versatility = false, mastery = false, movement = false,
@@ -24,6 +25,15 @@ local state = {
 }
 local secret = {}
 local secretTable = {}
+
+--- Supplies the current instance for eligibility tests.
+---@return string name Instance name.
+---@return string instanceType Instance type.
+---@return number difficulty Difficulty ID.
+function GetInstanceInfo() return "Instance", state.instanceType or "none", state.difficulty or 0 end
+--- Supplies the current player's leadership status.
+---@return boolean leader Whether the player leads the group.
+function UnitIsGroupLeader() return state.leader or false end
 
 --- Identifies the simulated restricted value.
 ---@param value any Value to inspect.
@@ -1061,6 +1071,53 @@ state.combat = false
 module:PLAYER_REGEN_ENABLED()
 assert(not window:IsShown(), "Disabling the module in combat must cancel the pending restore")
 module:Enable()
+
+local previousIsInRaid = IsInRaid
+IsInRaid = function() return true end
+state.instanceType = "raid"
+for _, example in ipairs({ { 17, false }, { 14, true }, { 15, true }, { 16, true } }) do
+  state.difficulty = example[1]
+  assert(module:IsAvailable() == example[2], "Raid difficulty defaults must gate the module")
+end
+state.difficulty = 17
+state.messages, state.summaries = {}, {}
+local scansBeforeRestriction = state.scans
+module:READY_CHECK()
+assert(#state.messages == 0 and #state.summaries == 0 and state.scans == scansBeforeRestriction,
+  "Excluded difficulties must not scan or report, including raid-chat overrides")
+module:Refresh()
+assert(not window:IsShown() and not module.events.UNIT_AURA,
+  "Entering an excluded difficulty must hide the window and stop aura events")
+options.difficulties.lfr = true
+module:Show()
+assert(window:IsShown(), "Enabling LFR must allow the window")
+options.difficulties.lfr = false
+state.instanceType = "none"
+assert(module:IsAvailable(), "Outside raid instances the difficulty filter must not apply")
+options.onlyRaidLeader = true
+state.leader = false
+module:GROUP_ROSTER_UPDATE()
+assert(not window:IsShown() and not module:IsAvailable(),
+  "Losing raid leadership must hide and gate the window")
+state.leader = true
+assert(module:IsAvailable(), "Raid leaders must be eligible outside raid instances")
+IsInRaid = function() return false end
+assert(not module:IsAvailable(), "Party leaders must not qualify as raid leaders")
+IsInRaid = function() return true end
+module:Show()
+assert(window:IsShown(), "Gaining leadership must allow the window without re-enabling the module")
+state.instanceType, state.difficulty = "raid", 16
+options.difficulties.mythic = false
+module:Refresh()
+assert(not window:IsShown() and not module:IsAvailable(),
+  "Difficulty restrictions also apply to the raid leader")
+state.prints = {}
+module:RequestWindow()
+assert(state.prints[1]:find("not enabled for this raid difficulty", 1, true),
+  "Restricted manual actions must explain why they cannot run")
+options.difficulties.mythic = true
+options.onlyRaidLeader, state.instanceType = false, "none"
+IsInRaid = previousIsInRaid
 
 state.grouped = false
 state.messages, state.prints = {}, {}

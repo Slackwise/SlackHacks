@@ -33,6 +33,10 @@ Use `/shraidstatus`, the minimap menu, or a keybinding to open the window. Repor
 the minimap menu, or a separate keybinding. The window fits the group by default; turn off Fit to Content in its cog
 menu or Options to show a resize handle and size it manually. The window remembers
 its position between sessions.
+Raid Status runs in Normal, Heroic, and Mythic raids by default, but not LFR; these difficulties can be
+selected individually in Options. Outside raid instances it remains available. The optional
+Only enable when Raid Leader restriction (off by default) requires you to lead a raid group everywhere.
+Restrictions apply to both the window and all reports, and hide an open window when eligibility changes.
 The window updates while open: an icon means present, an empty cell means missing, and `?` means the client
 could not check a player, such as when auras are restricted or the player is out of visibility range. Use its
 header to minimize it, or its cog to close it. Food and flask icons show their stat amount (green for the best,
@@ -44,6 +48,52 @@ Earthen are exempt from food checks and show `N/A` in the food column.
 Unknown strength is not treated as missing or low quality. Augment Rune and Vantus Rune checks are optional and
 off by default. Details about checks that could not be completed are printed only to your chat, even when reports
 go to the group. The window hides and all checks pause in combat; a previously open window reopens afterwards.
+
+## Quests (WoW Forever)
+
+In the separate **Quests** menu immediately below **Dialog**, enable **Quests Module** and **Show Available Quests on Map**.
+Install and enable the optional **QuestieDB** addon (Forever flavor, contract 5 or compatible).
+**Questie itself must be disabled**: this feature is unavailable while Questie is loaded, to avoid overlapping pins.
+**Forever Quest Pins** is also incompatible; disable it when using this feature.
+Pins appear only on zone/dungeon maps, never world or continent maps, and AQ war-effort
+pins are excluded. Disable the other addons' quest-start pins to avoid duplicate markers.
+
+Use the **Filters** groupbox in Quests Options or the native map's **Map Filter** menu for quest categories,
+unexplored areas, and click-to-track. Both controls share the same saved settings.
+Map filters, Alt-click, and hidden-quest controls are disabled while pins are turned off or unavailable.
+**Show Quest Objectives on Nameplates**, above Alt-click, is enabled by default once the module is enabled.
+It adds native kill/loot icons beside enemy health bars for unfinished objectives of quests in your log,
+independently of map pins. Objective definitions and item-drop sources are cached; quest updates share the
+existing cancellable 2ms work queue, and newly visible plates use a cached NPC lookup without database scans.
+Like Questie, markers are suppressed inside Forever instances; forbidden plates and restricted unit data
+are skipped. Turning the option or module off detaches its icons and removes its nameplate subscriptions.
+Pin tooltips show difficulty-colored quest titles and types, repeatable and breadcrumb notes, the quest giver,
+and the number of possible spawn locations. Hover a pin for 0.2 seconds to temporarily highlight its possible starter
+locations with native map rings. Shared quests' coordinates are deduplicated, and exploration filters still apply.
+Large hover clouds use cancellable 2ms slices and cached coordinates, without additional database reads;
+rings disappear when you leave the pin, change maps, or disable the feature.
+Hold **Shift** for instance, level and
+profession/reputation requirements, objective text, available rewards, and breadcrumb/next-chain details.
+The native tooltip uses a green starter heading, aligned quest/reward columns, indented details,
+and a separated gray action footer with Alt-click last.
+Database XP and reputation are labeled as base rewards, without character-specific bonuses.
+Children's Week quests are recognized by explicit quest IDs even when their database category is an ordinary
+zone. Known holidays require an active native calendar window; gossip availability is only a fallback for
+generic Seasonal quests.
+Scourge Invasion event quests are excluded under Questie's inactive-event policy for Forever;
+ordinary Naxxramas quests are not excluded by this policy.
+**Alt-Click Pins to Hide or Unhide Quests** is enabled by default and toggles visibility for the current
+character; shared pins offer separate Hide/Unhide actions. **Show Hidden Quests**, last in Options' **Filters**
+groupbox and the map's **Map Filter** menu, temporarily displays hidden quests so you can Alt-click to unhide them without bypassing
+eligibility/category filters. The **Hidden Quests** list has individual **Unhide** buttons
+and **Unhide All**. Disabling this module removes its pins, events, pending work, and owned waypoint changes.
+The database index is built in cancellable 2ms slices on first map use. A native loading spinner, left of
+the bottom-right side-panel toggle, shows indexing progress until the initial pins are ready;
+slower zone updates also show the indicator.
+Completed indexes are cached, but closing the map before indexing finishes discards partial work.
+Subsequent updates inspect only the viewed zone and do no polling.
+Dense starter spawns use Questie's spacing and a maximum of 30 markers
+per quest per zone. Map pins show only quest starts, not objectives, active quests, or turn-in locations.
 
 ## Build and release configuration
 

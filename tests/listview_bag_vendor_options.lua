@@ -9,7 +9,7 @@ local retail, forever = false, true
 SlackHacks = setmetatable({ db = { profile = { listviewBag = profile } } }, { __index = _G })
 -- Keep the existing fixture's profile and character data aliased for workflow tests.
 profile.mailByProfile = { Default = profile }
-SlackHacks.db.char = { listviewBag = profile }
+SlackHacks.db.char = { listviewBag = profile, quests = { hidden = {} } }
 SlackHacks.db.sv = { char = { Test = SlackHacks.db.char } }
 --- Return the fixture's active profile.
 ---@return string profileName Profile name.
@@ -111,6 +111,7 @@ for index = 1, 6 do
   SlackHacks.SELF_VENDOR_MODES[index] = { key = "mode" .. index, name = "Mode", description = "Mode" }
 end
 SlackHacks.RaidStatus = { categories = {} }
+SlackHacks.Quests = { filters = {} }
 assert(loadfile("Options.lua"))()
 local getOptions = upvalue(SlackHacks.registerOptions, "getOptions")
 local bagOptions = getOptions().args.inventory.args.listviewBag.args

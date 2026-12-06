@@ -210,6 +210,7 @@ end
 ---@return string
 function SlackHacks.getAddonVersion() return "35" end
 SlackHacks.RaidStatus = { categories = {} }
+SlackHacks.Quests = { filters = {} }
 assert(loadfile("Options.lua"))()
 
 local callbacks = {}
@@ -278,6 +279,9 @@ local raidModuleEnabled = true
 --- Report whether the Raid Status module is active.
 ---@return boolean enabled Module state.
 function SlackHacks.RaidStatus:IsEnabled() return raidModuleEnabled end
+--- Supplies eligibility for the minimap action tests.
+---@return boolean available Whether restrictions allow the module.
+function SlackHacks.RaidStatus:IsAvailable() return true end
 --- Count immediate minimap report requests.
 function SlackHacks.RaidStatus:RequestReport() reportCalls = reportCalls + 1 end
 --- Count requests to open the status window.
