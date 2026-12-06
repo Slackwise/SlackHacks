@@ -4,6 +4,13 @@ local shift = false
 local timers, callbacks, notices = {}, {}, {}
 local reads, spawnReads, acquisitions, releases, completionReads = 0, 0, 0, 0, 0
 local questReadCost, activeQueryCost = 0.25, 0
+local loadedAddons = { QuestieDB = true }
+C_AddOns = {
+  --- Report actual addon loading independently of QuestieDB's public library.
+  ---@param name string Addon name.
+  ---@return boolean loaded
+  IsAddOnLoaded = function(name) return loadedAddons[name] == true end,
+}
 local module = { events = {}, enabled = false }
 local profile = {
   enabled = false, showAvailable = false, showHidden = false, altClickHide = true,
@@ -1131,11 +1138,23 @@ assert(available({ requiredMinRep = { 1, 3000 } }) and not available({ requiredM
 -- Test the actual dynamic Options helpers without starting unrelated modules.
 local optionsSource = assert(io.open("Options.lua", "r")):read("*a")
 local rows = assert(optionsSource:match("(local function removableItemRow.-)\n%-%-%- Build the marked%-item"))
-local controls = assert(optionsSource:match("(local function hiddenQuestOptions.-)\nlocal essentialSearch"))
+local controls = assert(optionsSource:match("(local function questPinsDisabled.-)\nlocal essentialSearch"))
 local chunk = assert(loadstring(rows .. "\n" .. controls .. "\nreturn questModuleOptions(), hiddenQuestOptions"))
 setfenv(chunk, SlackHacks)
 local options, hiddenQuestOptions = chunk()
 assert(options.args.showAvailable.disabled() == false)
+assert(options.args.showAvailable.desc == "Adds map pins for where you can pick up new quests."
+  and options.args.showAvailable.descStyle == "inline", "The pin option must explain its behavior inline")
+local disclaimer = options.args.questieDisclaimer
+assert(disclaimer.type == "description" and disclaimer.order > options.args.showAvailable.order
+  and disclaimer.order < options.args.status.order
+  and disclaimer.name == "|TInterface\\DialogFrame\\UI-Dialog-Icon-AlertNew:16:16|t |cffff8000Install the \"QuestieDB\" addon to enable this functionality. (Incompatible with \"Questie\" itself and \"Forever Quest Pins\".)|r",
+  "The exact dependency disclaimer must appear in orange with a leading native warning icon beneath the pin option")
+loadedAddons.Questie = true
+assert(options.args.showAvailable.disabled() and module:GetUnavailableReason():find("Questie"),
+  "Loaded Questie must disable the option even when QuestieDB is usable")
+loadedAddons.Questie = nil
+assert(not options.args.showAvailable.disabled(), "QuestieDB alone must not block quest pins")
 local filterOptions = options.args.filters
 assert(filterOptions.type == "group" and filterOptions.inline, "Filters must render as an Options groupbox")
 local hiddenFilter = assert(filterOptions.args.showHidden, "Show Hidden Quests must be inside Filters")
@@ -1157,6 +1176,28 @@ assert(not filterOptions.disabled())
 LibQuestieDB = nil
 assert(options.args.showAvailable.disabled())
 LibQuestieDB = lib
+local savedEnabled, savedAvailable = profile.enabled, profile.showAvailable
+SlackHacks.db.char.quests.hidden[90000] = "Dependency test quest"
+for _, case in ipairs({
+  { enabled = true, available = true, database = lib, disabled = false, toggleDisabled = false },
+  { enabled = true, available = false, database = lib, disabled = true, toggleDisabled = false },
+  { enabled = false, available = true, database = lib, disabled = true, toggleDisabled = true },
+  { enabled = true, available = true, disabled = true, toggleDisabled = true },
+  { enabled = true, available = true, database = lib, questie = true, disabled = true, toggleDisabled = true },
+}) do
+  profile.enabled, profile.showAvailable = case.enabled, case.available
+  LibQuestieDB, loadedAddons.Questie = case.database, case.questie
+  for _, control in ipairs({ options.args.altClickHide, filterOptions, options.args.hiddenQuests }) do
+    assert(control.disabled() == case.disabled, "Every dependent control must respect pin availability")
+  end
+  assert(hiddenQuestOptions().clear.disabled() == case.disabled,
+    "Unhide All must not override the Hidden Quests group's disabled state")
+  assert(options.args.showAvailable.disabled() == case.toggleDisabled,
+    "The pin toggle must remain usable when only its saved value is off")
+end
+profile.enabled, profile.showAvailable = savedEnabled, savedAvailable
+LibQuestieDB, loadedAddons.Questie = lib, nil
+SlackHacks.db.char.quests.hidden[90000] = nil
 module:HideQuest(1, "Alpha") -- Disabled module must ignore stale menu actions.
 assert(not next(SlackHacks.db.char.quests.hidden))
 SlackHacks.db.char.quests.hidden[1] = "Alpha"
@@ -1249,6 +1290,35 @@ drain()
 module:SetEnabled(true)
 drain()
 assert(not module.error and map.provider and visibleIDs()[1], "Re-enabling must recover after the provider is fixed")
+local savedAvailable, conflictReads = profile.showAvailable, reads
+module:OnQuestStateChanged("QUEST_LOG_UPDATE")
+assert(module.events.ADDON_LOADED == "OnAddonLoaded" and next(timers))
+loadedAddons.Questie = true
+module:OnAddonLoaded("ADDON_LOADED", "Questie")
+drain()
+assert(options.args.showAvailable.disabled() and not map.provider and not next(map.pins)
+  and not next(module.events) and not loading.shown and reads == conflictReads,
+  "Loading Questie must cancel pending work and remove existing quest pins")
+assert(profile.showAvailable == savedAvailable, "Addon conflicts must preserve the saved pin preference")
+module:SetEnabled(false)
+module:SetEnabled(true)
+drain()
+assert(not map.provider and not next(timers) and not next(module.events),
+  "Saved-enabled pins must remain blocked when the module starts with Questie loaded")
+loadedAddons.Questie = nil
+module:Refresh()
+drain()
+assert(map.provider and visibleIDs()[1] and not options.args.showAvailable.disabled(),
+  "Pins must become usable again without resetting settings once Questie is absent")
+module:SetEnabled(false)
+WorldMapFrame = nil
+module:SetEnabled(true)
+assert(module.events.ADDON_LOADED == "OnAddonLoaded" and not map.provider)
+WorldMapFrame = map
+module:OnAddonLoaded("ADDON_LOADED", "Blizzard_WorldMap")
+drain()
+assert(map.provider and visibleIDs()[1] and module.events.ADDON_LOADED == "OnAddonLoaded",
+  "Late map loading must attach pins without dropping the Questie conflict subscription")
 module:SetEnabled(false)
 
 print("quests: eligibility, filters, hidden-list options, lifecycle, waypoint rollback, and budgeted refresh passed")

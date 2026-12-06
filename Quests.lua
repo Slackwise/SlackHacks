@@ -187,10 +187,14 @@ local function activeHolidays()
   return holidayCache
 end
 
---- Explain why the optional database cannot currently be used.
+--- Explain why quest pins cannot currently be used, including addon conflicts.
 ---@return string|nil reason Nil when supported.
 function module:GetUnavailableReason()
   if not isForever() then return "Quest pins are only supported on WoW Forever." end
+  local isLoaded = (C_AddOns and C_AddOns.IsAddOnLoaded) or _G.IsAddOnLoaded
+  if isLoaded and isLoaded("Questie") then
+    return "Questie is loaded. Disable the Questie addon to use SlackHacks quest pins."
+  end
   local lib = _G.LibQuestieDB
   if not lib then return "Install and enable the QuestieDB addon to display available quests on the map." end
   if not lib.RequireContract then return "Update QuestieDB: contract version 5 is required." end
@@ -1120,8 +1124,19 @@ function module:AttachMap()
   --- Release only this provider's data.
   function provider:RemoveAllData() module:ClearPins() end
   WorldMapFrame:AddDataProvider(provider)
-  self:UnregisterEvent("ADDON_LOADED")
   if WorldMapFrame:IsShown() then provider:OnShow() end
+end
+
+--- Reconcile a newly loaded Questie conflict or attach the native map when it loads.
+---@param _ string Event name.
+---@param name string Loaded addon name.
+function module:OnAddonLoaded(_, name)
+  if name == "Questie" then
+    self:Refresh()
+    notifyOptions()
+  elseif name == "Blizzard_WorldMap" then
+    self:AttachMap()
+  end
 end
 
 --- Build the map's native tracking menu only while this feature is enabled.
@@ -1203,8 +1218,8 @@ function module:Refresh()
     "PLAYER_ENTERING_WORLD", "CALENDAR_UPDATE_EVENT_LIST", "GOSSIP_SHOW" }) do
     self:RegisterEvent(event, "OnQuestStateChanged")
   end
-  if WorldMapFrame then self:AttachMap()
-  else self:RegisterEvent("ADDON_LOADED", "AttachMap") end
+  self:RegisterEvent("ADDON_LOADED", "OnAddonLoaded")
+  if WorldMapFrame then self:AttachMap() end
   self:RequestRefresh()
 end
 

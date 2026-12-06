@@ -274,6 +274,8 @@ dbDefaults = {
       enabled = false,
       raidStatus = {
         enabled = false,
+        onlyRaidLeader = false,
+        difficulties = { lfr = false, normal = true, heroic = true, mythic = true },
         reportDestination = "group",
         fitToContent = true, width = 655, height = 420,
         point = "CENTER", relativePoint = "CENTER", x = 0, y = 0,
@@ -744,7 +746,8 @@ local isRaidStatusActive = listActiveChecker("raidStatus")
 --- Returns whether the Raid Status report is available on this client.
 ---@return boolean active Whether the module and its master switch are enabled.
 local function canReportRaidStatus()
-  return isRetail() and Self.RaidStatus and Self.RaidStatus:IsEnabled() and isRaidStatusActive() or false
+  return isRetail() and Self.RaidStatus and Self.RaidStatus:IsEnabled()
+    and isRaidStatusActive() and Self.RaidStatus:IsAvailable() or false
 end
 
 --- Runs the same Raid Status report as the keybinding.
@@ -1188,6 +1191,13 @@ local function listviewFlagItemOptions(itemsField, flagName)
   return args
 end
 
+--- Disable pin-dependent options unless rendering is enabled and available.
+---@return boolean disabled
+local function questPinsDisabled()
+  return not db.profile.quests.enabled or not db.profile.quests.showAvailable
+    or Self.Quests:GetUnavailableReason() ~= nil
+end
+
 --- Build the character's hidden quest list with the same native rows as bag flag lists.
 ---@return table args Hidden quest controls.
 local function hiddenQuestOptions()
@@ -1195,9 +1205,9 @@ local function hiddenQuestOptions()
     clear = {
       type = "execute", name = "Unhide All", width = "full", order = 0,
       confirm = true, confirmText = "Unhide all quests for this character?",
-      --- Disable clearing an empty character list.
+      --- Disable clearing when pins are unavailable or the character list is empty.
       ---@return boolean disabled
-      disabled = function() return not next(db.char.quests.hidden) end,
+      disabled = function() return questPinsDisabled() or not next(db.char.quests.hidden) end,
       --- Restore every manually hidden quest.
       func = function() Self.Quests:UnhideQuest() end,
     },
@@ -1224,9 +1234,6 @@ end
 --- Build the independent Forever quest module's sidebar options.
 ---@return table options AceConfig group.
 local function questModuleOptions()
-  --- Disable dependent pin controls while their independent module is off.
-  ---@return boolean disabled
-  local function pinsDisabled() return not db.profile.quests.enabled end
   local args = {
     enabled = {
       type = "toggle", name = "Enable Quests Module", width = "full", order = 0,
@@ -1240,9 +1247,9 @@ local function questModuleOptions()
     },
     showAvailable = {
       type = "toggle", name = "Show Available Quests on Map", width = "full", order = 1,
-      desc = "Install and enable the 'QuestieDB' addon to display available quest starts on zone maps. Questie itself is not required. World and continent maps never show these pins.",
+      desc = "Adds map pins for where you can pick up new quests.",
       descStyle = "inline",
-      --- Disable pin rendering when the module or optional database is unavailable.
+      --- Disable pin rendering when the module, database, or addon compatibility prevents it.
       ---@return boolean disabled
       disabled = function() return not db.profile.quests.enabled or Self.Quests:GetUnavailableReason() ~= nil end,
       --- Return the saved pin-rendering preference.
@@ -1253,6 +1260,10 @@ local function questModuleOptions()
       ---@param value boolean New preference.
       set = function(_, value) Self.Quests:SetOption("showAvailable", value) end,
     },
+    questieDisclaimer = {
+      type = "description", width = "full", order = 1.05,
+      name = "|TInterface\\DialogFrame\\UI-Dialog-Icon-AlertNew:16:16|t |cffff8000Install the \"QuestieDB\" addon to enable this functionality. (Incompatible with \"Questie\" itself and \"Forever Quest Pins\".)|r",
+    },
     status = {
       type = "description", width = "full", order = 1.1,
       --- Expose a missing/incompatible database or a failed pin build.
@@ -1261,7 +1272,7 @@ local function questModuleOptions()
     },
     altClickHide = {
       type = "toggle", name = "Alt-Click Pins to Hide or Unhide Quests", width = "full", order = 3,
-      disabled = pinsDisabled,
+      disabled = questPinsDisabled,
       desc = "Alt-click a quest pin to hide or unhide it for this character. Shared pins let you choose a quest. Enable Show Hidden Quests to see hidden pins, or restore quests from the list below.",
       --- Read the visibility-toggle gesture preference.
       ---@return boolean enabled
@@ -1273,7 +1284,7 @@ local function questModuleOptions()
     },
     filters = {
       type = "group", name = "Filters", inline = true, order = 4,
-      disabled = pinsDisabled, args = {
+      disabled = questPinsDisabled, args = {
         showHidden = {
           type = "toggle", name = "Show Hidden Quests", width = "full", order = #Self.Quests.filters + 1,
           desc = "Show manually hidden quests when they are still available and pass the map filters.",
@@ -1288,7 +1299,8 @@ local function questModuleOptions()
       },
     },
     hiddenQuests = {
-      type = "group", name = "Hidden Quests", inline = true, order = 5, args = {},
+      type = "group", name = "Hidden Quests", inline = true, order = 5,
+      disabled = questPinsDisabled, args = {},
     },
   }
   for order, filter in ipairs(Self.Quests.filters) do
@@ -1843,7 +1855,36 @@ local function raidStatusChecks()
       end,
     }
   end
+
   return options
+end
+
+--- Builds the raid-instance difficulty switches; parties and outdoor groups remain available.
+---@return table args Difficulty checkbox options.
+local function raidStatusDifficultyOptions()
+  local args = {
+    description = {
+      type = "description", order = 0,
+      name = "Enable the window, checks, and reports in these raid difficulties. Outside raid instances, only the leadership restriction applies.",
+    },
+  }
+  for index, choice in ipairs({ { "lfr", "LFR" }, { "normal", "Normal" }, { "heroic", "Heroic" }, { "mythic", "Mythic" } }) do
+    local key = choice[1]
+    args[key] = {
+      type = "toggle", name = choice[2], order = index,
+      --- Reads this difficulty's preference.
+      ---@return boolean enabled Whether the difficulty is enabled.
+      get = function() return db.profile.infoDisplay.raidStatus.difficulties[key] end,
+      --- Applies this difficulty's preference immediately.
+      ---@param _ table Option path.
+      ---@param value boolean Whether the difficulty is enabled.
+      set = function(_, value)
+        db.profile.infoDisplay.raidStatus.difficulties[key] = value
+        Self.RaidStatus:Refresh()
+      end,
+    }
+  end
+  return args
 end
 
 local function infoDisplayCharSheetDisabled()
@@ -4471,6 +4512,24 @@ options = {
               disabled = function() return infoDisplayDisabled() or not db.profile.infoDisplay.raidStatus.enabled end,
               --- Opens the status window.
               func = function() Self.RaidStatus:RequestWindow() end,
+            },
+            onlyRaidLeader = {
+              type = "toggle", name = "Only enable when Raid Leader", order = 1.1, width = "full",
+              desc = "Only show the window and run checks or reports while you are the raid leader.",
+              --- Reads the leadership restriction.
+              ---@return boolean enabled Whether raid leadership is required.
+              get = function() return db.profile.infoDisplay.raidStatus.onlyRaidLeader end,
+              --- Applies the leadership restriction immediately.
+              ---@param _ table Option path.
+              ---@param value boolean Whether raid leadership is required.
+              set = function(_, value)
+                db.profile.infoDisplay.raidStatus.onlyRaidLeader = value
+                Self.RaidStatus:Refresh()
+              end,
+            },
+            difficulties = {
+              type = "group", name = "Raid Difficulties", inline = true, order = 1.2,
+              args = raidStatusDifficultyOptions(),
             },
             fitToContent = {
               type = "toggle", name = "Fit to Content", order = 2.25,

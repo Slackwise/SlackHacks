@@ -33,6 +33,10 @@ Use `/shraidstatus`, the minimap menu, or a keybinding to open the window. Repor
 the minimap menu, or a separate keybinding. The window fits the group by default; turn off Fit to Content in its cog
 menu or Options to show a resize handle and size it manually. The window remembers
 its position between sessions.
+Raid Status runs in Normal, Heroic, and Mythic raids by default, but not LFR; these difficulties can be
+selected individually in Options. Outside raid instances it remains available. The optional
+Only enable when Raid Leader restriction (off by default) requires you to lead a raid group everywhere.
+Restrictions apply to both the window and all reports, and hide an open window when eligibility changes.
 The window updates while open: an icon means present, an empty cell means missing, and `?` means the client
 could not check a player, such as when auras are restricted or the player is out of visibility range. Use its
 header to minimize it, or its cog to close it. Food and flask icons show their stat amount (green for the best,
@@ -48,12 +52,15 @@ go to the group. The window hides and all checks pause in combat; a previously o
 ## Quests (WoW Forever)
 
 In the separate **Quests** menu immediately below **Dialog**, enable **Quests Module** and **Show Available Quests on Map**.
-Install and enable the optional **QuestieDB** addon (Forever flavor, contract 5 or compatible); Questie itself
-is not required. Pins appear only on zone/dungeon maps, never world or continent maps, and AQ war-effort
+Install and enable the optional **QuestieDB** addon (Forever flavor, contract 5 or compatible).
+**Questie itself must be disabled**: this feature is unavailable while Questie is loaded, to avoid overlapping pins.
+**Forever Quest Pins** is also incompatible; disable it when using this feature.
+Pins appear only on zone/dungeon maps, never world or continent maps, and AQ war-effort
 pins are excluded. Disable the other addons' quest-start pins to avoid duplicate markers.
 
 Use the **Filters** groupbox in Quests Options or the native map's **Map Filter** menu for quest categories,
 unexplored areas, and click-to-track. Both controls share the same saved settings.
+Controls below **Show Available Quests on Map** are disabled while pins are turned off or unavailable.
 Pin tooltips show difficulty-colored quest titles and types, repeatable and breadcrumb notes, the quest giver,
 and the number of possible spawn locations. Hold **Shift** for instance, level and
 profession/reputation requirements, objective text, available rewards, and breadcrumb/next-chain details.
