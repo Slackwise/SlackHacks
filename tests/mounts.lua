@@ -1163,16 +1163,21 @@ assert(raidDB.profile.infoDisplay.raidStatus.reportDestination == "local"
   "Report destinations and existing checks must survive profile switches and logout")
 
 -- Existing explicit Alt-click choices survive the new default and profile switches.
-local savedQuests = { profiles = { Default = { quests = { altClickHide = false, showHidden = true } } } }
+local savedQuests = { profiles = { Default = { quests = {
+  altClickHide = false, showHidden = true, showNameplateObjectives = false,
+} } } }
 local questDB = LibStub("AceDB-3.0"):New(savedQuests, SlackHacks.dbDefaults, true)
-assert(not questDB.profile.quests.altClickHide and questDB.profile.quests.showHidden)
+assert(not questDB.profile.quests.altClickHide and questDB.profile.quests.showHidden
+  and not questDB.profile.quests.showNameplateObjectives)
 questDB:SetProfile("New")
 assert(questDB.profile.quests.altClickHide and not questDB.profile.quests.enabled
-  and not questDB.profile.quests.showAvailable, "Alt-click defaults on without opting into quest pins")
+  and not questDB.profile.quests.showAvailable and questDB.profile.quests.showNameplateObjectives,
+  "Alt-click and objective markers default on without enabling the module or map pins")
 questDB:SetProfile("Default")
 logout(nil, "PLAYER_LOGOUT")
 questDB = LibStub("AceDB-3.0"):New(savedQuests, SlackHacks.dbDefaults, true)
-assert(not questDB.profile.quests.altClickHide and questDB.profile.quests.showHidden,
+assert(not questDB.profile.quests.altClickHide and questDB.profile.quests.showHidden
+  and not questDB.profile.quests.showNameplateObjectives,
   "Saved visibility choices must survive logout with the new Alt-click default")
 
 print("Mounts tests passed.")

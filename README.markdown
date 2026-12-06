@@ -60,7 +60,13 @@ pins are excluded. Disable the other addons' quest-start pins to avoid duplicate
 
 Use the **Filters** groupbox in Quests Options or the native map's **Map Filter** menu for quest categories,
 unexplored areas, and click-to-track. Both controls share the same saved settings.
-Controls below **Show Available Quests on Map** are disabled while pins are turned off or unavailable.
+Map filters, Alt-click, and hidden-quest controls are disabled while pins are turned off or unavailable.
+**Show Quest Objectives on Nameplates**, above Alt-click, is enabled by default once the module is enabled.
+It adds native kill/loot icons beside enemy health bars for unfinished objectives of quests in your log,
+independently of map pins. Objective definitions and item-drop sources are cached; quest updates share the
+existing cancellable 2ms work queue, and newly visible plates use a cached NPC lookup without database scans.
+Like Questie, markers are suppressed inside Forever instances; forbidden plates and restricted unit data
+are skipped. Turning the option or module off detaches its icons and removes its nameplate subscriptions.
 Pin tooltips show difficulty-colored quest titles and types, repeatable and breadcrumb notes, the quest giver,
 and the number of possible spawn locations. Hover a pin for 0.2 seconds to temporarily highlight its possible starter
 locations with native map rings. Shared quests' coordinates are deduplicated, and exploration filters still apply.
@@ -87,7 +93,7 @@ slower zone updates also show the indicator.
 Completed indexes are cached, but closing the map before indexing finishes discards partial work.
 Subsequent updates inspect only the viewed zone and do no polling.
 Dense starter spawns use Questie's spacing and a maximum of 30 markers
-per quest per zone. Only quest starts are displayed, not objectives, active quests, or turn-in locations.
+per quest per zone. Map pins show only quest starts, not objectives, active quests, or turn-in locations.
 
 ## Build and release configuration
 

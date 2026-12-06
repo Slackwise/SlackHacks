@@ -145,6 +145,7 @@ dbDefaults = {
       enabled = false,
       showAvailable = false,
       showHidden = false,
+      showNameplateObjectives = true,
       altClickHide = true,
       showUnexplored = true,
       showNormal = true,
@@ -1266,9 +1267,24 @@ local function questModuleOptions()
     },
     status = {
       type = "description", width = "full", order = 1.1,
-      --- Expose a missing/incompatible database or a failed pin build.
+      --- Expose database incompatibility, build failures, or unavailable native objective data.
       ---@return string message
-      name = function() return Self.Quests:GetUnavailableReason() or "" end,
+      name = function() return Self.Quests:GetUnavailableReason() or Self.Quests.nameplateStatus or "" end,
+    },
+    showNameplateObjectives = {
+      type = "toggle", name = "Show Quest Objectives on Nameplates", width = "full", order = 2,
+      desc = "Adds kill or loot icons to enemy nameplates for unfinished objectives of quests in your log. Works independently of map pins. Like Questie, icons are suppressed inside Forever instances.",
+      descStyle = "inline",
+      --- Require the module and compatible database, but not map pins.
+      ---@return boolean disabled
+      disabled = function() return not db.profile.quests.enabled or Self.Quests:GetUnavailableReason() ~= nil end,
+      --- Read the default-enabled nameplate preference.
+      ---@return boolean enabled
+      get = function() return db.profile.quests.showNameplateObjectives end,
+      --- Reconcile objective markers and their owned events.
+      ---@param _ table Option path.
+      ---@param value boolean New preference.
+      set = function(_, value) Self.Quests:SetOption("showNameplateObjectives", value) end,
     },
     altClickHide = {
       type = "toggle", name = "Alt-Click Pins to Hide or Unhide Quests", width = "full", order = 3,

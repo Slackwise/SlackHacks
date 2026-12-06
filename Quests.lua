@@ -15,6 +15,8 @@ local completed, accepted, removed = {}, {}, {}
 local completedLookup
 local pins = {}
 local offered = {}
+local objectiveDefinitions, objectiveDrops = {}, {}
+local nameplateUnits, nameplateFrames, nameplatePool, nameplateObjectives = {}, {}, {}, {}
 local holidayCache, holidayStamp
 local queue = Scheduler:New()
 local sliceStart
@@ -576,9 +578,11 @@ end
 
 --- Stop pending work, discarding an incomplete index but retaining a finished one.
 function module:CancelWork()
-  queue:CancelAll()
+  -- Map closure must not cancel independent nameplate-objective refreshes.
+  if self.refreshJob then self.refreshJob:Cancel() end
+  if self.indexJob then self.indexJob:Cancel() end
   self:ClearSpawnPins()
-  self.refreshJob, self.refreshStarted = nil, nil
+  self.indexJob, self.refreshJob, self.refreshStarted = nil, nil, nil
   self.indexProcessed, self.indexTotal = nil, nil
   if loading then loading:Hide() end
   if self.indexing then
@@ -632,7 +636,7 @@ local function scheduleWork(work, done)
     sliceStart = debugprofilestop()
     local ok, message = coroutine.resume(thread)
     if not ok then
-      module.error = "Quest pins could not be built: " .. tostring(message)
+      module.error = "Quest data could not be processed: " .. tostring(message)
       module:ClearPins()
       module:CancelWork()
       prn(module.error)
@@ -650,6 +654,242 @@ local function scheduleWork(work, done)
   -- The module coalesces requests itself. A keyed job would absorb a follow-up
   -- enqueued by done() before the Scheduler has released the finishing job's key.
   return queue:Enqueue(run, { initialDelay = 0.01 })
+end
+
+--- Detect protected values before inspecting quest or unit information.
+---@param value any Native API value.
+---@return boolean restricted
+local function restricted(value)
+  return issecretvalue and issecretvalue(value) or false
+end
+
+--- Cache objective definitions in Questie's native quest-log ordering.
+---@param id number Quest ID.
+---@return table|nil definitions Nil when the database lacks this quest.
+local function questObjectiveDefinitions(id)
+  if objectiveDefinitions[id] then return objectiveDefinitions[id] end
+  local data = library.Quest.GetAll(id, { "objectives", "triggerEnd" })
+  if not data then return end
+  local raw, definitions, first = data[1], {}, library.ObjectiveFirst or {}
+  assert(raw == nil or type(raw) == "table", "QuestieDB has invalid objective definitions for quest " .. id)
+  raw = raw or {}
+  --- Retain non-mob placeholders so native progress rows stay aligned.
+  ---@param definition table Objective descriptor.
+  ---@param hint string|nil Objective-first correction key.
+  local function append(definition, hint)
+    if hint and first[hint] and first[hint][id] then table.insert(definitions, 1, definition)
+    else definitions[#definitions + 1] = definition end
+  end
+  for index, kind in ipairs({ "monster", "object", "item" }) do
+    for _, objective in ipairs(raw[index] or {}) do
+      local hint = kind == "object" and "objectObjectiveFirst" or (kind == "item" and "itemObjectiveFirst" or nil)
+      append({ type = kind, id = objective[1], icon = objective[3] }, hint)
+    end
+  end
+  if raw[4] then append({ type = "reputation" }) end
+  for _, objective in ipairs(raw[5] or {}) do
+    append({ type = "killcredit", ids = objective[1], icon = objective[4] }, "killCreditObjectiveFirst")
+  end
+  for _, objective in ipairs(raw[6] or {}) do append({ type = "spell" }, "spellObjectiveFirst") end
+  if data[2] then append({ type = "event" }, "eventObjectiveFirst") end
+  objectiveDefinitions[id] = definitions
+  return definitions
+end
+
+--- Determine completion from native objective progress without guessing missing data.
+---@param objective table Native quest-log objective.
+---@return boolean|nil incomplete Nil when progress is not available.
+local function objectiveIncomplete(objective)
+  if not restricted(objective.finished) and objective.finished == true then return false end
+  local count, required = objective.numFulfilled, objective.numRequired
+  if not restricted(count) and not restricted(required)
+    and type(count) == "number" and type(required) == "number" and required > 0 then
+    return count < required
+  end
+  if not restricted(objective.finished) and type(objective.finished) == "boolean" then
+    return not objective.finished
+  end
+end
+
+--- Release an owned marker without relying on a removed unit's GUID.
+---@param unit string Nameplate unit token.
+local function releaseNameplate(unit)
+  local frame = nameplateFrames[unit]
+  if not frame then return end
+  nameplateFrames[unit] = nil
+  frame:Hide()
+  frame:ClearAllPoints()
+  frame:SetParent(nil)
+  nameplatePool[#nameplatePool + 1] = frame
+end
+
+--- Update one visible enemy using only the cached NPC-objective lookup.
+---@param unit string Nameplate unit token.
+local function updateNameplate(unit)
+  if IsInInstance() then releaseNameplate(unit); return end
+  local guid = UnitGUID(unit)
+  if restricted(guid) or type(guid) ~= "string" then releaseNameplate(unit); return end
+  local kind, id = guid:match("^([^-]+)%-[^-]+%-[^-]+%-[^-]+%-[^-]+%-(%d+)%-")
+  if kind ~= "Creature" and kind ~= "Vehicle" then releaseNameplate(unit); return end
+  local attackable, enemy = UnitCanAttack("player", unit), UnitIsEnemy("player", unit)
+  if restricted(attackable) or restricted(enemy) or not (attackable or enemy) then
+    releaseNameplate(unit); return
+  end
+  local objective = nameplateObjectives[tonumber(id)]
+  if not objective then releaseNameplate(unit); return end
+  local plate = C_NamePlate.GetNamePlateForUnit(unit)
+  if not plate or plate:IsForbidden() then releaseNameplate(unit); return end
+  local host = plate.UnitFrame or plate
+  if host:IsForbidden() then releaseNameplate(unit); return end
+  local anchor = host.healthBar or host.HealthBar or host
+  if anchor:IsForbidden() then releaseNameplate(unit); return end
+  local frame = nameplateFrames[unit] or table.remove(nameplatePool)
+  if not frame then
+    frame = CreateFrame("Frame")
+    frame:SetSize(16, 16)
+    frame.Icon = frame:CreateTexture(nil, "OVERLAY")
+    frame.Icon:SetAllPoints(frame)
+  end
+  nameplateFrames[unit] = frame
+  frame:SetParent(host)
+  frame:SetFrameLevel(anchor:GetFrameLevel() + 1)
+  frame:ClearAllPoints()
+  frame:SetPoint("RIGHT", anchor, "LEFT", -2, 0)
+  if frame.kind ~= objective then
+    frame.Icon:SetTexture(objective == "kill" and "Interface\\Icons\\Ability_DualWield"
+      or "Interface\\Icons\\INV_Misc_Bag_08")
+    frame.Icon:SetTexCoord(0, 1, 0, 1)
+    frame.kind = objective
+  end
+  frame:Show()
+end
+
+--- Stop objective work and detach every module-owned nameplate marker.
+function module:ClearNameplates()
+  if self.nameplateJob then self.nameplateJob:Cancel() end
+  self.nameplateJob, self.nameplateAgain, self.nameplatesActive, self.nameplateStatus = nil, false, false, nil
+  for unit in pairs(nameplateFrames) do releaseNameplate(unit) end
+  wipe(nameplateUnits)
+  nameplateObjectives = {}
+end
+
+--- Coalesce active-quest updates and publish a budgeted NPC lookup independently of map pins.
+function module:RequestNameplateRefresh()
+  if not self.nameplatesActive then return end
+  -- Questie also suppresses Forever instance markers, where unit/plate data can be restricted.
+  if IsInInstance() then
+    if self.nameplateJob then self.nameplateJob:Cancel(); self.nameplateJob = nil end
+    for unit in pairs(nameplateFrames) do releaseNameplate(unit) end
+    nameplateObjectives = {}
+    return
+  end
+  if self.nameplateJob then self.nameplateAgain = true; return end
+  self.nameplateAgain = false
+  --- Index only unfinished objectives in the player's current quest log.
+  local function work()
+    local lookup, pending = {}, nil
+    for index = 1, C_QuestLog.GetNumQuestLogEntries() do
+      local info = C_QuestLog.GetInfo(index)
+      checkpoint()
+      if not info or restricted(info.isHeader) or restricted(info.questID)
+        or restricted(info.isComplete) or restricted(info.isFailed) then
+        pending = pending or "Quest nameplates are waiting for accessible quest-log data."
+      elseif not info.isHeader and type(info.questID) == "number" and info.questID > 0
+        and not info.isFailed and info.isComplete ~= true and info.isComplete ~= 1
+        and info.isComplete ~= -1 and not removed[info.questID]
+        and not (completed[info.questID] and not accepted[info.questID]) then
+        local id = info.questID
+        local definitions = questObjectiveDefinitions(id)
+        checkpoint()
+        local objectives = C_QuestLog.GetQuestObjectives(id)
+        checkpoint()
+        if not definitions then
+          pending = pending or ("QuestieDB is missing objective data for quest " .. id .. ".")
+        elseif not objectives or (#objectives == 0 and #definitions > 0) then
+          pending = pending or ("Quest nameplates are waiting for objective data for quest " .. id .. ".")
+        else
+          for objectiveIndex, objective in ipairs(objectives) do
+            local definition = definitions[objectiveIndex]
+            if not definition and not restricted(objective.type)
+              and (objective.type == "monster" or objective.type == "item") then
+              pending = pending or ("QuestieDB is missing objective definitions for quest " .. id .. ".")
+            elseif definition and (definition.type == "monster" or definition.type == "killcredit"
+              or definition.type == "item") then
+              local expectedType = definition.type == "item" and "item" or "monster"
+              local incomplete = objectiveIncomplete(objective)
+              if restricted(objective.type) or objective.type ~= expectedType or incomplete == nil then
+                pending = pending or ("Quest nameplates cannot match objective data for quest " .. id .. ".")
+              elseif incomplete then
+                local marker = definition.type == "item" and "loot" or "kill"
+                -- QuestieDB's icon overrides use Questie's 1=kill and 2=loot.
+                -- Other overrides denote talk/interact/etc., not kill or loot targets.
+                if definition.icon and definition.icon ~= 0 then
+                  marker = definition.icon == 1 and "kill" or (definition.icon == 2 and "loot" or nil)
+                end
+                if marker then
+                  local ids
+                  if definition.type == "item" then
+                    if not objectiveDrops[definition.id] then
+                      objectiveDrops[definition.id] = library.Item.npcDrops(definition.id) or {}
+                      checkpoint()
+                    end
+                    ids = objectiveDrops[definition.id]
+                  else ids = definition.ids or { definition.id } end
+                  for _, npcID in ipairs(ids) do
+                    -- Like Questie, the first unfinished objective determines the icon.
+                    if not lookup[npcID] then lookup[npcID] = marker end
+                    checkpoint()
+                  end
+                end
+              end
+            end
+            checkpoint()
+          end
+        end
+      end
+      checkpoint()
+    end
+    nameplateObjectives = lookup
+    if pending ~= module.nameplateStatus then
+      module.nameplateStatus = pending
+      if pending then prn(pending) end
+      notifyOptions()
+    end
+    for _, plate in ipairs(C_NamePlate.GetNamePlates()) do
+      if not plate:IsForbidden() then
+        local unit = plate.namePlateUnitToken
+        if not restricted(unit) and type(unit) == "string" then nameplateUnits[unit] = true end
+      end
+      checkpoint()
+    end
+    -- Added/removed events can mutate the unit set between slices; do not yield inside pairs().
+    local units = {}
+    for unit in pairs(nameplateUnits) do units[#units + 1] = unit end
+    for _, unit in ipairs(units) do updateNameplate(unit); checkpoint() end
+  end
+  --- Apply a single follow-up if quest state changed while the snapshot was being built.
+  local function done()
+    module.nameplateJob = nil
+    if module.nameplateAgain then module:RequestNameplateRefresh() end
+  end
+  self.nameplateJob = scheduleWork(work, done)
+end
+
+--- Mark a newly visible nameplate without querying QuestieDB.
+---@param _ string Event name.
+---@param unit string Nameplate unit token.
+function module:OnNameplateAdded(_, unit)
+  if not self.nameplatesActive then return end
+  nameplateUnits[unit] = true
+  updateNameplate(unit)
+end
+
+--- Release a recycled nameplate even when its unit identity is no longer available.
+---@param _ string Event name.
+---@param unit string Removed nameplate unit token.
+function module:OnNameplateRemoved(_, unit)
+  nameplateUnits[unit] = nil
+  releaseNameplate(unit)
 end
 
 --- Draw cached starter locations for a hovered pin in cancellable, budgeted slices.
@@ -741,10 +981,11 @@ function module:StartIndex()
   --- Release temporary entity copies and draw the latest requested zone.
   local function done()
     module.indexing = false
+    module.indexJob = nil
     spawnCache = nil
     module:RequestRefresh()
   end
-  scheduleWork(build, done)
+  self.indexJob = scheduleWork(build, done)
   self:UpdateLoading()
 end
 
@@ -1274,7 +1515,7 @@ function module:SetEnabled(enabled)
   self:SyncProfile()
 end
 
---- Persist a pin preference and reconcile providers, subscriptions, and owned waypoints.
+--- Persist a quest preference and reconcile providers, markers, subscriptions, and owned waypoints.
 ---@param key string Preference key.
 ---@param value boolean New value.
 function module:SetOption(key, value)
@@ -1283,7 +1524,7 @@ function module:SetOption(key, value)
   notifyOptions()
 end
 
---- Register update events only when database pins are requested and usable.
+--- Reconcile independently enabled map pins and nameplate objectives with owned subscriptions.
 function module:Refresh()
   self:UnregisterAllEvents()
   self:CancelWork()
@@ -1292,21 +1533,36 @@ function module:Refresh()
     self.menuRegistered = true
     Menu.ModifyMenu("MENU_WORLD_MAP_TRACKING", mapFilters)
   end
-  if not settings().showAvailable or self:GetUnavailableReason() then
-    resetSession()
+  local usable = not self:GetUnavailableReason()
+  local mapEnabled = settings().showAvailable and usable
+  local nameplatesEnabled = settings().showNameplateObjectives and usable
+  if not nameplatesEnabled then self:ClearNameplates() end
+  if not mapEnabled then
     self:ClearPins()
     self:RestoreWaypoint()
     if provider then WorldMapFrame:RemoveDataProvider(provider); provider = nil end
-    return
   end
+  if not mapEnabled and not nameplatesEnabled then resetSession(); return end
+  library = _G.LibQuestieDB
   for _, event in ipairs({ "QUEST_LOG_UPDATE", "QUEST_ACCEPTED", "QUEST_REMOVED", "QUEST_TURNED_IN",
-    "PLAYER_LEVEL_UP", "UPDATE_FACTION", "SKILL_LINES_CHANGED", "LEARNED_SPELL_IN_SKILL_LINE",
-    "PLAYER_ENTERING_WORLD", "CALENDAR_UPDATE_EVENT_LIST", "GOSSIP_SHOW" }) do
+    "PLAYER_ENTERING_WORLD" }) do
     self:RegisterEvent(event, "OnQuestStateChanged")
   end
   self:RegisterEvent("ADDON_LOADED", "OnAddonLoaded")
-  if WorldMapFrame then self:AttachMap() end
-  self:RequestRefresh()
+  if nameplatesEnabled then
+    self.nameplatesActive = true
+    self:RegisterEvent("NAME_PLATE_UNIT_ADDED", "OnNameplateAdded")
+    self:RegisterEvent("NAME_PLATE_UNIT_REMOVED", "OnNameplateRemoved")
+    self:RequestNameplateRefresh()
+  end
+  if mapEnabled then
+    for _, event in ipairs({ "PLAYER_LEVEL_UP", "UPDATE_FACTION", "SKILL_LINES_CHANGED",
+      "LEARNED_SPELL_IN_SKILL_LINE", "CALENDAR_UPDATE_EVENT_LIST", "GOSSIP_SHOW" }) do
+      self:RegisterEvent(event, "OnQuestStateChanged")
+    end
+    if WorldMapFrame then self:AttachMap() end
+    self:RequestRefresh()
+  end
 end
 
 --- Record immediate quest transitions before requesting a coalesced zone refresh.
@@ -1330,6 +1586,10 @@ function module:OnQuestStateChanged(event, first, second)
     offered[first] = nil
   end
   self:RequestRefresh()
+  if event == "QUEST_LOG_UPDATE" or event == "QUEST_ACCEPTED" or event == "QUEST_REMOVED"
+    or event == "QUEST_TURNED_IN" or event == "PLAYER_ENTERING_WORLD" then
+    self:RequestNameplateRefresh()
+  end
 end
 
 --- Keep this new feature opt-in and bind profile callbacks before AceAddon enables modules.
@@ -1345,11 +1605,12 @@ function module:OnEnable()
   self:Refresh()
 end
 
---- Roll back subscriptions, pending work, pins, provider membership, and owned waypoints.
+--- Roll back subscriptions, pending work, pins, nameplate markers, providers, and owned waypoints.
 function module:OnDisable()
   self:UnregisterAllEvents()
   resetSession()
   self:CancelWork()
+  self:ClearNameplates()
   self:ClearPins()
   self:RestoreWaypoint()
   if provider then WorldMapFrame:RemoveDataProvider(provider); provider = nil end

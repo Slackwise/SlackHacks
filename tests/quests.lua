@@ -15,6 +15,7 @@ C_AddOns = {
 local module = { events = {}, enabled = false }
 local profile = {
   enabled = false, showAvailable = false, showHidden = false, altClickHide = true,
+  showNameplateObjectives = false,
   showUnexplored = true, showNormal = true, showClass = true, showDungeon = true,
   showPvP = true, showProfession = true, showItemStart = true, showSeasonal = true,
   showRepeatable = true, showBooks = true, enablePinTracking = false,
@@ -210,6 +211,49 @@ C_SuperTrack = {
   SetSuperTrackedVignette = function(id) otherTracking = { kind = Enum.SuperTrackingType.Vignette, id = id } end,
 }
 local completedAPI, activeAPI, explored = {}, {}, true
+local activeLog, nativeObjectives, itemDrops, plates, plateUnits, markerFrames = {}, {}, {}, {}, {}, {}
+local insideInstance, dropReads = false, 0
+local secretValue = {}
+--- Model secret-value detection without allowing callers to inspect the protected payload.
+---@param value any Native value.
+---@return boolean restricted
+function issecretvalue(value) return value == secretValue end
+--- Supply Questie's Forever instance restriction.
+---@return boolean inside
+function IsInInstance() return insideInstance end
+--- Supply a visible unit's identity and simulate inexpensive native lookup cost.
+---@param unit string Unit token.
+---@return string|nil guid
+function UnitGUID(unit)
+  scriptMS = scriptMS + 0.02
+  return plateUnits[unit] and plateUnits[unit].guid
+end
+--- Supply attackability separately from enemy status, including dead enemies.
+---@param _ string Player token.
+---@param unit string Unit token.
+---@return boolean attackable
+function UnitCanAttack(_, unit) return plateUnits[unit] and plateUnits[unit].attackable end
+--- Supply enemy status.
+---@param _ string Player token.
+---@param unit string Unit token.
+---@return boolean enemy
+function UnitIsEnemy(_, unit) return plateUnits[unit] and plateUnits[unit].enemy end
+C_NamePlate = {
+  --- Return current native plates.
+  ---@return table visible
+  GetNamePlates = function()
+    local visible = {}
+    for _, plate in pairs(plates) do visible[#visible + 1] = plate end
+    return visible
+  end,
+  --- Resolve a unit without querying any quest database.
+  ---@param unit string Unit token.
+  ---@return table|nil plate
+  GetNamePlateForUnit = function(unit)
+    scriptMS = scriptMS + 0.02
+    return plates[unit]
+  end,
+}
 local questTitles, questLevels, npcNameReads = {}, {}, 0
 local xpRewards, moneyRewards = {}, {}
 local baseXP = { [90003] = { 10, 200 } }
@@ -243,6 +287,17 @@ function GetQuestDifficultyColor(level)
   return { r = 0.5, g = 0.5, b = 0.5 }
 end
 C_QuestLog = {
+  --- Return native quest-log size, including headers.
+  ---@return number count
+  GetNumQuestLogEntries = function() return #activeLog end,
+  --- Return one current quest-log row.
+  ---@param index number Log index.
+  ---@return table|nil info
+  GetInfo = function(index) scriptMS = scriptMS + 0.1; return activeLog[index] end,
+  --- Return current native objective progress.
+  ---@param id number Quest ID.
+  ---@return table|nil objectives
+  GetQuestObjectives = function(id) scriptMS = scriptMS + 0.25; return nativeObjectives[id] end,
   --- Supply localized titles when native quest data is available.
   ---@param id number Quest ID.
   ---@return string|nil title
@@ -383,6 +438,7 @@ local arrayFields = {
   preQuestSingle = true, preQuestGroup = true, exclusiveTo = true, breadcrumbs = true,
   requiredSkill = true, requiredMinRep = true, requiredMaxRep = true, requiredRanks = true,
   objectivesText = true, reputationReward = true,
+  objectives = true, triggerEnd = true,
 }
 local npcSpawns = {
   [1] = { [100] = { { 25, 50 }, { 25, 50 }, { -1, -1 }, { 101, 20 }, { 90, 90, 169 } } },
@@ -423,6 +479,7 @@ local lib = {
     GetAll = function(id, fields)
       reads = reads + 1
       scriptMS = scriptMS + questReadCost
+      if not quests[id] then return end
       local values = { n = #fields }
       for index, field in ipairs(fields) do
         local value = quests[id][field]
@@ -463,9 +520,13 @@ local lib = {
     --- Supply the quest-start item's name.
     ---@return string name
     name = function() return "Quest-start item" end,
-    --- Return the NPC dropping a quest-start item.
+    --- Return NPC sources for quest-start or objective items.
+    ---@param id number Item ID.
     ---@return table ids
-    npcDrops = function() return { 1 } end,
+    npcDrops = function(id)
+      dropReads = dropReads + 1
+      return itemDrops[id] or { 1 }
+    end,
     --- Return no object drops.
     objectDrops = function() end,
   },
@@ -607,6 +668,52 @@ function map.SidePanelToggle:GetFrameLevel() return footer:GetFrameLevel() + 1 e
 ---@param template string Native template.
 ---@return table frame
 function CreateFrame(kind, name, parent, template)
+  if not template then
+    assert(kind == "Frame" and not name and not parent)
+    scriptMS = scriptMS + 0.15
+    local frame = {}
+    --- Detach/reparent only the owned marker.
+    ---@param value table|nil Parent.
+    function frame:SetParent(value) self.parent = value end
+    --- Set the marker's rendering level.
+    ---@param value number Level.
+    function frame:SetFrameLevel(value) self.level = value end
+    --- Record native health-bar anchoring.
+    ---@param point string Point.
+    ---@param relative table Anchor frame.
+    ---@param relativePoint string Relative point.
+    ---@param x number Horizontal offset.
+    ---@param y number Vertical offset.
+    function frame:SetPoint(point, relative, relativePoint, x, y)
+      self.point, self.relative, self.relativePoint, self.x, self.y = point, relative, relativePoint, x, y
+    end
+    --- Clear the old plate anchor.
+    function frame:ClearAllPoints() self.relative = nil end
+    --- Record marker dimensions.
+    ---@param width number Width.
+    ---@param height number Height.
+    function frame:SetSize(width, height) self.width, self.height = width, height end
+    --- Show the marker.
+    function frame:Show() self.shown = true end
+    --- Hide the marker.
+    function frame:Hide() self.shown = false end
+    --- Create the owned native icon texture.
+    ---@return table texture
+    function frame:CreateTexture()
+      local texture = {}
+      --- Fill the marker.
+      ---@param owner table Marker.
+      function texture:SetAllPoints(owner) self.owner = owner end
+      --- Record the native icon.
+      ---@param value string Texture.
+      function texture:SetTexture(value) self.texture = value end
+      --- Reset full-texture coordinates.
+      function texture:SetTexCoord() end
+      return texture
+    end
+    markerFrames[#markerFrames + 1] = frame
+    return frame
+  end
   assert(kind == "Frame" and name == nil and parent == footer and template == "LoadingSpinnerTemplate")
   local frame = { shown = false, level = parent:GetFrameLevel() + 1 }
   --- Capture the label's rendering level.
@@ -1481,4 +1588,207 @@ assert(map.provider and visibleIDs()[1] and module.events.ADDON_LOADED == "OnAdd
   "Late map loading must attach pins without dropping the Questie conflict subscription")
 module:SetEnabled(false)
 
-print("quests: eligibility, filters, hidden-list options, lifecycle, waypoint rollback, and budgeted refresh passed")
+-- Nameplates use only accepted quests, native progress, and cached database definitions.
+--- Construct native progress independently of the database objective tuple's icon override.
+---@param kind string Native objective type.
+---@return table objective
+local function objective(kind)
+  return { type = kind, finished = false, numFulfilled = 0, numRequired = 3 }
+end
+--- Construct a public native enemy plate without touching Blizzard-owned properties during rendering.
+---@param unit string Unit token.
+---@param id number NPC ID.
+---@param kind string|nil GUID type.
+---@return table plate
+local function addPlate(unit, id, kind)
+  local plate = { namePlateUnitToken = unit }
+  local host, bar = {}, {}
+  plate.UnitFrame, host.healthBar = host, bar
+  --- Report native root restrictions.
+  ---@return boolean forbidden
+  function plate:IsForbidden() return self.forbidden == true end
+  --- Report native unit-frame restrictions.
+  ---@return boolean forbidden
+  function host:IsForbidden() return self.forbidden == true end
+  --- Report independently restricted health bars.
+  ---@return boolean forbidden
+  function bar:IsForbidden() return self.forbidden == true end
+  --- Supply native health-bar layering.
+  ---@return number level
+  function bar:GetFrameLevel() return 3 end
+  plates[unit] = plate
+  plateUnits[unit] = { guid = (kind or "Creature") .. "-0-1-2-3-" .. id .. "-00000001",
+    attackable = true, enemy = true }
+  return plate
+end
+--- Find only the module-owned icon currently attached to this unit's health bar.
+---@param unit string Unit token.
+---@return table|nil frame
+local function marker(unit)
+  for _, frame in ipairs(markerFrames) do
+    if frame.shown and plates[unit] and frame.parent == plates[unit].UnitFrame then return frame end
+  end
+end
+quests[120001] = { objectives = {
+  [1] = { { 101, nil, 1 }, { 105, nil, 3 } }, [2] = { { 901 } }, [3] = { { 501 } },
+  [4] = { 100, 5 }, [5] = { { { 103, 104 }, 990, nil, 1 } }, [6] = { { 202 } },
+}, triggerEnd = { "Event", {} } }
+quests[120002] = { objectives = { [1] = { { 106 } }, [2] = { { 902 } }, [3] = { { 502 } } } }
+quests[120003] = { objectives = { [1] = { { 108 } }, [2] = { { 903 } }, [3] = { { 503 } },
+  [5] = { { { 110 }, 991 } }, [6] = { { 203 } } }, triggerEnd = { "Event", {} } }
+lib.ObjectiveFirst = {
+  itemObjectiveFirst = { [120002] = true }, objectObjectiveFirst = { [120003] = true },
+  killCreditObjectiveFirst = { [120003] = true }, spellObjectiveFirst = { [120003] = true },
+  eventObjectiveFirst = { [120003] = true },
+}
+nativeObjectives[120001] = { objective("monster"), objective("monster"), objective("object"),
+  objective("item"), objective("reputation"), objective("monster"), objective("spell"), objective("event") }
+nativeObjectives[120002] = { objective("item"), objective("monster"), objective("object") }
+nativeObjectives[120003] = { objective("event"), objective("spell"), objective("monster"),
+  objective("object"), objective("monster"), objective("item") }
+itemDrops[501], itemDrops[502], itemDrops[503] = { 102, 101 }, { 107 }, { 109 }
+activeLog = { { isHeader = true }, { questID = 120001 }, { questID = 120002 }, { questID = 120003 } }
+for id = 101, 110 do addPlate("nameplate" .. id, id) end
+addPlate("nameplateRootCredit", 990)
+addPlate("nameplatePlayer", 101, "Player")
+addPlate("nameplatePet", 101, "Pet")
+addPlate("nameplateFriendly", 101)
+plateUnits.nameplateFriendly.attackable, plateUnits.nameplateFriendly.enemy = false, false
+addPlate("nameplateForbidden", 101).forbidden = true
+addPlate("nameplateForbiddenHost", 101).UnitFrame.forbidden = true
+addPlate("nameplateForbiddenBar", 101).UnitFrame.healthBar.forbidden = true
+addPlate("nameplateSecret", 101)
+plateUnits.nameplateSecret.guid = secretValue
+addPlate("nameplateSecretEnemy", 101)
+plateUnits.nameplateSecretEnemy.attackable = secretValue
+module:SetOption("showAvailable", false)
+module:SetOption("showNameplateObjectives", true)
+WorldMapFrame = nil
+local beforeReads, beforeDrops, beforeSpawns = reads, dropReads, spawnReads
+module:SetEnabled(true)
+assert(module.events.NAME_PLATE_UNIT_ADDED and module.events.QUEST_LOG_UPDATE
+  and not module.events.UPDATE_FACTION and not map.provider)
+assert(not options.args.showNameplateObjectives.disabled()
+  and options.args.showNameplateObjectives.order < options.args.altClickHide.order)
+drain()
+assert(reads - beforeReads == 3 and dropReads - beforeDrops == 3 and spawnReads == beforeSpawns,
+  "Nameplates must query only logged quest definitions and shared item sources, not map spawns or all IDs")
+for _, id in ipairs({ 101, 103, 104, 106, 108, 110 }) do
+  assert(marker("nameplate" .. id).kind == "kill", "Kill and kill-credit objectives must align with native rows")
+end
+for _, id in ipairs({ 102, 107, 109 }) do assert(marker("nameplate" .. id).kind == "loot") end
+for _, unit in ipairs({ "nameplate105", "nameplateRootCredit", "nameplatePlayer", "nameplatePet",
+  "nameplateFriendly", "nameplateForbidden", "nameplateForbiddenHost", "nameplateForbiddenBar", "nameplateSecret",
+  "nameplateSecretEnemy" }) do assert(not marker(unit), "Unrelated/restricted units must not get markers") end
+assert(marker("nameplate101").relative == plates.nameplate101.UnitFrame.healthBar
+  and marker("nameplate101").level == 4 and marker("nameplate101").x == -2)
+beforeReads, beforeDrops = reads, dropReads
+addPlate("nameplateVehicle", 101, "Vehicle")
+module:OnNameplateAdded("NAME_PLATE_UNIT_ADDED", "nameplateVehicle")
+assert(marker("nameplateVehicle").kind == "kill" and reads == beforeReads and dropReads == beforeDrops)
+nativeObjectives[120001][1].numFulfilled = 3
+module:OnQuestStateChanged("QUEST_LOG_UPDATE")
+local objectiveJob = module.nameplateJob
+for index = 1, 20 do module:OnQuestStateChanged("QUEST_LOG_UPDATE") end
+assert(module.nameplateJob == objectiveJob, "Quest-log bursts must coalesce rather than enqueue per event")
+drain()
+assert(marker("nameplate101").kind == "loot" and marker("nameplateVehicle").kind == "loot",
+  "Completed kills must give way to unfinished loot objectives even before the finished flag catches up")
+assert(reads == beforeReads and dropReads == beforeDrops, "Progress updates must reuse definitions/drop sources")
+nativeObjectives[120001][6].finished = true
+module:OnQuestStateChanged("QUEST_LOG_UPDATE"); drain()
+assert(not marker("nameplate103") and not marker("nameplate104"),
+  "A native completed flag must suppress markers even if numerical counters are stale")
+nativeObjectives[120001][6].finished = false
+module:OnQuestStateChanged("QUEST_LOG_UPDATE"); drain()
+plateUnits.nameplate102.attackable = false
+module:OnNameplateAdded("NAME_PLATE_UNIT_ADDED", "nameplate102")
+assert(marker("nameplate102").kind == "loot", "Loot markers must remain on dead enemies")
+nativeObjectives[120001][4].numFulfilled = 3
+module:OnQuestStateChanged("QUEST_LOG_UPDATE"); drain()
+assert(not marker("nameplate101") and not marker("nameplate102") and not marker("nameplateVehicle"))
+local recycled, allocations = marker("nameplate107"), #markerFrames
+plateUnits.nameplate107.guid = nil
+module:OnNameplateRemoved("NAME_PLATE_UNIT_REMOVED", "nameplate107")
+assert(not recycled.shown and not recycled.parent and not recycled.relative)
+addPlate("nameplate107", 106, "Vehicle")
+module:OnNameplateAdded("NAME_PLATE_UNIT_ADDED", "nameplate107")
+assert(marker("nameplate107").kind == "kill" and #markerFrames == allocations,
+  "Recycled units must reuse detached frames without stale icons or GUID assumptions")
+module:OnQuestStateChanged("QUEST_REMOVED", 120002); drain()
+assert(not marker("nameplate106") and not marker("nameplate107"), "Removed quests must override stale log rows")
+module:OnQuestStateChanged("QUEST_ACCEPTED", 1, 120002); drain()
+assert(marker("nameplate106"))
+module:OnQuestStateChanged("QUEST_TURNED_IN", 120002); drain()
+assert(not marker("nameplate106"))
+module:OnQuestStateChanged("QUEST_ACCEPTED", 1, 120002); drain()
+assert(marker("nameplate106"), "Reaccepted quests must not inherit a previous turn-in's completion override")
+local savedObjectives = nativeObjectives[120002]
+nativeObjectives[120002] = nil
+module:OnQuestStateChanged("QUEST_LOG_UPDATE"); drain()
+assert(module.nameplateStatus and not module.error and not marker("nameplate106") and marker("nameplate103"),
+  "Transitional native data must hide uncertain markers and expose a status without disabling valid quests")
+nativeObjectives[120002] = savedObjectives
+module:OnQuestStateChanged("QUEST_LOG_UPDATE"); drain()
+assert(not module.nameplateStatus and marker("nameplate106"))
+quests[120004] = { name = "Speak to Someone" }
+nativeObjectives[120004] = { objective("log") }
+activeLog[#activeLog + 1] = { questID = 120004 }
+module:OnQuestStateChanged("QUEST_LOG_UPDATE"); drain()
+assert(not module.error and not module.nameplateStatus and marker("nameplate103"),
+  "Legitimate quests without database objectives must not fail or create kill/loot markers")
+nativeObjectives[120004] = { objective("monster") }
+module:OnQuestStateChanged("QUEST_LOG_UPDATE"); drain()
+assert(module.nameplateStatus and not module.error, "Missing relevant definitions must be surfaced explicitly")
+activeLog[#activeLog] = nil
+activeLog[4].isComplete = true
+module:OnQuestStateChanged("QUEST_LOG_UPDATE"); drain()
+assert(not marker("nameplate108") and not marker("nameplate109") and not marker("nameplate110"),
+  "Completed quests must not retain markers for stale unfinished native rows")
+activeLog[4].isComplete = false
+module:OnQuestStateChanged("QUEST_LOG_UPDATE"); drain()
+insideInstance = true
+module:OnQuestStateChanged("PLAYER_ENTERING_WORLD"); drain()
+for _, frame in ipairs(markerFrames) do assert(not frame.shown and not frame.parent) end
+insideInstance = false
+module:OnQuestStateChanged("PLAYER_ENTERING_WORLD"); drain()
+assert(marker("nameplate103"), "Outdoor markers must resume without polling or toggling the module")
+WorldMapFrame, map.shown = map, true
+for index = 1, 160 do addPlate("nameplateDense" .. index, 103) end
+module:SetOption("showAvailable", true)
+objectiveJob = module.nameplateJob
+assert(objectiveJob and tick() and module.nameplateJob == objectiveJob)
+addPlate("nameplateChurn", 103)
+module:OnNameplateAdded("NAME_PLATE_UNIT_ADDED", "nameplateChurn")
+assert(marker("nameplateChurn"), "Units added between drawing slices must immediately use the published lookup")
+map.shown = false
+map.provider:OnHide()
+assert(module.nameplateJob == objectiveJob, "Closing the map must not cancel shared-queue objective work")
+assert(drain() > 1 and marker("nameplateDense160"), "Dense plate creation must yield and complete after map closure")
+module:SetOption("showAvailable", false)
+assert(marker("nameplate103"), "Changing map preferences must not detach independent nameplate icons")
+drain()
+module:SetOption("showNameplateObjectives", false)
+assert(not module.events.NAME_PLATE_UNIT_ADDED and not next(module.events))
+for _, frame in ipairs(markerFrames) do assert(not frame.shown and not frame.parent) end
+module:SetOption("showNameplateObjectives", true); drain()
+module:OnQuestStateChanged("QUEST_LOG_UPDATE")
+loadedAddons.Questie = true
+module:OnAddonLoaded("ADDON_LOADED", "Questie"); drain()
+assert(not module.nameplateJob and not next(module.events) and options.args.showNameplateObjectives.disabled()
+  and profile.showNameplateObjectives, "Questie conflicts must roll back markers/work without changing preferences")
+for _, frame in ipairs(markerFrames) do assert(not frame.shown and not frame.parent) end
+loadedAddons.Questie = nil
+module:Refresh(); drain()
+assert(marker("nameplate103"))
+SlackHacks.db.profile.quests = { enabled = false, showAvailable = false, showNameplateObjectives = false }
+callbacks.OnProfileChanged()
+assert(not module:IsEnabled() and not next(module.events))
+for _, frame in ipairs(markerFrames) do assert(not frame.shown and not frame.parent) end
+SlackHacks.db.profile.quests = profile
+callbacks.OnProfileChanged(); drain()
+assert(marker("nameplate103"))
+module:SetEnabled(false); drain()
+for _, frame in ipairs(markerFrames) do assert(not frame.shown and not frame.parent) end
+
+print("quests: map/hover behavior, objective nameplates, cached/budgeted updates, settings, and rollback passed")
