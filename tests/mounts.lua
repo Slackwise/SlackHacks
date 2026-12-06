@@ -570,6 +570,36 @@ do
   ok, err = pcall(SlackHacks.mount)
   assert(not ok and tostring(err):find("Unknown static mount condition", 1, true))
 
+  local specializationInfo, getSpecName = C_SpecializationInfo, SlackHacks.getSpecName
+  C_SpecializationInfo = { GetSpecialization = GetSpecialization, GetSpecializationInfo = GetSpecializationInfo }
+  local specName = "PROTECTION"
+  --- Returns the mocked uppercase specialization name.
+  ---@return string|nil name
+  function SlackHacks.getSpecName() return specName end
+  SlackHacks.MOUNTS_BY_USAGE.MAGE = {
+    DEFAULT = 280,
+    RULES = { { { SPEC = "PROTECTION", FLYABLE = false }, 1 }, { { SPEC = "HOLY" }, 2 } },
+  }
+  state.flyable = false
+  SlackHacks.mount(); assert(state.summoned == 1, "Matching specialization and flight state must select the rule")
+  state.flyable = true
+  SlackHacks.mount(); assert(state.summoned == 280, "All conditions must match the specialization rule")
+  specName = "HOLY"
+  SlackHacks.mount(); assert(state.summoned == 2, "A different specialization must select a later rule")
+  specName = nil
+  SlackHacks.mount(); assert(state.summoned == 280, "An unavailable specialization must fall through")
+  specName = "SECRET"
+  SlackHacks.mount(); assert(state.summoned == 280, "A restricted specialization must fall through")
+  C_SpecializationInfo = nil
+  SlackHacks.mount(); assert(state.summoned == 280, "Clients without specialization APIs must fall through")
+  C_SpecializationInfo, SlackHacks.getSpecName = specializationInfo, getSpecName
+  SlackHacks.MOUNTS_BY_USAGE.MAGE.RULES = { { { SPEC = 1 }, 1 } }
+  ok, err = pcall(SlackHacks.mount)
+  assert(not ok and tostring(err):find("Mount rule SPEC must be a specialization name", 1, true))
+  SlackHacks.MOUNTS_BY_USAGE.MAGE.RULES = { { { SPEC = "" }, 1 } }
+  ok, err = pcall(SlackHacks.mount)
+  assert(not ok and tostring(err):find("Mount rule SPEC must be a specialization name", 1, true))
+
   local getMountIDs, scans = C_MountJournal.GetMountIDs, 0
   --- Counts manual mount-journal scans.
   ---@return table ids Mount journal IDs.

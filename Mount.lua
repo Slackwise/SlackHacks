@@ -167,6 +167,8 @@ local function matchesStaticConditions(conditions)
       shared.flight = { [value and "flyable" or "nonflyable"] = true }
     elseif key == "TRANSMOG" then
       assert(type(value) == "string" and value ~= "", "Mount rule TRANSMOG must be an outfit name")
+    elseif key == "SPEC" then
+      assert(type(value) == "string" and value ~= "", "Mount rule SPEC must be a specialization name")
     elseif key == "IN_GROUP" then
       assert(value == "any" or value == "party" or value == "raid" or value == "none",
         "Mount rule IN_GROUP must be any, party, raid, or none")
@@ -177,6 +179,12 @@ local function matchesStaticConditions(conditions)
     end
   end
   if conditions.TRANSMOG and not matchesOutfitName(conditions.TRANSMOG) then return false end
+  if conditions.SPEC then
+    if not (C_SpecializationInfo and C_SpecializationInfo.GetSpecialization
+        and C_SpecializationInfo.GetSpecializationInfo) then return false end
+    local spec = getSpecName()
+    if isSecret(spec) or spec ~= conditions.SPEC then return false end
+  end
   local group = conditions.IN_GROUP
   if group then
     local grouped = IsInGroup()
