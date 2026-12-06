@@ -1,5 +1,10 @@
 # SlackHacks Changelog
 
+## v52
+
+### Quests
+- Added a lightweight module that shows pins for available quests. Depends on **QuestieDB** to function.
+
 ## v51
 
 ### Quests
