@@ -4,10 +4,10 @@ local module = Self:NewModule("Quests", "AceEvent-3.0")
 Self.Quests = module
 
 local PIN_TEMPLATE = "SlackHacksQuestPinTemplate"
-local BATCH_SIZE, BUDGET_MS = 24, 2
+local BUDGET_MS = 2
 local SPAWN_DISTANCE, PINS_PER_QUEST_ZONE = 28, 30
 local PROFESSION_RANK_CAPS = { 75, 150, 225, 300, 375, 450, 525, 600 }
-local provider, library, zones
+local provider, library, zones, loading
 local records, byMap, spawnCache
 local starterNames = { Npc = {}, Object = {}, Item = {} }
 local completed, accepted, removed = {}, {}, {}
@@ -16,7 +16,7 @@ local pins = {}
 local offered = {}
 local holidayCache, holidayStamp
 local queue = Scheduler:New()
-local sliceStart, sliceItems
+local sliceStart
 
 module.filters = {
   { key = "showUnexplored", name = "Quests in Unexplored Areas" },
@@ -136,8 +136,9 @@ end
 
 --- Yield both large quest passes and unusually dense individual spawn lists.
 local function checkpoint()
-  sliceItems = sliceItems + 1
-  if sliceItems >= BATCH_SIZE or debugprofilestop() - sliceStart >= BUDGET_MS then
+  -- Cheap work must use the time budget: a fixed item cap adds a frame of
+  -- latency every few quests even when almost none of the budget was spent.
+  if debugprofilestop() - sliceStart >= BUDGET_MS then
     coroutine.yield()
   end
 end
@@ -551,11 +552,47 @@ end
 --- Stop pending work, discarding an incomplete index but retaining a finished one.
 function module:CancelWork()
   queue:CancelAll()
-  self.refreshJob = nil
+  self.refreshJob, self.refreshStarted = nil, nil
+  self.indexProcessed, self.indexTotal = nil, nil
+  if loading then loading:Hide() end
   if self.indexing then
     self.indexing = false
     records, byMap, spawnCache = nil, nil, nil
   end
+end
+
+--- Update a module-owned native spinner from existing work, without polling.
+function module:UpdateLoading()
+  local map = provider and provider:GetMap()
+  -- Keep the first-load indicator through rendering, but avoid flashing it
+  -- for ordinary cached updates that finish within a few frames.
+  local busy = self.indexing or (self.refreshJob
+    and ((loading and loading:IsShown()) or GetTime() - self.refreshStarted >= 0.2))
+  if not busy or not map or not map:IsShown() then
+    if loading then loading:Hide() end
+    return
+  end
+  if not loading then
+    local toggle = map.SidePanelToggle
+    -- Share the footer's parent so the clipped map viewport cannot hide the indicator.
+    loading = CreateFrame("Frame", nil, toggle:GetParent(), "LoadingSpinnerTemplate")
+    loading:Hide()
+    -- The spinner graphics are child frames; its parent-level text also needs to sit above the map.
+    loading:SetFrameLevel(toggle:GetFrameLevel() + 1)
+    loading:SetSize(24, 24)
+    loading:SetPoint("RIGHT", toggle, "LEFT", -8, 0)
+    loading.Text = loading:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    loading.Text:SetPoint("RIGHT", loading, "LEFT", -6, 0)
+  end
+  local text = "Updating Quest Starts..."
+  if self.indexing then
+    text = "Loading Quest Starts..."
+    if self.indexTotal and self.indexTotal > 0 then
+      text = ("Indexing Quest Starts: %d%%"):format(math.floor(100 * self.indexProcessed / self.indexTotal))
+    end
+  end
+  loading.Text:SetText(text)
+  loading:Show()
 end
 
 --- Run a cancellable coroutine in budgeted Scheduler slices and expose errors explicitly.
@@ -566,7 +603,7 @@ local function scheduleWork(work, done)
   local thread = coroutine.create(work)
   --- Resume one bounded slice; coroutine failures must not publish partial pins.
   local function run()
-    sliceStart, sliceItems = debugprofilestop(), 0
+    sliceStart = debugprofilestop()
     local ok, message = coroutine.resume(thread)
     if not ok then
       module.error = "Quest pins could not be built: " .. tostring(message)
@@ -577,8 +614,12 @@ local function scheduleWork(work, done)
       notifyOptions()
       return
     end
-    if coroutine.status(thread) ~= "dead" then return "continue" end
+    if coroutine.status(thread) ~= "dead" then
+      module:UpdateLoading()
+      return "continue"
+    end
     done()
+    module:UpdateLoading()
   end
   -- The module coalesces requests itself. A keyed job would absorb a follow-up
   -- enqueued by done() before the Scheduler has released the finishing job's key.
@@ -589,6 +630,7 @@ end
 function module:StartIndex()
   library = _G.LibQuestieDB
   self.indexing = true
+  self.indexProcessed, self.indexTotal = 0, nil
   --- Decode each quest once, yielding inside dense spawn lists as well as between quests.
   local function build()
     local support = library.Support.Get("ZoneDB")
@@ -614,7 +656,13 @@ function module:StartIndex()
     starterNames = { Npc = {}, Object = {}, Item = {} }
     local xpSupport = library.Support.Get("QuestXP")
     module.baseXP = xpSupport and xpSupport.db
-    for _, id in ipairs(library.Quest.GetAllIds()) do indexQuest(id); checkpoint() end
+    local ids = library.Quest.GetAllIds()
+    module.indexTotal = #ids
+    for position, id in ipairs(ids) do
+      indexQuest(id)
+      module.indexProcessed = position
+      checkpoint()
+    end
   end
   --- Release temporary entity copies and draw the latest requested zone.
   local function done()
@@ -623,6 +671,7 @@ function module:StartIndex()
     module:RequestRefresh()
   end
   scheduleWork(build, done)
+  self:UpdateLoading()
 end
 
 --- Reconcile pins for the viewed zone; aggregate colocated quests into one native pin.
@@ -712,10 +761,12 @@ function module:RequestRefresh()
   local function work() drawZone(map, mapID) end
   --- Re-run once if quest state changed during the pass.
   local function done()
-    module.refreshJob = nil
+    module.refreshJob, module.refreshStarted = nil, nil
     if module.refreshAgain then module:RequestRefresh() end
   end
+  self.refreshStarted = GetTime()
   self.refreshJob = scheduleWork(work, done)
+  self:UpdateLoading()
 end
 
 --- Hide one quest for this character and immediately refresh Options and map pins.

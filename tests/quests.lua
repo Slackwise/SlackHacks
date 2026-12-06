@@ -3,6 +3,7 @@ local forever, alt, now, scriptMS = true, false, 0, 0
 local shift = false
 local timers, callbacks, notices = {}, {}, {}
 local reads, spawnReads, acquisitions, releases, completionReads = 0, 0, 0, 0, 0
+local questReadCost, activeQueryCost = 0.25, 0
 local module = { events = {}, enabled = false }
 local profile = {
   enabled = false, showAvailable = false, showHidden = false, altClickHide = true,
@@ -88,7 +89,8 @@ local function tick()
   while #timers > 0 do
     local timer = table.remove(timers, 1)
     if not timer.cancelled then
-      now = math.max(now, timer.due)
+      -- A zero-delay continuation runs on a later frame, not at frozen mock time.
+      now = math.max(now + 1 / 60, timer.due)
       local before = scriptMS
       timer.callback()
       assert(scriptMS - before <= 2.5, "A quest slice exceeded its 2ms budget plus one operation")
@@ -98,8 +100,9 @@ local function tick()
   return false
 end
 --- Finish all bounded work and fail if it becomes permanent polling.
+---@return number frames Number of work frames.
 local function drain()
-  for _ = 1, 10000 do if not tick() then return end end
+  for frames = 0, 9999 do if not tick() then return frames end end
   error("Quest work did not become idle")
 end
 Enum = { UIMapType = { Cosmic = 0, World = 1, Continent = 2, Zone = 3, Dungeon = 4 } }
@@ -248,7 +251,10 @@ C_QuestLog = {
   --- Report native log membership.
   ---@param id number Quest ID.
   ---@return boolean active
-  IsOnQuest = function(id) return activeAPI[id] == true end,
+  IsOnQuest = function(id)
+    scriptMS = scriptMS + activeQueryCost
+    return activeAPI[id] == true
+  end,
   --- Return no optional quest tag.
   GetQuestTagInfo = function() end,
 }
@@ -393,7 +399,7 @@ local lib = {
     ---@return table values
     GetAll = function(id, fields)
       reads = reads + 1
-      scriptMS = scriptMS + 0.25
+      scriptMS = scriptMS + questReadCost
       local values = { n = #fields }
       for index, field in ipairs(fields) do
         local value = quests[id][field]
@@ -559,7 +565,65 @@ GameTooltip = {
   Hide = function(self) self.owner, self.shown = nil, false end,
 }
 local map = { shown = false, id = 10, pins = {} }
+local footer, loading = {}, nil
+map.SidePanelToggle = {}
 WorldMapFrame = map
+--- Model the map parent's base rendering level.
+---@return number level
+function footer:GetFrameLevel() return 10 end
+--- Supply the native footer parent for the loading overlay.
+---@return table footer
+function map.SidePanelToggle:GetParent() return footer end
+--- Model the native overlay frame above its map parent.
+---@return number level
+function map.SidePanelToggle:GetFrameLevel() return footer:GetFrameLevel() + 1 end
+--- Model the native spinner's visibility and label without animation timers.
+---@param kind string Frame type.
+---@param name string|nil Frame name.
+---@param parent table Parent frame.
+---@param template string Native template.
+---@return table frame
+function CreateFrame(kind, name, parent, template)
+  assert(kind == "Frame" and name == nil and parent == footer and template == "LoadingSpinnerTemplate")
+  local frame = { shown = false, level = parent:GetFrameLevel() + 1 }
+  --- Capture the label's rendering level.
+  ---@param level number Frame level.
+  function frame:SetFrameLevel(level) self.level = level end
+  --- Capture native frame/font-string anchors.
+  ---@param point string Anchor.
+  ---@param relative table Relative frame.
+  ---@param relativePoint string Relative anchor.
+  ---@param x number Horizontal offset.
+  ---@param y number Vertical offset.
+  function frame:SetPoint(point, relative, relativePoint, x, y)
+    self.point, self.relative, self.relativePoint, self.x, self.y = point, relative, relativePoint, x, y
+  end
+  --- Accept the compact footer size.
+  ---@param width number Width.
+  ---@param height number Height.
+  function frame:SetSize(width, height) end
+  --- Report explicit spinner visibility.
+  ---@return boolean shown
+  function frame:IsShown() return self.shown end
+  --- Display the native spinner.
+  function frame:Show() self.shown = true end
+  --- Stop displaying the native spinner.
+  function frame:Hide() self.shown = false end
+  --- Capture the progress label.
+  ---@param _ string|nil Font-string name.
+  ---@param _layer string Draw layer.
+  ---@param _font string Native font.
+  ---@return table text
+  function frame:CreateFontString(_, _layer, _font)
+    local text = { SetPoint = self.SetPoint }
+    --- Capture work-state text.
+    ---@param value string Status.
+    function text:SetText(value) self.text = value end
+    return text
+  end
+  loading = frame
+  return frame
+end
 --- Report map visibility.
 ---@return boolean shown
 function map:IsShown() return self.shown end
@@ -624,18 +688,38 @@ module:SetEnabled(true)
 assert(not next(module.events) and not map.provider and not next(timers), "Master switch alone must not scan")
 module:SetOption("showAvailable", true)
 assert(map.provider and module.events.QUEST_LOG_UPDATE and not next(timers), "Closed map must not scan")
+assert(not loading, "Closed maps must not allocate a loading overlay")
 map.shown = true
 map.provider:OnShow()
+assert(loading.shown, "Initial indexing must show a native loading indicator")
+assert(loading.level > map.SidePanelToggle:GetFrameLevel(),
+  "Loading text must render above the map overlay rather than beneath the spinner's child frames")
+assert(loading.point == "RIGHT" and loading.relative == map.SidePanelToggle
+  and loading.relativePoint == "LEFT" and loading.x < 0 and loading.y == 0,
+  "The spinner must anchor immediately left of the native side-panel toggle")
+assert(loading.Text.point == "RIGHT" and loading.Text.relative == loading
+  and loading.Text.relativePoint == "LEFT" and loading.Text.x < 0 and loading.Text.y == 0,
+  "Progress text must stay beside the spinner rather than below the map footer")
 assert(tick())
+assert(tick())
+local progress = tonumber(loading.Text.text:match("(%d+)%%"))
+assert(progress and progress > 0 and progress < 100, "Budgeted indexing must report real quest progress")
 map.shown = false
 map.provider:OnHide()
+assert(not loading.shown, "Closing the map must hide the indicator")
 local cancelledReads = reads
 drain()
 assert(reads == cancelledReads and not next(map.pins), "Closing the map must cancel an incomplete index")
 reads, spawnReads = 0, 0
 map.shown = true
 map.provider:OnShow()
-drain()
+questReadCost = 0.005
+local indexFrames = drain()
+questReadCost = 0.25
+assert(indexFrames <= 6,
+  ("Cheap database work took %d frames (%.2fs at 60 FPS) before pins appeared"):format(indexFrames, indexFrames / 60))
+assert(not loading.shown and next(map.pins), "The indicator must disappear once initial pins are ready")
+print(("quests: first-load regression completed in %d frames at simulated 60 FPS"):format(indexFrames))
 assert(not module.error, module.error)
 assert(reads == #ids and spawnReads == 4, "Index must read each quest once and share NPC spawns")
 
@@ -899,10 +983,18 @@ drain()
 assert(not visibleIDs()[2], "Turned-in quest must disappear before native completion catches up")
 completedAPI[2] = true
 
+-- Cached work should not flash the spinner unless it actually takes time.
+map.id = 20
+activeQueryCost = 0.25
+map.provider:RefreshAllData()
+assert(not loading.shown, "Cached updates must not immediately flash a loading indicator")
+for _ = 1, 14 do assert(tick()) end
+assert(loading.shown and loading.Text.text:find("Updating"), "Slow zone work must show its loading state")
 map.id = 30
 map.provider:RefreshAllData()
-assert(not next(map.pins))
+assert(not next(map.pins) and not loading.shown, "Unsupported maps must cancel and hide active loading")
 drain()
+activeQueryCost = 0
 map.id = 40
 map.provider:RefreshAllData()
 drain()
@@ -1046,8 +1138,11 @@ local options, hiddenQuestOptions = chunk()
 assert(options.args.showAvailable.disabled() == false)
 local filterOptions = options.args.filters
 assert(filterOptions.type == "group" and filterOptions.inline, "Filters must render as an Options groupbox")
+local hiddenFilter = assert(filterOptions.args.showHidden, "Show Hidden Quests must be inside Filters")
+assert(not options.args.showHidden, "Show Hidden Quests must not remain outside Filters")
 for _, filter in ipairs(module.filters) do
   local control = assert(filterOptions.args[filter.key], "Missing filter option: " .. filter.key)
+  assert(control.order < hiddenFilter.order, "Show Hidden Quests must follow the other filters, as on the map")
   local original = profile[filter.key]
   control.set(nil, not original)
   assert(profile[filter.key] == not original and control.get() == not original,
@@ -1115,10 +1210,10 @@ filterOptions.args.showNormal.set(nil, false)
 assert(not menuFilters["Normal Quest Start"].get(), "Options changes must appear in the map menu")
 menuFilters["Normal Quest Start"].set()
 assert(filterOptions.args.showNormal.get(), "Map-menu changes must appear in Options")
-options.args.showHidden.set(nil, false)
+hiddenFilter.set(nil, false)
 assert(not menuFilters["Show Hidden Quests"].get())
 menuFilters["Show Hidden Quests"].set()
-assert(options.args.showHidden.get(), "The map's hidden-pin override must share the Options preference")
+assert(hiddenFilter.get(), "The map's hidden-pin override must share the Options preference")
 drain()
 module:OnQuestStateChanged("QUEST_ACCEPTED", 12, 1)
 drain()
@@ -1141,9 +1236,16 @@ local getAll = lib.Quest.GetAll
 --- Simulate a database read failure.
 lib.Quest.GetAll = function() return nil end
 module:SetEnabled(true)
+assert(loading.shown)
 drain()
-assert(module.error and #notices > 0 and not map.provider and not next(module.events) and not next(map.pins))
+assert(module.error and #notices > 0 and not map.provider and not next(module.events)
+  and not next(map.pins) and not loading.shown, "Database failures must also hide the loading indicator")
 lib.Quest.GetAll = getAll
+module:SetEnabled(true)
+assert(loading.shown)
+module:SetEnabled(false)
+assert(not loading.shown, "Disabling during indexing must hide the loading indicator")
+drain()
 module:SetEnabled(true)
 drain()
 assert(not module.error and map.provider and visibleIDs()[1], "Re-enabling must recover after the provider is fixed")

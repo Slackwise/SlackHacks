@@ -5,6 +5,7 @@
 ### Quests
 - Added optional QuestieDB-powered quest starts on WoW Forever zone maps, with shared Options/map filters, default-enabled Alt-click hiding/unhiding, and a character-specific hidden quest list.
 - Hold Shift over quest pins for requirements, rewards, objective text, and quest-chain details.
+- Reduced initial pin-loading delays and added a native spinner with indexing progress.
 
 ### Info Display
 

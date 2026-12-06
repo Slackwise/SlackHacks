@@ -66,12 +66,16 @@ generic Seasonal quests.
 Scourge Invasion event quests are excluded under Questie's inactive-event policy for Forever;
 ordinary Naxxramas quests are not excluded by this policy.
 **Alt-Click Pins to Hide or Unhide Quests** is enabled by default and toggles visibility for the current
-character; shared pins offer separate Hide/Unhide actions. **Show Hidden Quests**, in Options and the map's
-**Map Filter** menu, temporarily displays hidden quests so you can Alt-click to unhide them without bypassing
+character; shared pins offer separate Hide/Unhide actions. **Show Hidden Quests**, last in Options' **Filters**
+groupbox and the map's **Map Filter** menu, temporarily displays hidden quests so you can Alt-click to unhide them without bypassing
 eligibility/category filters. The **Hidden Quests** list has individual **Unhide** buttons
 and **Unhide All**. Disabling this module removes its pins, events, pending work, and owned waypoint changes.
-The database index is built in short, cancellable slices on first map use; subsequent updates inspect only
-the viewed zone and do no polling. Dense starter spawns use Questie's spacing and a maximum of 30 markers
+The database index is built in cancellable 2ms slices on first map use. A native loading spinner, left of
+the bottom-right side-panel toggle, shows indexing progress until the initial pins are ready;
+slower zone updates also show the indicator.
+Completed indexes are cached, but closing the map before indexing finishes discards partial work.
+Subsequent updates inspect only the viewed zone and do no polling.
+Dense starter spawns use Questie's spacing and a maximum of 30 markers
 per quest per zone. Only quest starts are displayed, not objectives, active quests, or turn-in locations.
 
 ## Build and release configuration

@@ -1259,18 +1259,6 @@ local function questModuleOptions()
       ---@return string message
       name = function() return Self.Quests:GetUnavailableReason() or "" end,
     },
-    showHidden = {
-      type = "toggle", name = "Show Hidden Quests", width = "full", order = 2,
-      disabled = pinsDisabled,
-      desc = "Show manually hidden quests when they are still available and pass the map filters.",
-      --- Read the visibility override without deleting saved hidden quests.
-      ---@return boolean enabled
-      get = function() return db.profile.quests.showHidden end,
-      --- Apply the hidden-pin visibility override.
-      ---@param _ table Option path.
-      ---@param value boolean New preference.
-      set = function(_, value) Self.Quests:SetOption("showHidden", value) end,
-    },
     altClickHide = {
       type = "toggle", name = "Alt-Click Pins to Hide or Unhide Quests", width = "full", order = 3,
       disabled = pinsDisabled,
@@ -1285,7 +1273,19 @@ local function questModuleOptions()
     },
     filters = {
       type = "group", name = "Filters", inline = true, order = 4,
-      disabled = pinsDisabled, args = {},
+      disabled = pinsDisabled, args = {
+        showHidden = {
+          type = "toggle", name = "Show Hidden Quests", width = "full", order = #Self.Quests.filters + 1,
+          desc = "Show manually hidden quests when they are still available and pass the map filters.",
+          --- Read the visibility override without deleting saved hidden quests.
+          ---@return boolean enabled
+          get = function() return db.profile.quests.showHidden end,
+          --- Apply the hidden-pin visibility override.
+          ---@param _ table Option path.
+          ---@param value boolean New preference.
+          set = function(_, value) Self.Quests:SetOption("showHidden", value) end,
+        },
+      },
     },
     hiddenQuests = {
       type = "group", name = "Hidden Quests", inline = true, order = 5, args = {},
