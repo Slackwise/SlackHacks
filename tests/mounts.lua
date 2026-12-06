@@ -489,13 +489,10 @@ module:SetEnabled(false); module:Summon("general"); assert(not state.summoned)
 
 -- Exercise the separate static Mount binding without an account identity gate.
 do
-  local class, outdoors, submerged, modifier = "MAGE", true, false, false
+  local class, submerged, modifier = "MAGE", false, false
   --- Returns the mocked player's class token.
   ---@return string class
   function SlackHacks.getClassName() return class end
-  --- Reports whether the player is outdoors.
-  ---@return boolean outdoors
-  function IsOutdoors() return outdoors end
   --- Reports whether the player is submerged.
   ---@return boolean submerged
   function IsSubmerged() return submerged end
@@ -505,47 +502,115 @@ do
 
   assert(loadfile("Mount.lua"))()
   state.mounted, state.vehicle, state.flyable, state.grouped = false, false, false, false
-  outdoors = false
+  state.summoned = nil
   SlackHacks.mount()
-  assert(state.summoned == 0, "No presets must summon a random favorite even indoors")
-  SlackHacks.MOUNTS_BY_USAGE = { MAGE = {} }
-  SlackHacks.mount()
-  assert(state.summoned == 0, "Empty presets must summon a random favorite even indoors")
-
+  assert(state.summoned == 0, "No presets must summon a random favorite")
   SlackHacks.MOUNTS_BY_USAGE = {
     DEFAULT = {
-      GROUND = 1, FLYING = 2, WATER = 3, GROUND_PASSENGER = 4,
-      FLYING_PASSENGER = 5, GROUND_SHOWOFF = 6, FLYING_SHOWOFF = 7,
+      DEFAULT = 280,
+      RULES = { { { IN_GROUP = "any" }, 460 } },
     },
-    MAGE = { GROUND = 8 },
+    MAGE = {
+      DEFAULT = 1,
+      RULES = {
+        { { TRANSMOG = "Outfit", FLYABLE = false }, 2 },
+        { { IN_GROUP = "any" }, 460 },
+        { { SUBMERGED = true, MODIFIER = true }, 280 },
+      },
+    },
   }
-  outdoors = true
+  state.outfit, state.outfitDeleted = 20, false
   SlackHacks.mount()
-  assert(state.summoned == 8, "Class presets must override defaults for any account")
+  assert(state.summoned == 2, "Named outfit and false flyability must match")
+  state.outfitDeleted = true
+  SlackHacks.mount()
+  assert(state.summoned == 1, "Missing named outfits must not match")
+  state.outfitDeleted = false
+  state.grouped = true
+  SlackHacks.mount()
+  assert(state.summoned == 2, "First matching rule must win")
+  mounts[2].usable = false
+  SlackHacks.mount()
+  assert(state.summoned == 460, "An unusable match must fall through to the next rule")
+  mounts[2].usable = true
   state.flyable = true
   SlackHacks.mount()
-  assert(state.summoned == 0, "Missing class usage must fall back to a random favorite")
-  class = "HUNTER"
-  SlackHacks.mount(); assert(state.summoned == 2)
-  state.grouped = true
-  SlackHacks.mount(); assert(state.summoned == 5)
-  modifier = true
-  SlackHacks.mount(); assert(state.summoned == 7)
-  modifier, submerged = false, true
-  SlackHacks.mount(); assert(state.summoned == 3)
-  modifier = true
-  SlackHacks.mount(); assert(state.summoned == 2)
-  state.flyable, submerged, modifier = false, false, false
-  SlackHacks.mount(); assert(state.summoned == 4)
-  modifier = true
-  SlackHacks.mount(); assert(state.summoned == 6)
-  modifier, state.grouped = false, false
-  SlackHacks.mount(); assert(state.summoned == 1)
-
-  SlackHacks.MOUNTS_BY_USAGE = { WARRIOR = { GROUND = 1 } }
-  outdoors = false
+  assert(state.summoned == 460, "A later matching class rule must be selected")
+  state.grouped = false
+  submerged, modifier = true, true
+  SlackHacks.mount(); assert(state.summoned == 280)
+  submerged, modifier = false, false
   SlackHacks.mount()
-  assert(state.summoned == 0, "Missing class and default presets must summon a random favorite")
+  assert(state.summoned == 1, "Class default must precede global rules")
+  class = "HUNTER"
+  state.grouped = true
+  SlackHacks.mount(); assert(state.summoned == 460)
+  state.grouped = false
+  SlackHacks.mount(); assert(state.summoned == 280)
+  SlackHacks.MOUNTS_BY_USAGE.MAGE.DEFAULT = nil
+  class = "MAGE"
+  SlackHacks.mount(); assert(state.summoned == 280)
+  SlackHacks.MOUNTS_BY_USAGE.DEFAULT.DEFAULT = nil
+  SlackHacks.mount(); assert(state.summoned == 0)
+
+  SlackHacks.MOUNTS_BY_USAGE.MAGE = {
+    RULES = { { { IN_GROUP = "raid", time = { morning = true } }, 1 } },
+  }
+  state.grouped, state.raid, state.hour = true, true, 6
+  SlackHacks.mount(); assert(state.summoned == 1)
+  state.raid = false
+  SlackHacks.mount(); assert(state.summoned == 460)
+  SlackHacks.MOUNTS_BY_USAGE.MAGE.RULES = { { { FLYABL = true }, 1 } }
+  local ok, err = pcall(SlackHacks.mount)
+  assert(not ok and tostring(err):find("Unknown static mount condition", 1, true))
+  SlackHacks.MOUNTS_BY_USAGE.MAGE.RULES = { [2] = { {}, 1 } }
+  ok, err = pcall(SlackHacks.mount)
+  assert(not ok and tostring(err):find("cannot contain gaps", 1, true))
+  SlackHacks.MOUNTS_BY_USAGE.MAGE.RULES = { { { TRANSMOG = "Missing", FLYABL = true }, 1 } }
+  ok, err = pcall(SlackHacks.mount)
+  assert(not ok and tostring(err):find("Unknown static mount condition", 1, true))
+
+  local getMountIDs, scans = C_MountJournal.GetMountIDs, 0
+  --- Counts manual mount-journal scans.
+  ---@return table ids Mount journal IDs.
+  function C_MountJournal.GetMountIDs()
+    scans = scans + 1
+    return getMountIDs()
+  end
+  SlackHacks.MOUNT_IDS = { ["Known Mount"] = 1, Dragon = 9998 }
+  SlackHacks.MOUNTS_BY_USAGE = {
+    DEFAULT = { DEFAULT = 280 },
+    MAGE = { DEFAULT = "Known Mount" },
+  }
+  SlackHacks.mount()
+  assert(state.summoned == 1 and scans == 0, "Known names should use the built-in ID")
+  SlackHacks.MOUNTS_BY_USAGE.MAGE.DEFAULT = 2
+  SlackHacks.mount()
+  assert(state.summoned == 2 and scans == 0, "Numeric IDs should not scan the journal")
+  SlackHacks.MOUNTS_BY_USAGE.MAGE.DEFAULT = "Dragon"
+  SlackHacks.mount()
+  assert(state.summoned == 2 and scans == 1, "A stale ID should fall back to journal lookup")
+  SlackHacks.mount()
+  assert(state.summoned == 2 and scans == 1, "Resolved names should be cached")
+  mounts[2].usable = false
+  SlackHacks.mount()
+  assert(state.summoned == 280 and scans == 2, "Cached mounts must be rechecked for usability")
+  mounts[2].usable = true
+  SlackHacks.MOUNTS_BY_USAGE.MAGE = {
+    RULES = { { {}, "Missing Mount" }, { {}, "Yak" } },
+  }
+  local messageCount = #state.messages
+  SlackHacks.mount()
+  assert(state.summoned == 460 and scans == 3, "Unknown names should share one journal scan")
+  assert(#state.messages == messageCount + 1 and state.messages[#state.messages]:find("Missing Mount", 1, true))
+  SlackHacks.MOUNTS_BY_USAGE.MAGE = { DEFAULT = "Uncollected" }
+  SlackHacks.mount()
+  assert(state.summoned == 280, "Uncollected named mounts must fall through")
+  C_MountJournal.GetMountIDs = getMountIDs
+
+  SlackHacks.MOUNTS_BY_USAGE = {}
+  SlackHacks.mount()
+  assert(state.summoned == 0)
   state.mounted, state.dismounted = true, false
   SlackHacks.mount(); assert(state.dismounted); state.mounted = false
   state.vehicle, state.exited = true, false

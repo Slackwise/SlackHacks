@@ -104,6 +104,13 @@ local function mountUsable(mountID)
   return true
 end
 
+--- Check whether a mount can be summoned in the current situation.
+---@param mountID number|nil Mount journal ID.
+---@return boolean usable
+function module:IsMountUsable(mountID)
+  return mountUsable(mountID)
+end
+
 --- Lists collected mounts, optionally restricted to a known service and a name search.
 ---@param category string Mount action or contextual default.
 ---@param query string|nil Case-insensitive name fragment.
