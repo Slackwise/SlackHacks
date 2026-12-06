@@ -4514,7 +4514,7 @@ options = {
               func = function() Self.RaidStatus:RequestWindow() end,
             },
             onlyRaidLeader = {
-              type = "toggle", name = "Only enable when Raid Leader", order = 1.1, width = "full",
+              type = "toggle", name = "Only enable when Raid Leader", order = 2.6, width = "full",
               desc = "Only show the window and run checks or reports while you are the raid leader.",
               --- Reads the leadership restriction.
               ---@return boolean enabled Whether raid leadership is required.
@@ -4528,7 +4528,7 @@ options = {
               end,
             },
             difficulties = {
-              type = "group", name = "Raid Difficulties", inline = true, order = 1.2,
+              type = "group", name = "Raid Difficulties", inline = true, order = 2.7,
               args = raidStatusDifficultyOptions(),
             },
             fitToContent = {
