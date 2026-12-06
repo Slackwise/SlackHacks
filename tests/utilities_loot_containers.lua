@@ -411,6 +411,7 @@ end
 --- Supplies the options heading's version.
 ---@return string version
 function addon.getAddonVersion() return "test" end
+SlackHacks.RaidStatus = { categories = {} }
 assert(loadfile("Options.lua"))()
 local nativeSearchApplications, appliedSearchPreference = 0, nil
 --- Tracks native icon search applications.

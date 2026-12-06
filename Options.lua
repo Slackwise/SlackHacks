@@ -253,6 +253,15 @@ dbDefaults = {
     },
     infoDisplay = {
       enabled = false,
+      raidStatus = {
+        enabled = false,
+        reportDestination = "group",
+        fitToContent = true, width = 655, height = 420,
+        point = "CENTER", relativePoint = "CENTER", x = 0, y = 0,
+        food = true, flask = true, rune = false, vantus = false,
+        intellect = true, attackPower = true, stamina = true,
+        versatility = true, mastery = true, movement = true,
+      },
       weeklies = {
         enabled = false,
         trackDelves = false
@@ -711,6 +720,23 @@ end
 
 local isFriendsListActive, toggleFriendsList = listActiveChecker("friendsList"), listToggler("friendsList", "FriendsList")
 local isGuildieListActive, toggleGuildieList = listActiveChecker("guildieList"), listToggler("guildieList", "GuildieList")
+local isRaidStatusActive = listActiveChecker("raidStatus")
+
+--- Returns whether the Raid Status report is available on this client.
+---@return boolean active Whether the module and its master switch are enabled.
+local function canReportRaidStatus()
+  return isRetail() and Self.RaidStatus and Self.RaidStatus:IsEnabled() and isRaidStatusActive() or false
+end
+
+--- Runs the same Raid Status report as the keybinding.
+local function reportRaidStatus()
+  Self.RaidStatus:RequestReport()
+end
+
+--- Opens the Raid Status window without sending a report.
+local function openRaidStatus()
+  Self.RaidStatus:RequestWindow()
+end
 
 local function openMinimapContextMenu(anchor)
   if InCombatLockdown() then return end
@@ -725,6 +751,10 @@ local function openMinimapContextMenu(anchor)
       rootDescription:CreateButton("Report Bugs", function()
         reportBugs()
       end)
+      if canReportRaidStatus() then
+        rootDescription:CreateButton("Report Raid Status", reportRaidStatus)
+        rootDescription:CreateButton("Open Raid Status Window", openRaidStatus)
+      end
       rootDescription:CreateCheckbox("Listview Bag", isListviewBagActive, toggleListviewBag)
       rootDescription:CreateCheckbox("Square Minimap", isSquareMinimapActive, toggleSquareMinimap)
       rootDescription:CreateCheckbox("Display Gear Stats", isGearStatsActive, toggleGearStats)
@@ -751,6 +781,18 @@ local function openMinimapContextMenu(anchor)
     { text = "Mouse Ring", checked = isMouseRingActive, func = toggleMouseRing, isNotRadio = true, keepShownOnClick = true },
     { text = "All NPC Auto-Interacts", checked = isAllDialogAutomationEnabled, func = toggleAllDialogAutomation, isNotRadio = true, keepShownOnClick = true },
   }
+  if canReportRaidStatus() then
+    table.insert(menuList, 4, {
+      text = "Report Raid Status",
+      func = reportRaidStatus,
+      notCheckable = true,
+    })
+    table.insert(menuList, 5, {
+      text = "Open Raid Status Window",
+      func = openRaidStatus,
+      notCheckable = true,
+    })
+  end
   if isRetail and isRetail() then
     table.insert(menuList, {
       text = "Track Delve Weeklies",
@@ -1638,6 +1680,28 @@ local function infoDisplayDisabled()
   return not db.profile.infoDisplay.enabled
 end
 
+--- Builds the checkboxes shared with the Raid Status window's ordered categories.
+---@return table options AceConfig toggle options.
+local function raidStatusChecks()
+  local options = {}
+  for index, category in ipairs(Self.RaidStatus.categories) do
+    local key = category.key
+    options[key] = {
+      type = "toggle", name = category.name, order = index,
+      --- Reads this category's saved check preference.
+      ---@return boolean enabled Whether the category is checked.
+      get = function() return db.profile.infoDisplay.raidStatus[key] end,
+      --- Saves this category's report preference.
+      ---@param _ table AceConfig option path.
+      ---@param value boolean Whether to check the category.
+      set = function(_, value)
+        db.profile.infoDisplay.raidStatus[key] = value
+      end,
+    }
+  end
+  return options
+end
+
 local function infoDisplayCharSheetDisabled()
   return not db.profile.infoDisplay.enabled or not db.profile.infoDisplay.charSheet.enabled
 end
@@ -1961,6 +2025,12 @@ local function listviewBagUnavailable()
   return not db.profile.listviewBag.enabled
 end
 
+--- Disables Raid Status keybinding controls while Info Display or Raid Status is off.
+---@return boolean disabled Whether Raid Status is disabled.
+local function raidStatusBindingUnavailable()
+  return not (db.profile.infoDisplay.enabled and db.profile.infoDisplay.raidStatus.enabled)
+end
+
 --- Build related bag-opening toggles, preserving individual choices while All is enabled.
 ---@param group string Saved settings group.
 ---@param choices table Ordered keys and labels.
@@ -1998,6 +2068,14 @@ addBindingOptions(keybindingOptions, "convenience", "Convenience", 1, {
   { "SLACKHACKS_SETBINDINGS", "Load Keybindings" },
   { "SLACKHACKS_OPTIONS", "Open Options" },
   { "SLACKHACKS_LISTVIEW_BAG", "Open Listview Bag" },
+  { "SLACKHACKS_RAID_STATUS_REPORT", "Report Raid Status",
+    --- Hide this Retail-only action on other clients.
+    ---@return boolean hidden Whether the action is unavailable on this client.
+    hidden = function() return not isRetail() end },
+  { "SLACKHACKS_RAID_STATUS_WINDOW", "Toggle Raid Status Window",
+    --- Hide this Retail-only action on other clients.
+    ---@return boolean hidden Whether the action is unavailable on this client.
+    hidden = function() return not isRetail() end },
   { "SLACKHACKS_QUICK_KEYBIND_MODE", "Open Quick Keybind Mode" },
   { "SLACKHACKS_CLICK_CASTING", "Open Click Casting" }
 })
@@ -4184,7 +4262,7 @@ options = {
         overview = goldModuleOverview("Display item levels, upgrade tracks, stats, enchants, and gems directly on equipment icons."),
         enabled = {
           name = "Enable Info Display Module",
-          desc = "Enable all Info Display features: Char Sheet, Weeklies, and the Guildie and Friends lists. " ..
+          desc = "Enable all Info Display features: Char Sheet, Weeklies, Raid Status, and the Guildie and Friends lists. " ..
             "Turning this off disables all of them.",
           type = "toggle",
           descStyle = "inline",
@@ -4217,6 +4295,94 @@ options = {
           get = function() return db.profile.infoDisplay.playersOnline.stackOrder end,
           set = function(_, value) Self.InfoDisplay:SetStackOrder(value) end,
           order = 0.2
+        },
+        raidStatus = {
+          type = "group",
+          name = "Raid Status",
+          desc = "Check your group's consumables and raid buffs during ready checks.",
+          order = 1.5,
+          --- Restricts Raid Status to Retail.
+          ---@return boolean hidden Whether the client is unsupported.
+          hidden = function() return not isRetail() end,
+          disabled = infoDisplayDisabled,
+          args = {
+            enabled = {
+              name = "Enable Raid Status Module",
+              desc = "Show the raid status window and report missing selected buffs on ready checks.",
+              type = "toggle", width = "full", descStyle = "inline", order = 1,
+              --- Reads the sub-module's enabled preference.
+              ---@return boolean enabled Whether Raid Status is enabled.
+              get = function() return db.profile.infoDisplay.raidStatus.enabled end,
+              --- Applies the sub-module's enabled preference.
+              ---@param _ table AceConfig option path.
+              ---@param value boolean Whether to enable Raid Status.
+              set = function(_, value) Self.RaidStatus:SetEnabled(value) end,
+            },
+            show = {
+              name = "Show Raid Status",
+              desc = "Open the window, or use /shraidstatus. Use /shraidstatus report to send a report.",
+              type = "execute", order = 2,
+              --- Disables the action while either switch is off.
+              ---@return boolean disabled Whether the action is unavailable.
+              disabled = function() return infoDisplayDisabled() or not db.profile.infoDisplay.raidStatus.enabled end,
+              --- Opens the status window.
+              func = function() Self.RaidStatus:RequestWindow() end,
+            },
+            fitToContent = {
+              type = "toggle", name = "Fit to Content", order = 2.25,
+              desc = "Automatically size the window for the current group. Turn this off to show a resize handle and size the window manually.",
+              --- Disables sizing while either switch is off.
+              ---@return boolean disabled Whether this option is unavailable.
+              disabled = function() return infoDisplayDisabled() or not db.profile.infoDisplay.raidStatus.enabled end,
+              --- Reads the automatic sizing preference.
+              ---@return boolean enabled Whether automatic sizing is enabled.
+              get = function() return db.profile.infoDisplay.raidStatus.fitToContent end,
+              --- Applies the automatic sizing preference.
+              ---@param _ table AceConfig option path.
+              ---@param value boolean Whether to fit to content.
+              set = function(_, value) Self.RaidStatus:SetFitToContent(value) end,
+            },
+            reportDestination = {
+              type = "select",
+              name = "Report Destination",
+              desc = "Choose where automatic and manual reports go. Group chat uses raid, party, or instance chat. " ..
+                "In raids, selected low-quality food and flasks and players who cannot be checked are always " ..
+                "reported to raid chat, even with No Message.",
+              order = 2.5,
+              values = { group = "Group Chat", ["local"] = "Local Chat Only", none = "No Message" },
+              sorting = { "group", "local", "none" },
+              --- Disables the destination while either switch is off.
+              ---@return boolean disabled Whether this option is unavailable.
+              disabled = function() return infoDisplayDisabled() or not db.profile.infoDisplay.raidStatus.enabled end,
+              --- Reads the destination for all Raid Status reports.
+              ---@return string destination Saved destination.
+              get = function() return db.profile.infoDisplay.raidStatus.reportDestination end,
+              --- Saves the destination for all Raid Status reports.
+              ---@param _ table AceConfig option path.
+              ---@param value string Selected destination.
+              set = function(_, value) db.profile.infoDisplay.raidStatus.reportDestination = value end,
+            },
+            checks = {
+              type = "group", name = "Report Checks", inline = true, order = 3,
+              --- Disables the checks while either switch is off.
+              ---@return boolean disabled Whether the checks are unavailable.
+              disabled = function() return infoDisplayDisabled() or not db.profile.infoDisplay.raidStatus.enabled end,
+              args = raidStatusChecks(),
+            },
+            keybindings = {
+              type = "group", name = "Keybindings", inline = true, order = 4,
+              args = {
+                reportKey1 = bindingKeyOption("SLACKHACKS_RAID_STATUS_REPORT", "Report Raid Status", 1, 1,
+                  raidStatusBindingUnavailable),
+                reportKey2 = bindingKeyOption("SLACKHACKS_RAID_STATUS_REPORT", "Report Raid Status", 2, 2,
+                  raidStatusBindingUnavailable),
+                windowKey1 = bindingKeyOption("SLACKHACKS_RAID_STATUS_WINDOW", "Toggle Raid Status Window", 1, 3,
+                  raidStatusBindingUnavailable),
+                windowKey2 = bindingKeyOption("SLACKHACKS_RAID_STATUS_WINDOW", "Toggle Raid Status Window", 2, 4,
+                  raidStatusBindingUnavailable),
+              },
+            },
+          },
         },
         charSheet = {
           type = "group",

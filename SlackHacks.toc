@@ -43,6 +43,7 @@ CharSheet.lua
 GuildieList.lua
 FriendsList.lua
 InfoDisplay.lua
+RaidStatus.lua
 Mounts.lua
 Options.lua
 Mount.lua

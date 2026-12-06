@@ -48,7 +48,7 @@ local SCROLL_BAR_IDLE_ALPHA = 0.3
 local FADE_DURATION = 0.25
 local SETTINGS_MENU_TAG = "MENU_SLACKHACKS_PLAYERS_ONLINE_SETTINGS"
 -- AceModule names on Self that the Info Display's enable switch turns on and off.
-local SUBMODULES = { "CharSheet", "Weeklies", "GuildieList", "FriendsList" }
+local SUBMODULES = { "CharSheet", "Weeklies", "GuildieList", "FriendsList", "RaidStatus" }
 -- The stacked lists, keyed by section; `module` is the list's AceModule name on Self.
 local SECTIONS = {
   friends = { module = "FriendsList", title = "Friends", listName = "Friends List" },

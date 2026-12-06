@@ -1083,6 +1083,7 @@ SlackHacks.SELF_VENDOR_MODES = {}
 for index = 1, 6 do
   SlackHacks.SELF_VENDOR_MODES[index] = { key = "mode" .. index, name = "Mode", description = "Mode" }
 end
+SlackHacks.RaidStatus = { categories = {} }
 assert(loadfile("Options.lua"))()
 assert(SlackHacks.options.args.dialog.order < options.order
   and options.order < SlackHacks.options.args.vendor.order)
@@ -1142,5 +1143,22 @@ assert(saved.char["Other - Realm"].mounts.defaults.ground == 280)
 db = LibStub("AceDB-3.0"):New(saved, SlackHacks.dbDefaults, true)
 assert(db.char.mounts.enabled and db.char.mounts.defaults.flying == 2)
 assert(db.char.mounts.situations[1].conditions.swimming and db.char.existingSetting == "keep")
+
+-- A pre-existing Raid Status profile inherits the new destination without losing its other choices.
+local savedRaid = { profiles = { Default = {
+  infoDisplay = { enabled = true, raidStatus = { enabled = true, food = false, vantus = true } },
+} } }
+local raidDB = LibStub("AceDB-3.0"):New(savedRaid, SlackHacks.dbDefaults, true)
+assert(raidDB.profile.infoDisplay.raidStatus.reportDestination == "group"
+  and not raidDB.profile.infoDisplay.raidStatus.food and raidDB.profile.infoDisplay.raidStatus.vantus)
+raidDB.profile.infoDisplay.raidStatus.reportDestination = "local"
+raidDB:SetProfile("Another")
+assert(raidDB.profile.infoDisplay.raidStatus.reportDestination == "group")
+raidDB:SetProfile("Default")
+logout(nil, "PLAYER_LOGOUT")
+raidDB = LibStub("AceDB-3.0"):New(savedRaid, SlackHacks.dbDefaults, true)
+assert(raidDB.profile.infoDisplay.raidStatus.reportDestination == "local"
+  and not raidDB.profile.infoDisplay.raidStatus.food and raidDB.profile.infoDisplay.raidStatus.vantus,
+  "Report destinations and existing checks must survive profile switches and logout")
 
 print("Mounts tests passed.")

@@ -38,6 +38,12 @@
   <Binding name="SLACKHACKS_LISTVIEW_BAG" category="BINDING_HEADER_SLACKHACKS">
     SlackHacks.ListviewBag:ToggleListviewBag()
   </Binding>
+  <Binding name="SLACKHACKS_RAID_STATUS_REPORT" category="BINDING_HEADER_SLACKHACKS">
+    SlackHacks.RaidStatus:RequestReport()
+  </Binding>
+  <Binding name="SLACKHACKS_RAID_STATUS_WINDOW" category="BINDING_HEADER_SLACKHACKS">
+    SlackHacks.RaidStatus:ToggleWindow()
+  </Binding>
   <Binding name="SLACKHACKS_QUICK_KEYBIND_MODE" category="BINDING_HEADER_SLACKHACKS">
     SlackHacks.openQuickKeybindMode()
   </Binding>

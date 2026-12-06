@@ -170,6 +170,7 @@ local supported = true
 --- Report whether the mocked client supports the quest item button.
 ---@return boolean
 function module:IsQuestItemButtonSupported() return supported end
+SlackHacks.Self.RaidStatus = { categories = {} }
 assert(loadfile("Options.lua"))()
 local args = SlackHacks.options.args.dialog.args
 assert(SlackHacks.options.args.dialog.name == "Dialog" and SlackHacks.options.args.quest == nil)
@@ -281,7 +282,8 @@ assert(bindingArgs.dialogBinding1Key1.type == "keybinding" and bindingArgs.dialo
 assert(SlackHacks.options.args.utilities.args.bestUseItemBindings == nil)
 local convenienceActions = {
   "SLACKHACKS_RELOADUI", "SLACKHACKS_RESTART_SOUND", "SLACKHACKS_SETBINDINGS",
-  "SLACKHACKS_OPTIONS", "SLACKHACKS_LISTVIEW_BAG", "SLACKHACKS_QUICK_KEYBIND_MODE", "SLACKHACKS_CLICK_CASTING"
+  "SLACKHACKS_OPTIONS", "SLACKHACKS_LISTVIEW_BAG", "SLACKHACKS_RAID_STATUS_REPORT", "SLACKHACKS_RAID_STATUS_WINDOW",
+  "SLACKHACKS_QUICK_KEYBIND_MODE", "SLACKHACKS_CLICK_CASTING"
 }
 local specializationActions = {
   "SLACKHACKS_SWITCH_SPEC_1", "SLACKHACKS_SWITCH_SPEC_2", "SLACKHACKS_SWITCH_SPEC_3", "SLACKHACKS_SWITCH_SPEC_4",

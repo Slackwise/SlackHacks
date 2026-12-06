@@ -209,6 +209,7 @@ end
 --- Supply the addon version for options and tooltips.
 ---@return string
 function SlackHacks.getAddonVersion() return "35" end
+SlackHacks.RaidStatus = { categories = {} }
 assert(loadfile("Options.lua"))()
 
 local callbacks = {}
@@ -235,12 +236,12 @@ errors = { "error" }
 callbacks.AddonCompartmentFunc("SlackHacks", "LeftButton")
 assert(openedOptions == 1 and openedErrors == 1)
 
-local menuAnchor
+local menuAnchor, menuGenerator
 MenuUtil = {
   --- Record the anchor of the quick-toggle menu.
   ---@param anchor table
   ---@param generator function
-  CreateContextMenu = function(anchor, generator) menuAnchor = anchor end,
+  CreateContextMenu = function(anchor, generator) menuAnchor, menuGenerator = anchor, generator end,
 }
 GameTooltip = { lines = {} }
 --- Record the tooltip owner.
@@ -256,6 +257,131 @@ function GameTooltip:Show() self.shown = true end
 function GameTooltip:Hide() self.shown = false end
 callbacks.AddonCompartmentFunc("SlackHacks", "RightButton")
 assert(menuAnchor == AddonCompartmentFrame and openedOptions == 1 and openedErrors == 1)
+assert(SlackHacks.dbDefaults.profile.infoDisplay.raidStatus.reportDestination == "group",
+  "Existing profiles should inherit the previous group-report behavior")
+assert(SlackHacks.dbDefaults.profile.infoDisplay.raidStatus.fitToContent,
+  "Raid Status should fit to content by default")
+local infoOptions = SlackHacks.options.args.infoDisplay.args
+assert(infoOptions.charSheet.order < infoOptions.raidStatus.order
+  and infoOptions.raidStatus.order < infoOptions.weeklies.order,
+  "Raid Status must appear immediately after Char Sheet")
+SlackHacks.db.profile.infoDisplay = { enabled = true, raidStatus = { enabled = true, reportDestination = "group" } }
+local destination = infoOptions.raidStatus.args.reportDestination
+destination.set(nil, "local")
+assert(destination.get() == "local" and not destination.disabled(), "Report destination must be configurable")
+SlackHacks.db.profile.infoDisplay.enabled = false
+assert(destination.disabled(), "Report destination must follow the Info Display master switch")
+SlackHacks.db.profile.infoDisplay.enabled = true
+local reportCalls = 0
+local windowCalls = 0
+local raidModuleEnabled = true
+--- Report whether the Raid Status module is active.
+---@return boolean enabled Module state.
+function SlackHacks.RaidStatus:IsEnabled() return raidModuleEnabled end
+--- Count immediate minimap report requests.
+function SlackHacks.RaidStatus:RequestReport() reportCalls = reportCalls + 1 end
+--- Count requests to open the status window.
+function SlackHacks.RaidStatus:RequestWindow() windowCalls = windowCalls + 1 end
+--- Apply the sizing preference in this fixture.
+---@param value boolean Whether automatic sizing is enabled.
+function SlackHacks.RaidStatus:SetFitToContent(value)
+  SlackHacks.db.profile.infoDisplay.raidStatus.fitToContent = value
+end
+local fit = infoOptions.raidStatus.args.fitToContent
+fit.set(nil, true)
+assert(fit.get(), "The Raid Status fit option must be configurable")
+SlackHacks.isRetail = function() return true end
+SlackHacks.isRetailOrForever = function() return true end
+local keyOptions = SlackHacks.options.args.controls.args.keybindings.args
+local reportKey = keyOptions.convenienceBinding6Key1
+local windowKey = keyOptions.convenienceBinding7Key1
+assert(reportKey and reportKey.name == "Report Raid Status - Key 1" and not reportKey.hidden(),
+  "Retail options must expose the saved report keybinding")
+assert(windowKey and windowKey.name == "Toggle Raid Status Window - Key 1" and not windowKey.hidden(),
+  "Retail options must expose the window toggle binding")
+local inlineKeys = infoOptions.raidStatus.args.keybindings
+assert(inlineKeys.inline and inlineKeys.order > infoOptions.raidStatus.args.checks.order
+  and inlineKeys.args.reportKey1.name == "Report Raid Status - Key 1"
+  and inlineKeys.args.windowKey2.name == "Toggle Raid Status Window - Key 2",
+  "Raid Status options must end with its inline keybindings")
+SlackHacks.db.profile.infoDisplay.raidStatus.enabled = false
+assert(inlineKeys.args.reportKey1.disabled(), "Inline bindings must be disabled with the module")
+SlackHacks.db.profile.infoDisplay.raidStatus.enabled = true
+local menu = { buttons = {}, order = {} }
+--- Ignore the minimap menu title.
+function menu:CreateTitle() end
+--- Record a minimap action.
+---@param label string Action label.
+---@param action function Callback.
+function menu:CreateButton(label, action)
+  self.buttons[label] = action
+  self.order[#self.order + 1] = label
+end
+--- Ignore minimap checkboxes.
+function menu:CreateCheckbox(label) self.order[#self.order + 1] = label end
+menuGenerator(AddonCompartmentFrame, menu)
+assert(menu.buttons["Report Raid Status"], "Retail minimap menu must offer an immediate report")
+assert(menu.order[2] == "Report Bugs" and menu.order[3] == "Report Raid Status",
+  "The Raid Status report must appear directly below Report Bugs")
+assert(menu.order[4] == "Open Raid Status Window", "The window action must follow the report action")
+menu.buttons["Report Raid Status"]()
+menu.buttons["Open Raid Status Window"]()
+assert(reportCalls == 1, "The minimap action must request a report immediately")
+assert(windowCalls == 1, "The minimap action must open the window without reporting")
+--- Builds a fresh minimap menu for visibility checks.
+---@return table result Captured menu.
+local function captureMenu()
+  local result = { buttons = {}, order = {}, CreateTitle = menu.CreateTitle, CreateButton = menu.CreateButton,
+    CreateCheckbox = menu.CreateCheckbox }
+  menuGenerator(AddonCompartmentFrame, result)
+  return result
+end
+raidModuleEnabled = false
+assert(not captureMenu().buttons["Report Raid Status"], "A disabled module must hide its report")
+assert(not captureMenu().buttons["Open Raid Status Window"], "A disabled module must hide its window action")
+raidModuleEnabled = true
+SlackHacks.db.profile.infoDisplay.raidStatus.enabled = false
+assert(not captureMenu().buttons["Report Raid Status"], "A disabled Raid Status preference must hide its report")
+assert(not captureMenu().buttons["Open Raid Status Window"], "A disabled preference must hide the window action")
+SlackHacks.db.profile.infoDisplay.raidStatus.enabled = true
+SlackHacks.db.profile.infoDisplay.enabled = false
+assert(not captureMenu().buttons["Report Raid Status"], "A disabled Info Display must hide the report")
+assert(not captureMenu().buttons["Open Raid Status Window"], "A disabled Info Display must hide the window action")
+SlackHacks.db.profile.infoDisplay.enabled = true
+SlackHacks.isRetail = function() return false end
+local unsupportedMenu = captureMenu()
+assert(not unsupportedMenu.buttons["Report Raid Status"], "The report must be hidden on unsupported clients")
+assert(not unsupportedMenu.buttons["Open Raid Status Window"], "The window action must be hidden on unsupported clients")
+assert(reportKey.hidden() and windowKey.hidden(), "Retail-only keys must be hidden on unsupported clients")
+local oldMenuUtil, oldCreateFrame, oldEasyMenu = MenuUtil, CreateFrame, EasyMenu
+local legacyItems
+SlackHacks.isRetail = function() return true end
+MenuUtil = nil
+--- Supplies the legacy dropdown frame.
+---@return table frame Dropdown stub.
+function CreateFrame() return {} end
+--- Captures legacy dropdown items.
+---@param items table Menu entries.
+function EasyMenu(items) legacyItems = items end
+callbacks.AddonCompartmentFunc("SlackHacks", "RightButton")
+assert(legacyItems[3].text == "Report Bugs" and legacyItems[4].text == "Report Raid Status",
+  "The legacy menu must place the report directly below Report Bugs")
+assert(legacyItems[5].text == "Open Raid Status Window", "The legacy window action must follow the report")
+for _, item in ipairs(legacyItems) do
+  if item.text == "Report Raid Status" then item.func() end
+  if item.text == "Open Raid Status Window" then item.func() end
+end
+assert(reportCalls == 2, "The legacy minimap menu must expose the same immediate report")
+assert(windowCalls == 2, "The legacy minimap menu must expose the window action")
+raidModuleEnabled = false
+callbacks.AddonCompartmentFunc("SlackHacks", "RightButton")
+for _, item in ipairs(legacyItems) do
+  assert(item.text ~= "Report Raid Status" and item.text ~= "Open Raid Status Window",
+    "The legacy menu must hide both actions when disabled")
+end
+raidModuleEnabled = true
+MenuUtil, CreateFrame, EasyMenu = oldMenuUtil, oldCreateFrame, oldEasyMenu
+SlackHacks.isRetail = function() return false end
 local menuButton = {}
 callbacks.AddonCompartmentFuncOnEnter("SlackHacks", menuButton)
 assert(GameTooltip.owner == menuButton and GameTooltip.shown)

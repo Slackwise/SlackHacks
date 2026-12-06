@@ -23,6 +23,28 @@ I get *why* we're all using Copilot today: Blizzard has documented nothing and i
 
 Anything that isn't slop generated that fits with the philosophy of the addon.
 
+## Raid Status
+
+On Retail, the optional Info Display > Raid Status module opens on ready checks and reports selected missing
+consumables and class buffs to group chat, local chat, or nowhere, according to its Report Destination option.
+The window shows all consumable checks and class buffs provided by the current group; the Report Checks options
+control which available checks are included in reports.
+Use `/shraidstatus`, the minimap menu, or a keybinding to open the window. Report using `/shraidstatus report`,
+the minimap menu, or a separate keybinding. The window fits the group by default; turn off Fit to Content in its cog
+menu or Options to show a resize handle and size it manually. The window remembers
+its position between sessions.
+The window updates while open: an icon means present, an empty cell means missing, and `?` means the client
+could not check a player, such as when auras are restricted or the player is out of visibility range. Use its
+header to minimize it, or its cog to close it. Food and flask icons show their stat amount (green for the best,
+red for lower), and flask icons also show their quality. Selected food and flasks below the
+best strength for their type and players whose applicable selected checks are all unavailable are always reported to raid
+chat when in a raid, even with No Message selected. Lower-rank flasks are reported as missing flasks. Each report
+ends with how many group members have all selected buffs, or "All buffs present!" when everyone does.
+Earthen are exempt from food checks and show `N/A` in the food column.
+Unknown strength is not treated as missing or low quality. Augment Rune and Vantus Rune checks are optional and
+off by default. Details about checks that could not be completed are printed only to your chat, even when reports
+go to the group. The window hides and all checks pause in combat; a previously open window reopens afterwards.
+
 ## Build and release configuration
 
 Shared, non-secret build and release defaults live in
