@@ -1,0 +1,13 @@
+{
+  "folders": [
+    {
+      "path": "."
+    },
+    {
+      "path": "../SlackHacks_Config"
+    }
+  ],
+  "settings": {
+    "autoHide.autoHideSideBar": false
+  }
+}

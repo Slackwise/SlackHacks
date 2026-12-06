@@ -118,7 +118,7 @@ end
 ---@param parent table|nil Parent frame.
 ---@return table widget Mock widget.
 local function widget(frameType, name, parent)
-  local object = { frameType = frameType, name = name, parent = parent, shown = true, scripts = {}, points = {},
+  local object = { frameType = frameType, name = name, parent = parent, shown = true, scripts = {}, points = {}, events = {},
     hooks = {}, text = "", verticalScroll = 0 }
   --- Keep irrelevant native methods callable without inventing a legacy-dropdown field.
   setmetatable(object, { __index = function(_, key) if key ~= "legacy" then return noop end end })
@@ -176,6 +176,11 @@ local function widget(frameType, name, parent)
   function object:SetGradient(orientation, first, last) self.gradient = { orientation, first, last } end
   --- Record a native script.
   function object:SetScript(event, handler) self.scripts[event] = handler end
+  --- Record a native event subscription.
+  ---@param event string Event name.
+  function object:RegisterEvent(event) self.events[event] = true end
+  --- Remove native event subscriptions.
+  function object:UnregisterAllEvents() self.events = {} end
   --- Record a script hook without replacing native behavior.
   function object:HookScript(event, handler) self.hooks[event] = handler end
   --- Record an anchor.
@@ -601,6 +606,26 @@ do
   aceHook = LibStub("AceHook-3.0")
   LibStub = registry
 end
+-- The deferred scheduler owns cancellable native timers; keep them visible to lifecycle tests.
+C_Timer = {
+  NewTimer = function(delay, callback)
+    local timer = { delay = delay, callback = callback }
+    function timer:Cancel() self.cancelled = true end
+    local log = modules.InventoryLog
+    log.timers[#log.timers + 1] = timer
+    return timer
+  end,
+}
+local schedulerFrames, nativeCreateFrame = {}, CreateFrame
+--- Capture frames created by deferred work.
+---@param ... any Native frame arguments.
+---@return table frame Mock frame.
+function CreateFrame(...)
+  local frame = nativeCreateFrame(...)
+  schedulerFrames[#schedulerFrames + 1] = frame
+  return frame
+end
+assert(loadfile("Scheduler.lua"))()
 assert(loadfile("ListviewBag.lua"))()
 assert(loadfile("InventoryLog.lua"))()
 local log = SlackHacks.InventoryLog
@@ -651,6 +676,17 @@ local function check(index, action, quantity, direction)
   assert(entry and entry.action == action and entry.quantity == quantity and entry.direction == direction,
     "Incorrect committed action at entry " .. index)
 end
+
+reset(5)
+log:Expect("Looted", link, 1, 1)
+bags[0][1].stackCount = 6
+local queuedReconcile, timerCount = log.timers[#log.timers], #log.timers
+log:QueueReconcile()
+assert(#log.timers == timerCount, "Reconciliation notifications must coalesce into one deferred timer")
+queuedReconcile.callback()
+check(1, "Looted", 1, 1)
+log:QueueReconcile()
+assert(#log.timers == timerCount + 1, "A completed reconciliation must allow a new timer")
 
 reset(5)
 do
@@ -1617,8 +1653,8 @@ lootItems, lootSources = { { link = link, count = 2 } }, { corpseGUID }
 lootUnits.target = { guid = secretLootValue, name = "Restricted Target" }
 log:OnLootOpened("LOOT_READY")
 log:OnLootSlotCleared("LOOT_SLOT_CLEARED", 1)
-assert(log.events.PLAYER_REGEN_ENABLED == "OnCombatEnded",
-  "An unresolved combat loot source must use a module-owned event")
+assert(not log.events.PLAYER_REGEN_ENABLED,
+  "Combat loot-source retries must use the deferred scheduler's event frame")
 bags[0][1].stackCount = 6
 log:Reconcile()
 bags[0][1].stackCount = 7
@@ -1626,7 +1662,17 @@ log:Reconcile()
 assert(#data.entries == 2 and not data.entries[1].lootSource and not data.entries[2].lootSource)
 inCombat = false
 lootUnits.target = { guid = corpseGUID, name = "Recovered Wolf" }
-log:OnCombatEnded()
+local resumed
+for _, eventFrame in ipairs(schedulerFrames) do
+  if eventFrame.events.PLAYER_REGEN_ENABLED and eventFrame.scripts.OnEvent then
+    eventFrame.scripts.OnEvent(eventFrame, "PLAYER_REGEN_ENABLED")
+    resumed = true
+  end
+end
+assert(resumed, "Combat-end events must resume the deferred loot-source job")
+local sourceTimer = log.timers[#log.timers]
+assert(sourceTimer and not sourceTimer.cancelled)
+sourceTimer.callback()
 assert(not log.events.PLAYER_REGEN_ENABLED, "A completed combat retry must unregister its event")
 assert(data.entries[1].lootSource == "Recovered Wolf" and data.entries[2].lootSource == "Recovered Wolf",
   "Post-combat identification must update every entry from the same loot slot")
@@ -1666,7 +1712,7 @@ log:OnLootOpened("LOOT_READY")
 log:OnLootSlotCleared("LOOT_SLOT_CLEARED", 1)
 bags[0][1].stackCount = 7
 log:Reconcile()
-assert(not data.entries[1].lootSource and log.events.PLAYER_REGEN_ENABLED == "OnCombatEnded")
+assert(not data.entries[1].lootSource and not log.events.PLAYER_REGEN_ENABLED)
 inCombat = false
 lootUnits.mouseover = { guid = secondCorpse, name = "Forest Boar" }
 log:OnCombatEnded()

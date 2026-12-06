@@ -9,6 +9,7 @@ local Self = LibStub("AceAddon-3.0"):NewAddon(
 Self.config = LibStub("AceConfig-3.0")
 Self.frame = CreateFrame("Frame", "SlackHacks")
 Self.itemBindingFrame = CreateFrame("Frame", "SlackHacks Item Bindings")
+Self.eventHooks = {}
 _G.SlackHacks = Self
 Self.Self = Self
 setmetatable(Self, {__index = _G}) -- The global environment is now checked if a key is not found in addon
@@ -76,10 +77,40 @@ function isSlackwise()
   return getBattletag() == SLACKWISE_BATTLETAG or false
 end
 
--- Gatekeeping new features with no UI
-function isTester()
-  -- Use a checkbox in settings later, probably, but right now it's just me
-  return isSlackwise()
+--- Dispatch callbacks registered for an addon event.
+---@param _ table Event frame.
+---@param eventName string Event name.
+---@param ... any Event arguments.
+local function dispatchEventHooks(_, eventName, ...)
+  local callbacks = Self.eventHooks[eventName]
+  if not callbacks then return end
+  for _, callback in ipairs(callbacks) do
+    callback(eventName, ...)
+  end
+end
+
+--- Register a callback for a game event.
+---@param eventName string Event name to observe.
+---@param callback function Callback receiving the event name and event arguments.
+function Self:RegisterEventHook(eventName, callback)
+  assert(type(eventName) == "string" and eventName ~= "", "eventName must be a non-empty string")
+  assert(type(callback) == "function", "callback must be a function")
+
+  local callbacks = self.eventHooks[eventName]
+  if not callbacks then
+    callbacks = {}
+    self.eventHooks[eventName] = callbacks
+    if not self.eventHookFrame then
+      self.eventHookFrame = CreateFrame("Frame", "SlackHacksEventHooks")
+      self.eventHookFrame:SetScript("OnEvent", dispatchEventHooks)
+    end
+    self.eventHookFrame:RegisterEvent(eventName)
+  end
+
+  for _, registeredCallback in ipairs(callbacks) do
+    if registeredCallback == callback then return end
+  end
+  table.insert(callbacks, callback)
 end
 
 function isRetail()

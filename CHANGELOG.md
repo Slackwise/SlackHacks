@@ -1,5 +1,15 @@
 # SlackHacks Changelog
 
+## v51
+
+### Info Display
+
+#### Raid Status
+- Added a window that displays all raid buffs for the raid so you can check who is missing them, and an option to report to chat.
+
+### Utilities
+- Auto-opening loot containers now retries for one minute and avoids timeout warnings when there is nothing to open.
+
 ## v50
 
 ### Inventory

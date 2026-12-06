@@ -12,12 +12,12 @@ local SERVICE_MOUNTS = {
 }
 
 MOUNT_ACTIONS = {
-  { key = "general", name = "General Mount", binding = "SLACKHACKS_GENERAL_MOUNT" },
+  { key = "general", name = "General Mount", binding = "SLACKHACKS_GENERAL_MOUNT", static = true },
   { key = "overrideFlying", name = "Override Flyable Mount", binding = "SLACKHACKS_OVERRIDE_FLYING_MOUNT" },
-  { key = "repair", name = "Repair Mount", binding = "SLACKHACKS_REPAIR_MOUNT" },
-  { key = "transmog", name = "Transmog Mount", binding = "SLACKHACKS_TRANSMOG_MOUNT" },
-  { key = "mail", name = "Mail Mount", binding = "SLACKHACKS_MAIL_MOUNT" },
-  { key = "auction", name = "Auction House Mount", binding = "SLACKHACKS_AUCTION_MOUNT" },
+  { key = "repair", name = "Repair Mount", binding = "SLACKHACKS_REPAIR_MOUNT", static = true },
+  { key = "transmog", name = "Transmog Mount", binding = "SLACKHACKS_TRANSMOG_MOUNT", static = true },
+  { key = "mail", name = "Mail Mount", binding = "SLACKHACKS_MAIL_MOUNT", static = true },
+  { key = "auction", name = "Auction House Mount", binding = "SLACKHACKS_AUCTION_MOUNT", static = true },
   { key = "randomFavorite", name = "Random Favorite", binding = "SLACKHACKS_RANDOM_FAVORITE_MOUNT" },
   { key = "target", name = "Match-Target-Player Mount", binding = "SLACKHACKS_TARGET_MOUNT" },
 }
@@ -102,6 +102,13 @@ local function mountUsable(mountID)
     return not not C_MountJournal.GetMountUsabilityByID(mountID, true)
   end
   return true
+end
+
+--- Check whether a mount can be summoned in the current situation.
+---@param mountID number|nil Mount journal ID.
+---@return boolean usable
+function module:IsMountUsable(mountID)
+  return mountUsable(mountID)
 end
 
 --- Lists collected mounts, optionally restricted to a known service and a name search.
@@ -1004,12 +1011,13 @@ end
 function module:GetOptions(bindingOption)
   local s = settings()
   local bindings, defaults, situations = {}, {}, {}
-  --- Disables mount binding controls while this character's module is off.
+  --- Disables module-only binding controls while this character's module is off.
   ---@return boolean unavailable
   local function unavailable() return not s.enabled end
   for index, action in ipairs(MOUNT_ACTIONS) do
     for slot = 1, 2 do
-      bindings[action.key .. slot] = bindingOption(action.binding, action.name, slot, index + slot / 10, unavailable)
+      bindings[action.key .. slot] = bindingOption(action.binding, action.name, slot, index + slot / 10,
+        not action.static and unavailable or nil)
     end
   end
   for index, choice in ipairs(DEFAULT_MOUNTS) do

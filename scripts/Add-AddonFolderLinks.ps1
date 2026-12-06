@@ -1,4 +1,5 @@
 $sourceDir    = Split-Path -Parent $PSScriptRoot # Resolves to the addon's root folder regardless of the caller's working directory, so double-clicking works.
+$configDir    = Join-Path (Split-Path -Parent $sourceDir) 'SlackHacks_Config'
 . (Join-Path $PSScriptRoot 'OutputStyle.ps1')
 
 # Blizzard/Battle.net don't reliably write a WoW "InstallPath" key anymore, so we
@@ -44,45 +45,59 @@ try {
     # own "_flavor_" folder directly under the WoW root, so discover them instead of
     # hardcoding names.
     $flavorPattern = '^_[a-z0-9_]+_$'
+    $sources = @{ SlackHacks = $sourceDir }
+    if (Test-Path -LiteralPath $configDir -PathType Container) {
+        $sources['SlackHacks_Config'] = $configDir
+    }
+
     $dirs = @{}
     Get-ChildItem -Path $wowRoot -Directory -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -match $flavorPattern } |
-        ForEach-Object { $dirs[$_.Name.Trim('_')] = Join-Path $_.FullName "Interface\AddOns\SlackHacks" }
+        ForEach-Object { $dirs[$_.Name.Trim('_')] = Join-Path $_.FullName "Interface\AddOns" }
 
     $hadFailure = $false
     foreach ($dirName in $dirs.Keys) {
-        $parentDir = Split-Path -Parent $dirs[$dirName]
+        $parentDir = $dirs[$dirName]
         if (-not (Test-Path -Path $parentDir)) {
             Write-ScriptStatus INFO "Skipping $($dirName.ToUpper()): directory does not exist"
             continue
         }
 
-        $targetPath = $dirs[$dirName]
-        $existingItem = Get-Item -Path $targetPath -Force -ErrorAction SilentlyContinue
-        if ($existingItem -and $existingItem.LinkType -eq "Junction") {
-            $existingTarget = ($existingItem.Target | Select-Object -First 1)
-            if ($existingTarget -and $existingTarget.TrimEnd('\') -ne $sourceDir.TrimEnd('\')) {
-                Remove-Item -Path $targetPath -Force
-                Write-ScriptStatus WARN "$($dirName.ToUpper()) was linked to '$existingTarget'; removing and relinking to '$sourceDir'."
-            }
-        }
+        foreach ($addonName in $sources.Keys) {
+            $addonSource = $sources[$addonName]
+            $targetPath = Join-Path $parentDir $addonName
+            try {
+                $existingItem = Get-Item -LiteralPath $targetPath -Force -ErrorAction SilentlyContinue
+                if ($existingItem) {
+                    if ($existingItem.LinkType -ne "Junction") {
+                        throw "The existing path '$targetPath' is not a junction; it was left unchanged."
+                    }
+                    $existingTarget = ($existingItem.Target | Select-Object -First 1)
+                    if (-not $existingTarget) {
+                        throw "Could not determine the target of junction '$targetPath'; it was left unchanged."
+                    }
+                    if ($existingTarget.TrimEnd('\') -eq $addonSource.TrimEnd('\')) {
+                        Write-ScriptStatus INFO "$($dirName.ToUpper()) $addonName is already linked."
+                        continue
+                    }
+                    Remove-Item -LiteralPath $targetPath -Force -ErrorAction Stop
+                    Write-ScriptStatus WARN "$($dirName.ToUpper()) $addonName was linked to '$existingTarget'; removing and relinking to '$addonSource'."
+                }
 
-        try {
-            New-Item -ItemType Junction -Path $dirs[$dirName] -Target $sourceDir -ErrorAction Stop | Out-Null
-            Write-ScriptStatus OK "$($dirName.ToUpper()) succeeded."
-        } catch [System.IO.IOException] {
-            Write-ScriptStatus INFO "$($dirName.ToUpper()) is already linked."
-        } catch {
-            Write-ScriptStatus ERROR "Error while trying to junction $($dirName.ToUpper()):"
-            Write-Error $_
-            $hadFailure = $true
+                New-Item -ItemType Junction -Path $targetPath -Target $addonSource -ErrorAction Stop | Out-Null
+                Write-ScriptStatus OK "$($dirName.ToUpper()) $addonName succeeded."
+            } catch {
+                Write-ScriptStatus ERROR "Error while trying to junction $($dirName.ToUpper()) $($addonName):"
+                Write-Error $_
+                $hadFailure = $true
+            }
         }
     }
 
     if ($hadFailure) {
         Write-ScriptStatus ERROR "Finished with errors; see above."
     } else {
-        Write-ScriptStatus OK "Done! SlackHacks addon links are set up."
+        Write-ScriptStatus OK "Done! Addon links are set up."
     }
 } finally {
     pause

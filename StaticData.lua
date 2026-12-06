@@ -147,7 +147,7 @@ AUTO_OPEN_LOOT_INTERACTION_EVENTS = {
 }
 
 AUTO_OPEN_LOOT_TRACKING_EVENTS = {
-  "BAG_UPDATE_DELAYED", "PLAYER_ENTERING_WORLD", "PLAYER_LEAVING_WORLD", "PLAYER_ALIVE", "PLAYER_UNGHOST",
+  "BAG_UPDATE", "PLAYER_ENTERING_WORLD", "PLAYER_LEAVING_WORLD", "PLAYER_ALIVE", "PLAYER_UNGHOST",
 }
 AUTO_OPEN_LOOT_BLOCKING_FRAMES = {
   "MerchantFrame", "BankFrame", "GuildBankFrame", "MailFrame", "TradeFrame",
@@ -2630,6 +2630,7 @@ MOUNT_IDS = { -- from https://wowpedia.fandom.com/wiki/MountID (Use the ID from 
   ["Lightwing Dragonhawk"]         = 2568,
   ["Royal Voidwing"]               = 2606,
   ["Starspark Netherdrake"]        = 2719,
+  ["Hearthkeeper's Wandering Caravan"] = 2982,
 }
 
 ACTUALLY_FLYABLE_MAP_IDS = {

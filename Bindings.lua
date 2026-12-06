@@ -3,7 +3,6 @@
 BINDING_HEADER_SLACKHACKS = "SlackHacks"
 BINDING_NAME_SLACKHACKS_RESTART_SOUND = "Restart Sound"
 BINDING_NAME_SLACKHACKS_RELOADUI = "Reload UI"
-BINDING_NAME_SLACKHACKS_MOUNT = "Mount"
 BINDING_NAME_SLACKHACKS_GENERAL_MOUNT = "General Mount"
 BINDING_NAME_SLACKHACKS_OVERRIDE_FLYING_MOUNT = "Override Flyable Mount"
 BINDING_NAME_SLACKHACKS_REPAIR_MOUNT = "Repair Mount"
@@ -15,6 +14,8 @@ BINDING_NAME_SLACKHACKS_TARGET_MOUNT = "Match-Target-Player Mount"
 BINDING_NAME_SLACKHACKS_SETBINDINGS = "Load Keybindings"
 BINDING_NAME_SLACKHACKS_OPTIONS = "Open Options"
 BINDING_NAME_SLACKHACKS_LISTVIEW_BAG = "Open Listview Bag"
+BINDING_NAME_SLACKHACKS_RAID_STATUS_REPORT = "Report Raid Status"
+BINDING_NAME_SLACKHACKS_RAID_STATUS_WINDOW = "Toggle Raid Status Window"
 BINDING_NAME_SLACKHACKS_QUICK_KEYBIND_MODE = "Open Quick Keybind Mode"
 BINDING_NAME_SLACKHACKS_CLICK_CASTING = "Open Click Casting"
 BINDING_NAME_SLACKHACKS_SWITCH_SPEC_1 = "Switch to Class Spec 1"
@@ -36,7 +37,7 @@ BINDING_NAME_SLACKHACKS_ASSIST_TANK = "Assist Tank Macro"
 -- Change implicit global scope to our addon "namespace":
 setfenv(1, _G.SlackHacks)
 
-BINDINGS = {} --#TODO: Map these to the DB/config file
+BINDINGS = nil -- Optional static presets supplied by a dependent config addon.
 
 BINDING_CATEGORY = {
   DEFAULT_BINDINGS   = 0,
@@ -696,9 +697,10 @@ selectBestUseItem = function(bestItemMap, available)
   end
 end
 
+--- Apply the configured static bindings for the current character and specialization.
 function setBindings()
-  if not isTester() then
-    print("SlackHacks Bindings: Work in progress. Cannot bind currently.")
+  if not BINDINGS then
+    print("SlackHacks Bindings: No binding presets are configured.")
     return
   end
 
@@ -715,8 +717,9 @@ function setBindings()
   pendingClickCastBindings = {}
 
   -- Global bindings: macros defined here go in the general/account-wide macro list.
-  defineMacros(BINDINGS.GLOBAL, false)
-  for _, binding in ipairs(BINDINGS.GLOBAL) do
+  local globalBindings = BINDINGS.GLOBAL or {}
+  defineMacros(globalBindings, false)
+  for _, binding in ipairs(globalBindings) do
     setBinding(binding, false)
   end
 

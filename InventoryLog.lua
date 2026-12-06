@@ -48,7 +48,7 @@ local questTitleRequests = {}
 local pendingQuestTitles = 0
 local lootSourceRetries = {}
 local legacyAuctionLink, legacyAuctionRequest, outgoingMailRecipient
-local lastCursorLink, gatheringUntil, gatheringKind, reconcileTimer
+local lastCursorLink, gatheringUntil, gatheringKind, reconcileQueue, lootSourceQueue
 local window
 local observing, trackingSources = false, false
 
@@ -543,8 +543,7 @@ end
 --- Record confirmed transactions and advance the baseline without logging unmatched changes.
 ---@param current table|nil Inventory already read by the current acquisition handler.
 function module:Reconcile(current)
-  if reconcileTimer then self:CancelTimer(reconcileTimer, true) end
-  reconcileTimer = nil
+  if reconcileQueue then reconcileQueue:CancelAll() end
   if not observing or not trackingSources or not self:IsLoggingEnabled() then return end
   -- A picked-up/split stack has temporarily left its slot. Wait until it is placed or deleted.
   if GetCursorInfo and GetCursorInfo() == "item" then return end
@@ -602,11 +601,19 @@ function module:Reconcile(current)
   self:Refresh()
 end
 
+--- Performs a scheduled inventory reconciliation.
+---@return string result Deferred worker status.
+local function reconcileDeferred()
+  module:Reconcile()
+  return "done"
+end
+local RECONCILE_WORK = { key = "reconcile", initialDelay = 0.3 }
+
 --- Coalesce native notifications so attachment and bag updates settle before comparison.
 function module:QueueReconcile()
-  if observing and trackingSources and self:IsLoggingEnabled() and not reconcileTimer then
-    reconcileTimer = self:ScheduleTimer("Reconcile", 0.3)
-  end
+  if not observing or not trackingSources or not self:IsLoggingEnabled() then return end
+  if not reconcileQueue then reconcileQueue = Scheduler:New() end
+  reconcileQueue:Enqueue(reconcileDeferred, RECONCILE_WORK)
 end
 
 --- Capture acquisitions before immediate consumption or resale can hide a net-zero delta.
@@ -629,8 +636,8 @@ end
 --- Establish a fresh baseline without reporting existing possessions.
 function module:ResetTracking()
   if not observing then return end
-  if reconcileTimer then self:CancelTimer(reconcileTimer); reconcileTimer = nil end
-  self:UnregisterEvent("PLAYER_REGEN_ENABLED")
+  if reconcileQueue then reconcileQueue:CancelAll() end
+  if lootSourceQueue then lootSourceQueue:CancelAll() end
   lootSourceRetries = {}
   pending, metadataCache, identityCache, snapshot, auctionRequests = {}, {}, {}, nil, {}
   bankBaseline, guildBankBaseline = nil, nil
@@ -800,18 +807,27 @@ local function lootSourceName(sources)
   return #names > 0 and table.concat(names, ", ") or nil
 end
 
+--- Performs the queued loot-source lookup after combat.
+---@return string result Deferred worker status.
+local function resolveLootSourcesDeferred()
+  module:OnCombatEnded()
+  return "done"
+end
+local LOOT_SOURCE_WORK = { key = "lootSources", afterCombat = true }
+
 --- Retry an unresolved loot source after combat and update any already-recorded entries.
 ---@param details table Loot details shared with pending inventory correlations.
 local function retryLootSourceAfterCombat(details)
   details.lootEntries = {}
   lootSourceRetries[#lootSourceRetries + 1] = details
-  module:RegisterEvent("PLAYER_REGEN_ENABLED", "OnCombatEnded")
+  if not lootSourceQueue then lootSourceQueue = Scheduler:New() end
+  lootSourceQueue:Enqueue(resolveLootSourcesDeferred, LOOT_SOURCE_WORK)
 end
 
 --- Resolve queued loot sources once after combat, while this observation session is still active.
 function module:OnCombatEnded()
   if not observing or InCombatLockdown() then return end
-  self:UnregisterEvent("PLAYER_REGEN_ENABLED")
+  if lootSourceQueue then lootSourceQueue:CancelAll() end
   local retries, changed = lootSourceRetries, false
   lootSourceRetries = {}
   for _, details in ipairs(retries) do
@@ -1314,6 +1330,8 @@ function module:OnDisable()
   -- AceAddon preserves a child's desired enabledState when its parent shuts down.
   observing, trackingSources = false, false
   self:UnregisterAllEvents()
+  if reconcileQueue then reconcileQueue:CancelAll() end
+  if lootSourceQueue then lootSourceQueue:CancelAll() end
   self:CancelAllTimers()
   -- Blizzard secure hooks cannot be removed; AceHook stops dispatching their observation callbacks.
   self:UnhookAll()
@@ -1325,7 +1343,7 @@ function module:OnDisable()
   pendingQuestTitles = 0
   legacyAuctionLink, legacyAuctionRequest, outgoingMailRecipient = nil, nil, nil
   lastCursorLink, gatheringUntil, gatheringKind = nil, nil, nil
-  reconcileTimer, snapshot, inbox = nil, nil, {}
+  snapshot, inbox = nil, {}
   if window then window:Hide() end
 end
 

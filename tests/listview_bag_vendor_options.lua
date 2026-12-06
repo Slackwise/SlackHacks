@@ -110,6 +110,7 @@ SlackHacks.SELF_VENDOR_MODES = {}
 for index = 1, 6 do
   SlackHacks.SELF_VENDOR_MODES[index] = { key = "mode" .. index, name = "Mode", description = "Mode" }
 end
+SlackHacks.RaidStatus = { categories = {} }
 assert(loadfile("Options.lua"))()
 local getOptions = upvalue(SlackHacks.registerOptions, "getOptions")
 local bagOptions = getOptions().args.inventory.args.listviewBag.args
