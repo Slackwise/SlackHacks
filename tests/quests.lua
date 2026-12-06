@@ -1687,7 +1687,7 @@ addPlate("nameplateVehicle", 101, "Vehicle")
 module:OnNameplateAdded("NAME_PLATE_UNIT_ADDED", "nameplateVehicle")
 assert(marker("nameplateVehicle").kind == "kill" and reads == beforeReads and dropReads == beforeDrops)
 local switchedMarker = marker("nameplate101")
-assert(switchedMarker.Icon.texture == "Interface\\Minimap\\Tracking\\BattleMaster")
+assert(switchedMarker.Icon.texture == "Interface\\Cursor\\Attack")
 nativeObjectives[120001][1].numFulfilled = 3
 module:OnQuestStateChanged("QUEST_LOG_UPDATE")
 local objectiveJob = module.nameplateJob
