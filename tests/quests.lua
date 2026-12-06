@@ -1,0 +1,1152 @@
+-- Run from the addon root with Lua 5.1.
+local forever, alt, now, scriptMS = true, false, 0, 0
+local shift = false
+local timers, callbacks, notices = {}, {}, {}
+local reads, spawnReads, acquisitions, releases, completionReads = 0, 0, 0, 0, 0
+local module = { events = {}, enabled = false }
+local profile = {
+  enabled = false, showAvailable = false, showHidden = false, altClickHide = true,
+  showUnexplored = true, showNormal = true, showClass = true, showDungeon = true,
+  showPvP = true, showProfession = true, showItemStart = true, showSeasonal = true,
+  showRepeatable = true, showBooks = true, enablePinTracking = false,
+}
+SlackHacks = setmetatable({ db = { profile = { quests = profile, dialog = { enabled = false } },
+  char = { quests = { hidden = {} } } } }, { __index = _G })
+SlackHacks.Self = SlackHacks
+
+--- Provide the independent module.
+---@param name string Module name.
+---@return table module
+function SlackHacks:NewModule(name) assert(name == "Quests"); return module end
+--- Report the test client.
+---@return boolean forever
+function SlackHacks.isForever() return forever end
+--- Capture user-visible failures.
+---@param message string Failure message.
+function SlackHacks.prn(message) notices[#notices + 1] = message end
+--- Capture persistent profile callbacks.
+---@param owner table Module.
+---@param event string Callback name.
+---@param method string Method name.
+function SlackHacks.db.RegisterCallback(owner, event, method)
+  callbacks[event] = function() owner[method](owner) end
+end
+--- Set AceAddon's initial enabled state.
+---@param enabled boolean State.
+function module:SetEnabledState(enabled) self.enabled = enabled end
+--- Report module state.
+---@return boolean enabled
+function module:IsEnabled() return self.enabled end
+--- Enable only on a state transition.
+function module:Enable()
+  if not self.enabled then self.enabled = true; self:OnEnable() end
+end
+--- Disable only on a state transition.
+function module:Disable()
+  if self.enabled then self.enabled = false; self:OnDisable() end
+end
+--- Capture subscriptions, rejecting the retired spell event as Forever does.
+---@param event string Event name.
+---@param method string Method name.
+function module:RegisterEvent(event, method)
+  assert(event ~= "LEARNED_SPELL_IN_TAB", 'Attempt to register unknown event "' .. event .. '"')
+  self.events[event] = method
+end
+--- Remove an event subscription.
+---@param event string Event name.
+function module:UnregisterEvent(event) self.events[event] = nil end
+--- Release all event subscriptions.
+function module:UnregisterAllEvents() self.events = {} end
+--- Supply native time.
+---@return number time
+function GetTime() return now end
+--- Supply measured script cost.
+---@return number milliseconds
+function debugprofilestop() return scriptMS end
+--- Clear a table in place.
+---@param value table Target.
+function wipe(value) for key in pairs(value) do value[key] = nil end end
+--- Supply AceConfig's notification API.
+---@return table registry
+function LibStub() return { NotifyChange = function() end } end
+C_Timer = {
+  --- Record a cancellable Scheduler timer.
+  ---@param delay number Delay.
+  ---@param callback function Work.
+  ---@return table timer
+  NewTimer = function(delay, callback)
+    local timer = { due = now + delay, callback = callback }
+    --- Cancel this timer.
+    function timer:Cancel() self.cancelled = true end
+    timers[#timers + 1] = timer
+    return timer
+  end,
+}
+--- Run one active timer and enforce the slice budget with one-operation allowance.
+---@return boolean ran
+local function tick()
+  while #timers > 0 do
+    local timer = table.remove(timers, 1)
+    if not timer.cancelled then
+      now = math.max(now, timer.due)
+      local before = scriptMS
+      timer.callback()
+      assert(scriptMS - before <= 2.5, "A quest slice exceeded its 2ms budget plus one operation")
+      return true
+    end
+  end
+  return false
+end
+--- Finish all bounded work and fail if it becomes permanent polling.
+local function drain()
+  for _ = 1, 10000 do if not tick() then return end end
+  error("Quest work did not become idle")
+end
+Enum = { UIMapType = { Cosmic = 0, World = 1, Continent = 2, Zone = 3, Dungeon = 4 } }
+Enum.SuperTrackingType = { Quest = 0, UserWaypoint = 1, Corpse = 2, MapPin = 3, Vignette = 4, Content = 5 }
+local mapTypes = { [10] = 3, [20] = 3, [30] = 2, [40] = 1, [50] = 4 }
+local waypoint, trackedQuest, trackedWaypoint, otherTracking
+C_Map = {
+  --- Return native map metadata.
+  ---@param id number Map ID.
+  ---@return table info
+  GetMapInfo = function(id) return { mapType = mapTypes[id] } end,
+  --- Allow waypoints on zone maps.
+  ---@return boolean allowed
+  CanSetUserWaypointOnMap = function() return true end,
+  --- Return the current user waypoint.
+  ---@return table|nil point
+  GetUserWaypoint = function() return waypoint end,
+  --- Replace the user waypoint.
+  ---@param value table Point.
+  SetUserWaypoint = function(value) waypoint = value end,
+  --- Clear the user waypoint.
+  ClearUserWaypoint = function() waypoint = nil end,
+}
+--- Construct a native vector.
+---@param x number X coordinate.
+---@param y number Y coordinate.
+---@return table vector
+function CreateVector2D(x, y)
+  local vector = { x = x, y = y }
+  --- Compare native positions.
+  ---@param other table Vector.
+  ---@return boolean equal
+  function vector:IsEqualTo(other) return self.x == other.x and self.y == other.y end
+  return vector
+end
+UiMapPoint = {
+  --- Construct a native waypoint.
+  ---@param id number Map.
+  ---@param x number X.
+  ---@param y number Y.
+  ---@return table point
+  CreateFromCoordinates = function(id, x, y) return { uiMapID = id, position = CreateVector2D(x, y) } end,
+}
+C_SuperTrack = {
+  --- Report the current native tracking discriminator.
+  ---@return number|nil kind
+  GetHighestPrioritySuperTrackingType = function()
+    if trackedWaypoint then return Enum.SuperTrackingType.UserWaypoint end
+    if otherTracking then return otherTracking.kind end
+    if trackedQuest and trackedQuest > 0 then return Enum.SuperTrackingType.Quest end
+  end,
+  --- Return the previous tracked quest.
+  ---@return number id
+  GetSuperTrackedQuestID = function() return trackedQuest or 0 end,
+  --- Report user-waypoint tracking.
+  ---@return boolean tracked
+  IsSuperTrackingUserWaypoint = function() return trackedWaypoint == true end,
+  --- Track the user waypoint.
+  ---@param value boolean Enabled.
+  SetSuperTrackedUserWaypoint = function(value)
+    trackedWaypoint = value
+    if value then trackedQuest, otherTracking = 0, nil end
+  end,
+  --- Restore quest tracking.
+  ---@param value number Quest ID.
+  SetSuperTrackedQuestID = function(value) trackedQuest = value; trackedWaypoint = false; otherTracking = nil end,
+  --- Return native map-pin tracking data.
+  ---@return number, number type, ID
+  GetSuperTrackedMapPin = function() return otherTracking.type, otherTracking.id end,
+  --- Return native content tracking data.
+  ---@return number, number type, ID
+  GetSuperTrackedContent = function() return otherTracking.type, otherTracking.id end,
+  --- Return native vignette tracking data.
+  ---@return string ID
+  GetSuperTrackedVignette = function() return otherTracking.id end,
+  --- Restore native map-pin tracking.
+  ---@param kind number Map-pin type.
+  ---@param id number Map-pin ID.
+  SetSuperTrackedMapPin = function(kind, id)
+    otherTracking = { kind = Enum.SuperTrackingType.MapPin, type = kind, id = id }
+  end,
+  --- Restore native content tracking.
+  ---@param kind number Content type.
+  ---@param id number Content ID.
+  SetSuperTrackedContent = function(kind, id)
+    otherTracking = { kind = Enum.SuperTrackingType.Content, type = kind, id = id }
+  end,
+  --- Restore native vignette tracking.
+  ---@param id string Vignette GUID.
+  SetSuperTrackedVignette = function(id) otherTracking = { kind = Enum.SuperTrackingType.Vignette, id = id } end,
+}
+local completedAPI, activeAPI, explored = {}, {}, true
+local questTitles, questLevels, npcNameReads = {}, {}, 0
+local xpRewards, moneyRewards = {}, {}
+local baseXP = { [90003] = { 10, 200 } }
+--- Supply native XP rewards when available.
+---@param id number Quest ID.
+---@return number xp
+function GetQuestLogRewardXP(id) return xpRewards[id] or 0 end
+--- Supply native money rewards when available.
+---@param id number Quest ID.
+---@return number copper
+function GetQuestLogRewardMoney(id) return moneyRewards[id] or 0 end
+--- Supply the native coin formatter.
+---@param copper number Money.
+---@param breakUp boolean Native denomination layout option.
+---@return string text
+function GetMoneyString(copper, breakUp)
+  assert(breakUp == true)
+  return "coins:" .. copper
+end
+C_Spell = {
+  --- Supply native specialization/spell names.
+  ---@param id number Spell ID.
+  ---@return table info
+  GetSpellInfo = function(id) return { name = "Spell " .. id } end,
+}
+--- Supply native quest difficulty colors.
+---@param level number Suggested quest level.
+---@return table color
+function GetQuestDifficultyColor(level)
+  if level == 12 then return { r = 1, g = 0.5, b = 0 } end
+  return { r = 0.5, g = 0.5, b = 0.5 }
+end
+C_QuestLog = {
+  --- Supply localized titles when native quest data is available.
+  ---@param id number Quest ID.
+  ---@return string|nil title
+  GetTitleForQuestID = function(id) return questTitles[id] end,
+  --- Supply suggested levels rather than minimum acceptance levels.
+  ---@param id number Quest ID.
+  ---@return number|nil level
+  GetQuestDifficultyLevel = function(id) return questLevels[id] end,
+  --- Return the completed-ID array once per open/login.
+  ---@return table ids
+  GetAllCompletedQuestIDs = function()
+    completionReads = completionReads + 1
+    local ids = {}
+    for id in pairs(completedAPI) do ids[#ids + 1] = id end
+    return ids
+  end,
+  --- Report native completion.
+  ---@param id number Quest ID.
+  ---@return boolean complete
+  IsQuestFlaggedCompleted = function(id) return completedAPI[id] == true end,
+  --- Report native log membership.
+  ---@param id number Quest ID.
+  ---@return boolean active
+  IsOnQuest = function(id) return activeAPI[id] == true end,
+  --- Return no optional quest tag.
+  GetQuestTagInfo = function() end,
+}
+C_MapExplorationInfo = {
+  --- Return explored-area membership.
+  ---@return table areas
+  GetExploredAreaIDsAtPosition = function() return explored and { 1 } or {} end,
+}
+C_DateAndTime = {
+  --- Supply server calendar time.
+  ---@return table time
+  GetCurrentCalendarTime = function() return { year = 2026, month = 12, monthDay = 5, hour = 12, minute = 0 } end,
+}
+local calendarEvents = {}
+local gossipQuests = {}
+C_GossipInfo = {
+  --- Supply quests currently offered through gossip.
+  ---@return table quests
+  GetAvailableQuests = function() return gossipQuests end,
+}
+C_Calendar = {
+  --- Supply the calendar's viewed month without modifying it.
+  ---@return table month
+  GetMonthInfo = function() return { year = 2026, month = 9 } end,
+  --- Supply today's native holiday entries using an offset from the viewed month.
+  ---@param offset number Month offset.
+  ---@return number count
+  GetNumDayEvents = function(offset) assert(offset == 3); return #calendarEvents end,
+  --- Return a native holiday calendar entry.
+  ---@param _ number Month offset.
+  ---@param _day number Day.
+  ---@param index number Event index.
+  ---@return table event
+  GetDayEvent = function(_, _day, index) return { calendarType = "HOLIDAY" } end,
+  --- Return locale-independent holiday texture and server-time boundaries.
+  ---@param _ number Month offset.
+  ---@param _day number Day.
+  ---@param index number Event index.
+  ---@return table holiday
+  GetHolidayInfo = function(_, _day, index) return calendarEvents[index] end,
+  --- Supply the native calendar query, not a visible CalendarFrame.
+  OpenCalendar = function() end,
+}
+local skillData, knownSpells, reputation = {}, {}, {}
+C_SkillInfo = {
+  --- Query a skill without expanding headers.
+  ---@param id number Skill ID.
+  ---@return table|nil skill
+  GetSkillLineInfoByID = function(id) return skillData[id] end,
+}
+C_Reputation = {
+  --- Query a faction without expanding headers.
+  ---@param id number Faction ID.
+  ---@return table|nil faction
+  GetFactionDataByID = function(id) return reputation[id] end,
+}
+C_SpellBook = {
+  --- Report learned spell requirements.
+  ---@param id number Spell.
+  ---@return boolean known
+  IsSpellKnown = function(id) return knownSpells[id] == true end,
+}
+--- Supply a Forever race with a mask beyond 32 bits.
+---@return string, string, number race
+function UnitRace() return "Test", "Test", 95 end
+--- Supply Warrior class identity.
+---@return string, string, number class
+function UnitClass() return "Warrior", "WARRIOR", 1 end
+--- Supply character level.
+---@return number level
+function UnitLevel() return 20 end
+--- Supply the player's faction for starter filtering.
+---@return string faction
+function UnitFactionGroup() return "Alliance" end
+--- Supply Alt gesture state.
+---@return boolean alt
+function IsAltKeyDown() return alt end
+--- Supply the tooltip expansion gesture.
+---@return boolean pressed
+function IsShiftKeyDown() return shift end
+
+local quests = {
+  [1] = { name = "Alpha", startedBy = { { 1 } } },
+  [2] = { name = "Beta", startedBy = { { 1 } } },
+  [3] = { name = "Drop quest", startedBy = { nil, nil, { 1 } } },
+  [4] = { name = "Unfinished chain", startedBy = { { 1 } }, preQuestSingle = { 999 } },
+  [5] = { name = "Other zone", startedBy = { { 2 } } },
+  [6] = { name = "Wrong race", startedBy = { { 1 } }, requiredRaces = 1 },
+  [7] = { name = "Holiday start", startedBy = { { 1 } }, zoneOrSort = -404 },
+  [8] = { name = "Other faction's starter", startedBy = { { 4 } } },
+  [9] = { name = "Dungeon start", startedBy = { { 5 } } },
+  [78124] = { name = "A library book", startedBy = { nil, { 1 } } },
+  [8492] = { name = "AQ donation", startedBy = { { 1 } } },
+  [8496] = { name = "Not an AQ donation", startedBy = { { 1 } } },
+  [9260] = { name = "Investigate the Scourge of Stormwind", startedBy = { { 1 } }, zoneOrSort = 100 },
+  [9265] = { name = "Investigate the Scourge of the Undercity", startedBy = { { 1 } }, zoneOrSort = 100 },
+  [9085] = { name = "Shadows of Doom", startedBy = { nil, nil, { 1 } } },
+  [9121] = { name = "Ordinary Naxxramas quest", startedBy = { { 1 } } },
+  [9266] = { name = "Non-event adjacent quest", startedBy = { { 1 } } },
+}
+for id = 100, 1099 do quests[id] = { name = "Dense quest " .. id, startedBy = { { 3 } } } end
+quests[14] = { name = "Unnamed seasonal event", startedBy = { { 1 } }, zoneOrSort = -22 }
+quests[172] = { name = "Children's Week", startedBy = { { 1 } }, zoneOrSort = 100 }
+quests[1468] = { name = "Children's Week (Horde)", startedBy = { { 1 } }, zoneOrSort = 100 }
+quests[910] = { name = "Down at the Docks", startedBy = { { 1 } }, zoneOrSort = 100 }
+local ids = {}
+for id in pairs(quests) do ids[#ids + 1] = id end
+table.sort(ids)
+local arrayFields = {
+  preQuestSingle = true, preQuestGroup = true, exclusiveTo = true, breadcrumbs = true,
+  requiredSkill = true, requiredMinRep = true, requiredMaxRep = true, requiredRanks = true,
+  objectivesText = true, reputationReward = true,
+}
+local npcSpawns = {
+  [1] = { [100] = { { 25, 50 }, { 25, 50 }, { -1, -1 }, { 101, 20 }, { 90, 90, 169 } } },
+  [2] = { [200] = { { 10, 20 } } },
+  [3] = { [200] = { { 11, 21 } } },
+  [5] = { [501] = { { -1, -1 } } },
+}
+local lib = {
+  flavor = { name = "Forever" },
+  --- Accept the supported public contract.
+  ---@return boolean ok
+  RequireContract = function() return true end,
+  Enum = {
+    raceMaskById = { [95] = 4294967296 },
+    sortKeys = { AHN_QIRAJ_WAR = -365, BATTLEGROUNDS = -25, SEASONAL = -22, WINTER_VEIL = -404,
+      CHILDRENS_WEEK = -378 },
+    questFlags = { RAID = 64, DAILY = 4096, WEEKLY = 32768, MONTHLY = 65536 },
+    specialFlags = { REPEATABLE = 1 },
+    phases = { UNKNOWN = 169 },
+    professionKeys = { BLACKSMITHING = 164 },
+    specializationKeys = { BLACKSMITHING_ARMOR = 9788 },
+  },
+  Quest = {
+    --- Enumerate quests for indexing, never for a zone refresh.
+    ---@return table ids
+    GetAllIds = function() return ids end,
+    --- Return the API's normalized packed shape and simulate query cost.
+    ---@param id number Quest ID.
+    ---@param fields table Field names.
+    ---@return table values
+    GetAll = function(id, fields)
+      reads = reads + 1
+      scriptMS = scriptMS + 0.25
+      local values = { n = #fields }
+      for index, field in ipairs(fields) do
+        local value = quests[id][field]
+        if value == nil and not arrayFields[field] then
+          value = field == "questLevel" and 10 or 0
+        end
+        values[index] = value
+      end
+      return values
+    end,
+  },
+  Npc = {
+    --- Supply a localized starter name and count database reads.
+    ---@param id number NPC ID.
+    ---@return string|nil name
+    name = function(id)
+      npcNameReads = npcNameReads + 1
+      if id == 1 then return "Quest giver" end
+    end,
+    --- Supply neutral starters.
+    ---@param id number Starter ID.
+    ---@return string|nil faction
+    friendlyToFaction = function(id) if id == 4 then return "H" end end,
+    --- Read shared starters only once.
+    ---@param id number NPC ID.
+    ---@return table spawns
+    spawns = function(id) spawnReads = spawnReads + 1; return npcSpawns[id] end,
+  },
+  Object = {
+    --- Supply a localized object starter.
+    ---@return string name
+    name = function() return "Library book" end,
+    --- Return collectible-book coordinates.
+    ---@return table spawns
+    spawns = function() return { [100] = { { 75, 50 } } } end,
+  },
+  Item = {
+    --- Supply the quest-start item's name.
+    ---@return string name
+    name = function() return "Quest-start item" end,
+    --- Return the NPC dropping a quest-start item.
+    ---@return table ids
+    npcDrops = function() return { 1 } end,
+    --- Return no object drops.
+    objectDrops = function() end,
+  },
+  Support = {
+    --- Return public zone mappings or base XP support.
+    ---@param name string Support module name.
+    ---@return table support
+    Get = function(name)
+      if name == "QuestXP" then return { db = baseXP } end
+      return { private = { areaIdToUiMapId = "return {[100]=10,[200]=20}",
+        areaIdToUiMapIdOverride = "return {}", subZoneToParentZone = "return {}",
+        subZoneToParentZoneOverride = "return {}",
+        dungeons = { [500] = { "Test dungeon", { 501 }, 100, { { 100, 5, 90 } } } } } }
+    end,
+  },
+}
+LibQuestieDB = lib
+
+--- Merge native mixins without changing their source tables.
+---@param ... table Mixins.
+---@return table mixed
+function CreateFromMixins(...)
+  local result = {}
+  for _, mixin in ipairs({ ... }) do for key, value in pairs(mixin) do result[key] = value end end
+  return result
+end
+MapCanvasDataProviderMixin = {
+  --- Return provider's native owner.
+  ---@return table map
+  GetMap = function(self) return self.owningMap end,
+}
+MapCanvasPinMixin = {
+  --- Capture native pin event handlers.
+  ---@param self table Pin.
+  ---@param event string Script name.
+  ---@param callback function Handler.
+  SetScript = function(self, event, callback)
+    self.scripts = self.scripts or {}
+    self.scripts[event] = callback
+  end,
+  --- Observe modifiers only during a hover.
+  ---@param self table Pin.
+  ---@param event string Native event name.
+  RegisterEvent = function(self, event)
+    assert(event == "MODIFIER_STATE_CHANGED")
+    self.modifierEvent = true
+  end,
+  --- Release the hover subscription.
+  ---@param self table Pin.
+  ---@param event string Native event name.
+  UnregisterEvent = function(self, event)
+    assert(event == "MODIFIER_STATE_CHANGED")
+    self.modifierEvent = nil
+  end,
+  --- Supply native scaling setup.
+  SetScalingLimits = function() end,
+  --- Supply native frame levels.
+  UseFrameLevelType = function() end,
+  --- Supply native pooled tag cleanup.
+  OnReleased = function() end,
+  --- Set native pin position.
+  ---@param x number X.
+  ---@param y number Y.
+  SetPosition = function(self, x, y) self.x, self.y = x, y end,
+  --- Return owning map.
+  ---@return table map
+  GetMap = function(self) return self.map end,
+}
+GameTooltip = {
+  --- Check tooltip ownership.
+  ---@param self table Tooltip.
+  ---@param owner table Pin.
+  ---@return boolean owned
+  IsOwned = function(self, owner) return self.owner == owner end,
+  --- Begin a fresh tooltip for this pin.
+  ---@param self table Tooltip.
+  ---@param owner table Pin.
+  ---@param anchor string Anchor type.
+  SetOwner = function(self, owner, anchor)
+    self.owner, self.anchor, self.lines = owner, anchor, {}
+  end,
+  --- Capture the title and its difficulty color.
+  ---@param self table Tooltip.
+  ---@param text string Title.
+  ---@param r number Red.
+  ---@param g number Green.
+  ---@param b number Blue.
+  SetText = function(self, text, r, g, b)
+    self.lines = { { text = text, r = r, g = g, b = b, title = true } }
+  end,
+  --- Capture native left/right alignment and independent column colors.
+  ---@param self table Tooltip.
+  ---@param text string Left text.
+  ---@param right string Right text.
+  ---@param r number Left red.
+  ---@param g number Left green.
+  ---@param b number Left blue.
+  ---@param rightR number Right red.
+  ---@param rightG number Right green.
+  ---@param rightB number Right blue.
+  AddDoubleLine = function(self, text, right, r, g, b, rightR, rightG, rightB)
+    self.lines[#self.lines + 1] = { text = text, right = right, r = r, g = g, b = b,
+      rightR = rightR, rightG = rightG, rightB = rightB, title = #self.lines == 0 }
+  end,
+  --- Capture a body row and its color.
+  ---@param self table Tooltip.
+  ---@param text string Row text.
+  ---@param r number Red.
+  ---@param g number Green.
+  ---@param b number Blue.
+  ---@param wrap boolean|nil Whether native text wrapping is enabled.
+  AddLine = function(self, text, r, g, b, wrap)
+    self.lines[#self.lines + 1] = { text = text, r = r, g = g, b = b, wrap = wrap }
+  end,
+  --- Display the completed tooltip.
+  ---@param self table Tooltip.
+  Show = function(self) self.shown = true end,
+  --- Release tooltip ownership.
+  ---@param self table Tooltip.
+  Hide = function(self) self.owner, self.shown = nil, false end,
+}
+local map = { shown = false, id = 10, pins = {} }
+WorldMapFrame = map
+--- Report map visibility.
+---@return boolean shown
+function map:IsShown() return self.shown end
+--- Report displayed map ID.
+---@return number id
+function map:GetMapID() return self.id end
+--- Attach a native data provider.
+---@param value table Provider.
+function map:AddDataProvider(value) self.provider = value; value.owningMap = self end
+--- Detach and release a native data provider.
+---@param value table Provider.
+function map:RemoveDataProvider(value) value:RemoveAllData(); value.owningMap = nil; self.provider = nil end
+--- Acquire a native pin with the addon template.
+---@param template string Template.
+---@param group table Group.
+---@return table pin
+function map:AcquirePin(template, group)
+  assert(template == "SlackHacksQuestPinTemplate")
+  acquisitions = acquisitions + 1
+  local pin = CreateFromMixins(SlackHacksQuestPinMixin)
+  pin.map = self
+  pin.Texture = { SetAtlas = function() end }
+  pin:OnLoad()
+  pin:OnAcquired(group)
+  self.pins[pin] = true
+  return pin
+end
+--- Release a selected native pin.
+---@param pin table Pin.
+function map:RemovePin(pin) releases = releases + 1; self.pins[pin] = nil; pin:OnReleased() end
+--- Remove this provider's template without touching unrelated map data.
+---@param template string Template.
+function map:RemoveAllPinsByTemplate(template)
+  assert(template == "SlackHacksQuestPinTemplate")
+  for pin in pairs(self.pins) do self:RemovePin(pin) end
+end
+local menuCallback, hideMenu
+Menu = {
+  --- Capture the native map-filter extension.
+  ---@param tag string Menu tag.
+  ---@param callback function Extension.
+  ModifyMenu = function(tag, callback) assert(tag == "MENU_WORLD_MAP_TRACKING"); menuCallback = callback end,
+}
+MenuUtil = {
+  --- Capture the native shared-pin hide menu.
+  ---@param _ table Owner.
+  ---@param callback function Builder.
+  CreateContextMenu = function(_, callback)
+    hideMenu = {}
+    callback(nil, {
+      CreateTitle = function() end,
+      CreateButton = function(_, name, action) hideMenu[name] = action end,
+    })
+  end,
+}
+
+assert(loadfile("Scheduler.lua"))()
+assert(loadfile("Quests.lua"))()
+module:OnInitialize()
+assert(not module:IsEnabled() and not next(module.events) and not next(timers))
+module:SetEnabled(true)
+assert(not next(module.events) and not map.provider and not next(timers), "Master switch alone must not scan")
+module:SetOption("showAvailable", true)
+assert(map.provider and module.events.QUEST_LOG_UPDATE and not next(timers), "Closed map must not scan")
+map.shown = true
+map.provider:OnShow()
+assert(tick())
+map.shown = false
+map.provider:OnHide()
+local cancelledReads = reads
+drain()
+assert(reads == cancelledReads and not next(map.pins), "Closing the map must cancel an incomplete index")
+reads, spawnReads = 0, 0
+map.shown = true
+map.provider:OnShow()
+drain()
+assert(not module.error, module.error)
+assert(reads == #ids and spawnReads == 4, "Index must read each quest once and share NPC spawns")
+
+--- Return the visible quest-ID set.
+---@return table ids
+local function visibleIDs()
+  local result = {}
+  for pin in pairs(map.pins) do
+    for _, quest in ipairs(pin.group.quests) do result[quest.id] = true end
+  end
+  return result
+end
+local visible = visibleIDs()
+assert(visible[1] and visible[2] and visible[3] and visible[78124] and visible[8496])
+assert(not visible[4] and not visible[5] and not visible[6] and not visible[7] and not visible[8] and not visible[8492])
+assert(not visible[172] and not visible[1468] and not visible[910],
+  "Children's Week quests with ordinary zone metadata must remain hidden outside the holiday")
+assert(not visible[9260] and not visible[9265] and not visible[9085],
+  "Inactive Scourge Invasion quests must not appear, including ordinary-zone and item-start records")
+assert(visible[9121] and visible[9266], "Invasion exclusions must not hide ordinary Naxxramas or adjacent quests")
+assert(visible[9], "Dungeon starter sentinels must resolve to their entrance")
+local unknownPhasePin
+for pin in pairs(map.pins) do if pin.x == 0.9 and pin.y == 0.9 then unknownPhasePin = pin end end
+assert(unknownPhasePin, "UNKNOWN marks an unphased starter, not an invisible one")
+assert(unknownPhasePin.group.spawnCount == 2, "Spawn counts must exclude duplicate and invalid coordinates")
+
+local tooltipPin = CreateFromMixins(SlackHacksQuestPinMixin)
+tooltipPin:OnLoad()
+local primary = { id = 90001, name = "Cached title", questLevel = 10, requiredLevel = 1,
+  categories = {}, breadcrumbForQuestId = 0, startedBy = { { 1 } } }
+questTitles[90001], questLevels[90001] = "Localized title", 12
+tooltipPin.group = { quests = { primary }, spawnCount = 7 }
+profile.enablePinTracking, profile.altClickHide = true, true
+tooltipPin:OnMouseEnter()
+local lines = GameTooltip.lines
+assert(GameTooltip.shown and GameTooltip.owner == tooltipPin and GameTooltip.anchor == "ANCHOR_RIGHT")
+assert(lines[1].title and lines[1].text == "Quest giver")
+assert(lines[1].r == 0.2 and lines[1].g == 1 and lines[1].b == 0.2)
+assert(lines[1].right == "(Hold Shift)" and lines[1].rightR == 0.43)
+assert(lines[2].text == "  [12] Localized title" and lines[2].right == "")
+assert(lines[2].r == 1 and lines[2].g == 0.5 and lines[2].b == 0,
+  "Use the native suggested level and difficulty color, not the minimum level")
+assert(lines[3].text == "    7 possible spawn locations")
+assert(lines[4].text == " " and lines[5].text == "Click to track this quest start.")
+assert(lines[5].r == 0.7 and lines[6].text == "Alt-click to hide a quest." and lines[6].r == 0.7 and #lines == 6)
+local nameReads = npcNameReads
+tooltipPin:OnMouseEnter()
+assert(npcNameReads == nameReads, "Repeated hovers must reuse cached starter names")
+
+primary.zoneOrSort, primary.requiredLevel = 501, 5
+primary.requiredSkill = { 164, 100 }
+primary.requiredRanks, primary.requiredSpecialization, primary.requiredSpell = { { 164, 2 }, { 164, -3 } }, 9788, -123
+primary.categories.showDungeon = true
+primary.requiredMinRep, primary.requiredMaxRep = { 1, 3000 }, { 1, 9000 }
+primary.objectivesText, primary.reputationReward = { "Gather the supplies." }, { { 1, 250 } }
+primary.breadcrumbs, primary.nextQuestInChain = { 5 }, 9
+skillData[164] = { name = "Blacksmithing", rank = 100, maxRank = 150 }
+reputation[1] = { name = "Test faction", currentStanding = 3000 }
+xpRewards[90001], moneyRewards[90001] = 1200, 12345
+local beforeDetailsReads = reads
+shift = true
+tooltipPin.scripts.OnEvent(tooltipPin, "MODIFIER_STATE_CHANGED", "LSHIFT")
+local details = {}
+for _, line in ipairs(GameTooltip.lines) do details[line.text:match("^%s*(.-)%s*$")] = line end
+assert(details["Minimum level: 5"] and details["Requires Blacksmithing (100)"])
+assert(details["Instance: Test dungeon"])
+assert(details["Requires profession cap: Blacksmithing >= 150"] and details["Requires profession cap: Blacksmithing ~= 225"])
+assert(details["Requires specialization: Spell 9788"] and details["Must not know: Spell 123"])
+assert(details["Requires reputation: Test faction >= 3000"] and details["Requires reputation: Test faction < 9000"])
+assert(details["Gather the supplies."].text == "    Gather the supplies." and details["Gather the supplies."].wrap)
+assert(details["Minimum level: 5"].r == 0.7 and details["Gather the supplies."].r == 0.86)
+assert(GameTooltip.lines[1].text == "Quest giver" and not GameTooltip.lines[1].right)
+assert(GameTooltip.lines[2].right == "1200 XP  coins:12345  (Dungeon / Raid Quest)",
+  "XP, native coin textures, and quest type must align beside the quest title")
+assert(details["Base reputation: Test faction +250"])
+assert(details["Breadcrumbs:"] and details["[10] Other zone"].text == "      [10] Other zone")
+assert(details["Next in chain:"] and details["[10] Dungeon start"].text == "      [10] Dungeon start")
+assert(GameTooltip.lines[#GameTooltip.lines].text == "Alt-click to hide a quest.")
+assert(GameTooltip.lines[#GameTooltip.lines].r == 0.7)
+assert(reads == beforeDetailsReads and npcNameReads == nameReads, "Expanded tooltips must use indexed metadata")
+local expandedLines = GameTooltip.lines
+tooltipPin.scripts.OnEvent(tooltipPin, "MODIFIER_STATE_CHANGED", "LCTRL")
+assert(GameTooltip.lines == expandedLines, "Unrelated modifiers must not rebuild the tooltip")
+shift = false
+tooltipPin.scripts.OnEvent(tooltipPin, "MODIFIER_STATE_CHANGED", "RSHIFT")
+assert(#GameTooltip.lines == 6, "Releasing Shift must restore the compact tooltip")
+
+local duplicate = { id = 90002, name = "Another cached title", questLevel = 10,
+  categories = {}, breadcrumbForQuestId = 0, startedBy = { { 1 } } }
+questTitles[90002], questLevels[90002] = "Localized title", 12
+local repeatable = { id = 90003, name = "Repeatable start", questLevel = 10,
+  categories = { showRepeatable = true }, breadcrumbForQuestId = 90004, startedBy = {} }
+tooltipPin.group.quests = { primary, duplicate, repeatable }
+profile.enablePinTracking, profile.altClickHide = false, false
+SlackHacks.db.char.quests.hidden[90003] = repeatable.name
+tooltipPin:OnMouseEnter()
+lines = GameTooltip.lines
+assert(lines[2].text == "  [12] Localized title" and lines[3].text == "  [10] Repeatable start (Repeatable)")
+assert(lines[3].r == 0.5 and lines[4].text == "    Hidden quest")
+assert(lines[5].text == "    Includes a breadcrumb quest")
+assert(lines[1].text == "Quest giver" and lines[6].text == "    7 possible spawn locations" and #lines == 6,
+  "Deduplicate identical quest rows and omit disabled click actions")
+shift = true
+tooltipPin.scripts.OnEvent(tooltipPin, "MODIFIER_STATE_CHANGED", "LSHIFT")
+local spacers = 0
+for _, line in ipairs(GameTooltip.lines) do
+  if line.text == " " then spacers = spacers + 1 end
+end
+assert(spacers == 1, "Expanded shared pins must separate distinct quest blocks, not duplicate titles")
+shift = false
+tooltipPin.group = { quests = { repeatable }, spawnCount = 1 }
+tooltipPin:OnMouseEnter()
+lines = GameTooltip.lines
+assert(lines[1].text == "Available Quests" and lines[2].text == "  [10] Repeatable start"
+  and lines[4].text == "    Breadcrumb quest" and #lines == 4,
+  "Single item starts need neither a repeatable suffix nor a fictitious NPC or extra spawn row")
+SlackHacks.db.char.quests.hidden[90003] = nil
+shift = true
+tooltipPin.scripts.OnEvent(tooltipPin, "MODIFIER_STATE_CHANGED", "LSHIFT")
+assert(GameTooltip.lines[2].right == "Base XP: 200  (Repeatable Quest)",
+  "Database XP must be labelled as base XP, not a character-scaled reward")
+shift = false
+tooltipPin:OnMouseLeave()
+assert(not GameTooltip.shown and not GameTooltip.owner and not tooltipPin.modifierEvent)
+local objectQuest = { id = 90004, name = "Book start", questLevel = 0,
+  categories = { showBooks = true }, breadcrumbForQuestId = 0, startedBy = { nil, { 1 } } }
+tooltipPin.group = { quests = { objectQuest }, spawnCount = 1 }
+tooltipPin:OnMouseEnter()
+assert(GameTooltip.lines[2].text == "  Book start" and GameTooltip.lines[2].g == 0.82)
+assert(GameTooltip.lines[1].text == "Library book", "Object starts must show the object's name")
+objectQuest.startedBy = { nil, nil, { 1 } }
+tooltipPin:OnMouseEnter()
+assert(GameTooltip.lines[1].text == "Quest-start item", "Item starts must not invent a quest-giver NPC")
+tooltipPin:OnReleased()
+assert(not tooltipPin.modifierEvent and not GameTooltip.owner and not tooltipPin.group)
+
+local initialReads, initialAcquisitions, initialReleases = reads, acquisitions, releases
+for _ = 1, 100 do module:OnQuestStateChanged("QUEST_LOG_UPDATE") end
+drain()
+assert(reads == initialReads and acquisitions == initialAcquisitions and releases == initialReleases,
+  "Quest-log bursts must not rescan the database or recycle unchanged pins")
+assert(completionReads == 1, "Quest-log churn must not rebuild the historical completion set")
+
+gossipQuests = { { questID = 172 }, { questID = 14 } }
+module:OnQuestStateChanged("GOSSIP_SHOW")
+drain()
+assert(not visibleIDs()[172] and visibleIDs()[14],
+  "Gossip may establish generic seasonal availability, but cannot bypass a known holiday's calendar")
+gossipQuests = {}
+calendarEvents[1] = { texture = 235443,
+  startTime = { year = 2026, month = 12, monthDay = 5, hour = 12, minute = 0 },
+  endTime = { year = 2026, month = 12, monthDay = 10, hour = 10, minute = 0 } }
+module:OnQuestStateChanged("CALENDAR_UPDATE_EVENT_LIST")
+drain()
+assert(visibleIDs()[172] and visibleIDs()[1468] and visibleIDs()[910],
+  "Calendar-backed Children's Week overrides must include both starters and their chain quests")
+module:SetOption("showSeasonal", false)
+module:SetOption("showHidden", true)
+drain()
+assert(not visibleIDs()[172] and not visibleIDs()[1468] and not visibleIDs()[910],
+  "Children's Week overrides must obey the seasonal filter even with Show Hidden enabled")
+module:SetOption("showSeasonal", true)
+module:SetOption("showHidden", false)
+calendarEvents[1].endTime = { year = 2026, month = 12, monthDay = 5, hour = 12, minute = 0 }
+module:OnQuestStateChanged("CALENDAR_UPDATE_EVENT_LIST")
+drain()
+assert(not visibleIDs()[172] and not visibleIDs()[1468] and not visibleIDs()[910],
+  "Children's Week pins must disappear at the holiday's end time")
+assert(reads == initialReads, "Holiday updates must not rescan quest records")
+
+calendarEvents[1] = { texture = 235485,
+  startTime = { year = 2026, month = 12, monthDay = 5, hour = 13, minute = 0 },
+  endTime = { year = 2026, month = 12, monthDay = 10, hour = 10, minute = 0 } }
+module:OnQuestStateChanged("CALENDAR_UPDATE_EVENT_LIST")
+drain()
+assert(not visibleIDs()[7], "A holiday on today's calendar must not show before its start time")
+calendarEvents[1].startTime.hour = 12
+module:OnQuestStateChanged("CALENDAR_UPDATE_EVENT_LIST")
+drain()
+assert(visibleIDs()[7], "An active calendar holiday must expose its eligible quest starts")
+module:SetOption("showSeasonal", false)
+drain()
+assert(not visibleIDs()[7])
+module:SetOption("showSeasonal", true)
+drain()
+calendarEvents = {}
+module:OnQuestStateChanged("CALENDAR_UPDATE_EVENT_LIST")
+drain()
+
+module:SetOption("altClickHide", true)
+drain()
+alt = true
+local sharedPin
+for pin in pairs(map.pins) do if #pin.group.quests > 1 then sharedPin = pin end end
+assert(sharedPin)
+sharedPin:OnMouseClickAction("LeftButton")
+assert(hideMenu["Hide: Alpha"] and hideMenu["Hide: Beta"])
+hideMenu["Hide: Alpha"]()
+drain()
+assert(SlackHacks.db.char.quests.hidden[1] == "Alpha" and not visibleIDs()[1] and visibleIDs()[2])
+module:SetOption("showHidden", true)
+drain()
+assert(visibleIDs()[1] and not visibleIDs()[4], "Hidden override must not bypass prerequisites")
+assert(not visibleIDs()[9260], "Show Hidden must not bypass inactive event exclusions")
+for pin in pairs(map.pins) do if #pin.group.quests > 1 then sharedPin = pin end end
+sharedPin:OnMouseEnter()
+assert(GameTooltip.lines[#GameTooltip.lines].text == "Alt-click to hide or unhide a quest.")
+sharedPin:OnMouseClickAction("LeftButton")
+assert(hideMenu["Unhide: Alpha"] and hideMenu["Hide: Beta"], "Shared pins must expose each quest's current action")
+hideMenu["Unhide: Alpha"]()
+drain()
+assert(not SlackHacks.db.char.quests.hidden[1] and visibleIDs()[1])
+module:HideQuest(1, "Alpha")
+drain()
+module:SetOption("altClickHide", false)
+module:ToggleQuestHidden(1, "Alpha")
+assert(SlackHacks.db.char.quests.hidden[1], "Disabling Alt-click must also block unhiding from stale menus")
+module:SetOption("altClickHide", true)
+local bookPin
+for pin in pairs(map.pins) do
+  if #pin.group.quests == 1 and pin.group.quests[1].id == 78124 then bookPin = pin end
+end
+assert(bookPin)
+bookPin:OnMouseClickAction("LeftButton")
+drain()
+assert(SlackHacks.db.char.quests.hidden[78124] and visibleIDs()[78124])
+for pin in pairs(map.pins) do
+  if #pin.group.quests == 1 and pin.group.quests[1].id == 78124 then bookPin = pin end
+end
+bookPin:OnMouseEnter()
+local hint = GameTooltip.lines[#GameTooltip.lines]
+assert(hint.text == "Alt-click to unhide a quest." and hint.r == 0.7)
+bookPin:OnMouseClickAction("LeftButton")
+drain()
+assert(not SlackHacks.db.char.quests.hidden[78124] and visibleIDs()[78124],
+  "Alt-clicking a single hidden quest must restore it without affecting other hidden quests")
+assert(SlackHacks.db.char.quests.hidden[1])
+module:SetOption("showItemStart", false)
+drain()
+assert(not visibleIDs()[3] and visibleIDs()[2])
+module:SetOption("showBooks", false)
+drain()
+assert(not visibleIDs()[78124])
+module:SetOption("showUnexplored", false)
+explored = false
+module:OnQuestStateChanged("QUEST_LOG_UPDATE")
+drain()
+assert(not next(map.pins), "Unexplored points must obey the filter")
+explored = true
+module:SetOption("showUnexplored", true)
+drain()
+
+module:OnQuestStateChanged("QUEST_ACCEPTED", 12, 2)
+drain()
+assert(not visibleIDs()[2], "Accepted quest must disappear before native log APIs catch up")
+module:OnQuestStateChanged("QUEST_REMOVED", 2)
+drain()
+assert(visibleIDs()[2], "Abandoned quest must become available")
+module:OnQuestStateChanged("QUEST_TURNED_IN", 2)
+drain()
+assert(not visibleIDs()[2], "Turned-in quest must disappear before native completion catches up")
+completedAPI[2] = true
+
+map.id = 30
+map.provider:RefreshAllData()
+assert(not next(map.pins))
+drain()
+map.id = 40
+map.provider:RefreshAllData()
+drain()
+assert(not next(map.pins) and reads == initialReads)
+map.id = 20
+map.provider:RefreshAllData()
+drain()
+assert(visibleIDs()[5] and visibleIDs()[100] and not visibleIDs()[1])
+module:OnQuestStateChanged("QUEST_LOG_UPDATE")
+assert(tick())
+module:OnQuestStateChanged("QUEST_ACCEPTED", 12, 5)
+drain()
+assert(not visibleIDs()[5], "A state change during a pass must be applied by the coalesced follow-up")
+module:OnQuestStateChanged("QUEST_REMOVED", 5)
+drain()
+map.shown = false
+map.provider:OnHide()
+module:OnQuestStateChanged("UPDATE_FACTION")
+drain()
+assert(not next(map.pins) and reads == initialReads)
+
+map.shown = true
+map.id = 10
+map.provider:OnShow()
+drain()
+module:SetOption("enablePinTracking", true)
+drain()
+local pin = next(map.pins)
+alt = false
+local oldPoint = UiMapPoint.CreateFromCoordinates(20, 0.2, 0.3)
+waypoint, trackedQuest, trackedWaypoint = oldPoint, 123, false
+pin:OnMouseClickAction("LeftButton")
+assert(waypoint.uiMapID == 10 and trackedWaypoint)
+module:SetOption("enablePinTracking", false)
+assert(waypoint == oldPoint and trackedQuest == 123 and not trackedWaypoint)
+drain()
+module:SetOption("enablePinTracking", true)
+drain()
+pin = next(map.pins)
+for _, kind in ipairs({ Enum.SuperTrackingType.MapPin, Enum.SuperTrackingType.Content, Enum.SuperTrackingType.Vignette }) do
+  otherTracking, trackedQuest, trackedWaypoint = { kind = kind, type = 7, id = 456 }, 0, false
+  pin:OnMouseClickAction("LeftButton")
+  module:SetOption("enablePinTracking", false)
+  assert(otherTracking and otherTracking.kind == kind and otherTracking.id == 456,
+    "Native non-quest tracking must be restored")
+  drain()
+  module:SetOption("enablePinTracking", true)
+  drain()
+  pin = next(map.pins)
+end
+otherTracking = nil
+pin:OnMouseClickAction("LeftButton")
+local newPoint = UiMapPoint.CreateFromCoordinates(20, 0.8, 0.9)
+waypoint = newPoint
+module:SetEnabled(false)
+drain()
+assert(waypoint == newPoint, "Disable must not overwrite a waypoint the user changed")
+assert(not next(module.events) and not map.provider and not next(map.pins))
+assert(SlackHacks.db.char.quests.hidden[1] == "Alpha", "Disable must retain hidden quests")
+
+local previousProfile = profile
+profile = {}
+for key, value in pairs(previousProfile) do profile[key] = value end
+profile.enabled, profile.showAvailable = true, true
+SlackHacks.db.profile = { quests = profile, dialog = { enabled = false } }
+callbacks.OnProfileChanged()
+drain()
+assert(module:IsEnabled() and visibleIDs()[1])
+profile.enabled = false
+callbacks.OnProfileReset()
+drain()
+assert(not module:IsEnabled() and not map.provider and SlackHacks.db.char.quests.hidden[1])
+module:UnhideQuest(1)
+assert(not next(SlackHacks.db.char.quests.hidden))
+
+LibQuestieDB = nil
+module:SetEnabled(true)
+assert(module:GetUnavailableReason():find("Install") and not next(module.events) and not map.provider)
+LibQuestieDB = lib
+forever = false
+callbacks.OnProfileChanged()
+assert(not module:IsEnabled() and module:GetUnavailableReason():find("Forever"))
+forever = true
+
+--- Retrieve a private helper for focused eligibility edge cases.
+---@param fn function Closure.
+---@param name string Upvalue name.
+---@return any value
+local function upvalue(fn, name)
+  for index = 1, math.huge do
+    local key, value = debug.getupvalue(fn, index)
+    if not key then break end
+    if key == name then return value end
+  end
+  error("Missing upvalue: " .. name)
+end
+local eligible = upvalue(upvalue(module.RequestRefresh, "drawZone"), "eligible")
+--- Construct normalized database records for eligibility tests.
+---@param changes table Field overrides.
+---@return table quest
+local function record(changes)
+  local value = { id = 90000 }
+  for _, field in ipairs(upvalue(upvalue(module.StartIndex, "indexQuest"), "fields")) do
+    if not arrayFields[field] then value[field] = 0 end
+  end
+  for key, item in pairs(changes) do value[key] = item end
+  return value
+end
+--- Evaluate a record with fresh player requirement caches.
+---@param changes table Field overrides.
+---@return boolean available
+local function available(changes)
+  return eligible(record(changes), { level = 20, race = 4294967296, class = 1, skills = {} })
+end
+assert(available({ requiredRaces = 4294967296 }) and not available({ requiredRaces = 1 }))
+assert(not available({ requiredLevel = 21 }) and not available({ requiredMaxLevel = 19 }))
+assert(not available({ preQuestGroup = { -2, 999 } }) and available({ preQuestSingle = { 2, 999 } }))
+assert(not available({ exclusiveTo = { 2 } }) and not available({ breadcrumbForQuestId = 2 }))
+assert(not available({ parentQuest = 999 }))
+activeAPI[999] = true
+assert(available({ parentQuest = 999 }) and not available({ disabledByQuest = 999 }))
+assert(not available({ breadcrumbs = { 999 } }))
+skillData[164] = { rank = 100, maxRank = 150 }
+assert(available({ requiredSkill = { 164, 100 } }) and not available({ requiredSkill = { 164, 101 } }))
+assert(available({ requiredRanks = { { 164, 2 } } }) and not available({ requiredRanks = { { 164, 3 } } }))
+assert(not available({ requiredRanks = { { 164, -2 } } }))
+assert(available({ requiredSpecialization = 164 }))
+knownSpells[9788] = true
+assert(not available({ requiredSpecialization = 164 }) and available({ requiredSpecialization = 9788 }))
+assert(available({ requiredSpell = 9788 }) and not available({ requiredSpell = -9788 }))
+reputation[1] = { currentStanding = 3000 }
+assert(available({ requiredMinRep = { 1, 3000 } }) and not available({ requiredMaxRep = { 1, 3000 } }))
+
+-- Test the actual dynamic Options helpers without starting unrelated modules.
+local optionsSource = assert(io.open("Options.lua", "r")):read("*a")
+local rows = assert(optionsSource:match("(local function removableItemRow.-)\n%-%-%- Build the marked%-item"))
+local controls = assert(optionsSource:match("(local function hiddenQuestOptions.-)\nlocal essentialSearch"))
+local chunk = assert(loadstring(rows .. "\n" .. controls .. "\nreturn questModuleOptions(), hiddenQuestOptions"))
+setfenv(chunk, SlackHacks)
+local options, hiddenQuestOptions = chunk()
+assert(options.args.showAvailable.disabled() == false)
+local filterOptions = options.args.filters
+assert(filterOptions.type == "group" and filterOptions.inline, "Filters must render as an Options groupbox")
+for _, filter in ipairs(module.filters) do
+  local control = assert(filterOptions.args[filter.key], "Missing filter option: " .. filter.key)
+  local original = profile[filter.key]
+  control.set(nil, not original)
+  assert(profile[filter.key] == not original and control.get() == not original,
+    "Each filter must update its own shared map preference")
+  control.set(nil, original)
+end
+local enabled = profile.enabled
+profile.enabled = false
+assert(filterOptions.disabled())
+profile.enabled = enabled
+assert(not filterOptions.disabled())
+LibQuestieDB = nil
+assert(options.args.showAvailable.disabled())
+LibQuestieDB = lib
+module:HideQuest(1, "Alpha") -- Disabled module must ignore stale menu actions.
+assert(not next(SlackHacks.db.char.quests.hidden))
+SlackHacks.db.char.quests.hidden[1] = "Alpha"
+SlackHacks.db.char.quests.hidden[2] = "Beta"
+module:ToggleQuestHidden(2, "Beta")
+assert(SlackHacks.db.char.quests.hidden[2], "Disabled modules must ignore stale unhide gestures")
+local rows = hiddenQuestOptions()
+assert(rows["quest:1"].args.remove.name == "Unhide" and rows.clear.name == "Unhide All")
+rows["quest:1"].args.remove.func()
+assert(not SlackHacks.db.char.quests.hidden[1] and SlackHacks.db.char.quests.hidden[2] == "Beta")
+rows.clear.func()
+assert(not next(SlackHacks.db.char.quests.hidden))
+
+-- Validate the rendered options with the same AceConfig validator used in game.
+LibStub = nil
+for _, path in ipairs({
+  "Libs\\Ace3\\LibStub\\LibStub.lua",
+  "Libs\\Ace3\\CallbackHandler-1.0\\CallbackHandler-1.0.lua",
+  "Libs\\Ace3\\AceConfig-3.0\\AceConfigRegistry-3.0\\AceConfigRegistry-3.0.lua",
+}) do assert(loadfile(path:gsub("\\", package.config:sub(1, 1))))() end
+options.args.hiddenQuests.args = rows
+LibStub("AceConfigRegistry-3.0"):ValidateOptionsTable(options, "Quests")
+
+-- Stops observing while off, so stale accepts cannot hide abandoned quests on re-enable.
+module:SetEnabled(true)
+drain()
+local menuFilters = {}
+menuCallback(nil, {
+  --- Accept the map menu divider.
+  CreateDivider = function() end,
+  --- Accept the quest filter section title.
+  ---@param _ table Menu description.
+  ---@param name string Section title.
+  CreateTitle = function(_, name) end,
+  --- Capture native filter bindings.
+  ---@param _ table Menu description.
+  ---@param name string Checkbox label.
+  ---@param get function Selection getter.
+  ---@param set function Toggle action.
+  ---@return table checkbox
+  CreateCheckbox = function(_, name, get, set)
+    local checkbox = { get = get, set = set }
+    --- Capture whether the native checkbox is enabled.
+    ---@param value boolean Enabled state.
+    function checkbox:SetEnabled(value) self.enabled = value end
+    menuFilters[name] = checkbox
+    return checkbox
+  end,
+})
+filterOptions.args.showNormal.set(nil, false)
+assert(not menuFilters["Normal Quest Start"].get(), "Options changes must appear in the map menu")
+menuFilters["Normal Quest Start"].set()
+assert(filterOptions.args.showNormal.get(), "Map-menu changes must appear in Options")
+options.args.showHidden.set(nil, false)
+assert(not menuFilters["Show Hidden Quests"].get())
+menuFilters["Show Hidden Quests"].set()
+assert(options.args.showHidden.get(), "The map's hidden-pin override must share the Options preference")
+drain()
+module:OnQuestStateChanged("QUEST_ACCEPTED", 12, 1)
+drain()
+assert(not visibleIDs()[1])
+module:SetOption("showAvailable", false)
+activeAPI[1] = nil
+module:SetOption("showAvailable", true)
+drain()
+assert(visibleIDs()[1])
+module:SetEnabled(false)
+
+-- A malformed provider must fail visibly, detach, and cancel all work.
+local indexQuest = upvalue(module.StartIndex, "indexQuest")
+for index = 1, math.huge do
+  local name = debug.getupvalue(indexQuest, index)
+  if not name then break end
+  if name == "records" then debug.setupvalue(indexQuest, index, nil); break end
+end
+local getAll = lib.Quest.GetAll
+--- Simulate a database read failure.
+lib.Quest.GetAll = function() return nil end
+module:SetEnabled(true)
+drain()
+assert(module.error and #notices > 0 and not map.provider and not next(module.events) and not next(map.pins))
+lib.Quest.GetAll = getAll
+module:SetEnabled(true)
+drain()
+assert(not module.error and map.provider and visibleIDs()[1], "Re-enabling must recover after the provider is fixed")
+module:SetEnabled(false)
+
+print("quests: eligibility, filters, hidden-list options, lifecycle, waypoint rollback, and budgeted refresh passed")

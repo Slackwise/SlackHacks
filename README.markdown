@@ -45,6 +45,35 @@ Unknown strength is not treated as missing or low quality. Augment Rune and Vant
 off by default. Details about checks that could not be completed are printed only to your chat, even when reports
 go to the group. The window hides and all checks pause in combat; a previously open window reopens afterwards.
 
+## Quests (WoW Forever)
+
+In the separate **Quests** menu immediately below **Dialog**, enable **Quests Module** and **Show Available Quests on Map**.
+Install and enable the optional **QuestieDB** addon (Forever flavor, contract 5 or compatible); Questie itself
+is not required. Pins appear only on zone/dungeon maps, never world or continent maps, and AQ war-effort
+pins are excluded. Disable the other addons' quest-start pins to avoid duplicate markers.
+
+Use the **Filters** groupbox in Quests Options or the native map's **Map Filter** menu for quest categories,
+unexplored areas, and click-to-track. Both controls share the same saved settings.
+Pin tooltips show difficulty-colored quest titles and types, repeatable and breadcrumb notes, the quest giver,
+and the number of possible spawn locations. Hold **Shift** for instance, level and
+profession/reputation requirements, objective text, available rewards, and breadcrumb/next-chain details.
+The native tooltip uses a green starter heading, aligned quest/reward columns, indented details,
+and a separated gray action footer with Alt-click last.
+Database XP and reputation are labeled as base rewards, without character-specific bonuses.
+Children's Week quests are recognized by explicit quest IDs even when their database category is an ordinary
+zone. Known holidays require an active native calendar window; gossip availability is only a fallback for
+generic Seasonal quests.
+Scourge Invasion event quests are excluded under Questie's inactive-event policy for Forever;
+ordinary Naxxramas quests are not excluded by this policy.
+**Alt-Click Pins to Hide or Unhide Quests** is enabled by default and toggles visibility for the current
+character; shared pins offer separate Hide/Unhide actions. **Show Hidden Quests**, in Options and the map's
+**Map Filter** menu, temporarily displays hidden quests so you can Alt-click to unhide them without bypassing
+eligibility/category filters. The **Hidden Quests** list has individual **Unhide** buttons
+and **Unhide All**. Disabling this module removes its pins, events, pending work, and owned waypoint changes.
+The database index is built in short, cancellable slices on first map use; subsequent updates inspect only
+the viewed zone and do no polling. Dense starter spawns use Questie's spacing and a maximum of 30 markers
+per quest per zone. Only quest starts are displayed, not objectives, active quests, or turn-in locations.
+
 ## Build and release configuration
 
 Shared, non-secret build and release defaults live in

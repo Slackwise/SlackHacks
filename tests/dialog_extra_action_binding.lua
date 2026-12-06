@@ -171,15 +171,28 @@ local supported = true
 ---@return boolean
 function module:IsQuestItemButtonSupported() return supported end
 SlackHacks.Self.RaidStatus = { categories = {} }
+SlackHacks.Self.Quests = { filters = {} }
 assert(loadfile("Options.lua"))()
 local args = SlackHacks.options.args.dialog.args
 assert(SlackHacks.options.args.dialog.name == "Dialog" and SlackHacks.options.args.quest == nil)
+local quests = SlackHacks.options.args.quests
+assert(quests and quests.name == "Quests" and args.quests == nil)
+local nextGroup
+for _, group in pairs(SlackHacks.options.args) do
+  if group.type == "group" and group.order > SlackHacks.options.args.dialog.order
+    and (not nextGroup or group.order < nextGroup.order) then
+    nextGroup = group
+  end
+end
+assert(nextGroup == quests, "Quests must appear immediately below Dialog in the sidebar")
+assert(not quests.hidden())
 local mythic = args.autoClickGroup.args.autoClickFirstOptionMythicOnly
 local services = args.autoClickGroup.args.autoClickFirstOptionServicesOnly
 assert(services.name == "Only when interacting with Service NPC")
 assert(services.desc == "Automatically accept-open vendors, the bank, flight paths, and other pointless dialogs automatically.")
 assert(services.order > mythic.order and mythic.hidden() and services.hidden == nil)
 retail, forever = true, false
+assert(quests.hidden())
 assert(not mythic.hidden() and services.hidden == nil)
 assert(services.disabled())
 SlackHacks.db.profile.dialog.autoClickFirstOption = true

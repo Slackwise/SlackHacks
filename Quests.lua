@@ -1,0 +1,1204 @@
+setfenv(1, _G.SlackHacks)
+
+local module = Self:NewModule("Quests", "AceEvent-3.0")
+Self.Quests = module
+
+local PIN_TEMPLATE = "SlackHacksQuestPinTemplate"
+local BATCH_SIZE, BUDGET_MS = 24, 2
+local SPAWN_DISTANCE, PINS_PER_QUEST_ZONE = 28, 30
+local PROFESSION_RANK_CAPS = { 75, 150, 225, 300, 375, 450, 525, 600 }
+local provider, library, zones
+local records, byMap, spawnCache
+local starterNames = { Npc = {}, Object = {}, Item = {} }
+local completed, accepted, removed = {}, {}, {}
+local completedLookup
+local pins = {}
+local offered = {}
+local holidayCache, holidayStamp
+local queue = Scheduler:New()
+local sliceStart, sliceItems
+
+module.filters = {
+  { key = "showUnexplored", name = "Quests in Unexplored Areas" },
+  { key = "showNormal", name = "Normal Quest Start" },
+  { key = "showClass", name = "Class Quest" },
+  { key = "showDungeon", name = "Dungeon / Raid Quest" },
+  { key = "showPvP", name = "PvP Quest" },
+  { key = "showProfession", name = "Profession Quest" },
+  { key = "showItemStart", name = "Item Drop Quest" },
+  { key = "showSeasonal", name = "Seasonal / Holiday Quest" },
+  { key = "showRepeatable", name = "Repeatable Quest" },
+  { key = "showBooks", name = "Collectible Book Quest" },
+  { key = "enablePinTracking", name = "Click Pins to Track Quest Starts" },
+}
+
+-- QuestieDB's baked data has no book-category field or objective text. These are
+-- Forever library pickup IDs, not the four library reward/turn-in quests.
+local bookIDs = {
+  78124, 78127, 78142, 78143, 78145, 78146, 78147, 78148, 78149,
+  79091, 79092, 79093, 79094, 79095, 79096, 79097, 79535,
+  79947, 79948, 79949, 79950, 79951, 79952, 79953,
+  81947, 81949, 81951, 81952, 81953, 81954, 81955, 81956,
+  84395, 84396, 84397, 84398, 84399, 84400, 84401, 84402,
+}
+local books = {}
+for _, id in ipairs(bookIDs) do books[id] = true end
+
+-- Donation IDs with generic sort keys must be excluded individually: broad
+-- numeric ranges would also suppress unrelated holiday and dungeon quests.
+local aqIDs = {
+  8492, 8493, 8494, 8495, 8499, 8500, 8503, 8504, 8505, 8506, 8509, 8510, 8511, 8512,
+  8513, 8514, 8515, 8516, 8517, 8518, 8520, 8521, 8522, 8523, 8524, 8525, 8526, 8527,
+  8528, 8529, 8532, 8533, 8542, 8543, 8545, 8546, 8549, 8550, 8580, 8581, 8582, 8583,
+  8588, 8589, 8590, 8591, 8600, 8601, 8604, 8605, 8607, 8608, 8609, 8610, 8611, 8612,
+  8613, 8614, 8615, 8616, 8743, 8792, 8793, 8794, 8795, 8796, 8797, 8811, 8812, 8813,
+  8814, 8815, 8816, 8817, 8818, 8819, 8820, 8821, 8822, 8823, 8824, 8825, 8826,
+  8830, 8831, 8832, 8833, 8834, 8835, 8836, 8837, 8838, 8839, 8840, 8841, 8842,
+  8843, 8844, 8845, 8846, 8847, 8848, 8849, 8850, 8851, 8852, 8853, 8854, 8855, 10500, 10501,
+}
+local aq = {}
+for _, id in ipairs(aqIDs) do aq[id] = true end
+
+-- Follow Questie's inactive Scourge Invasion policy on Forever. Exact event
+-- membership avoids suppressing ordinary Naxxramas quests or nearby quest IDs.
+local invasionQuests = {
+  [9085] = true, [9094] = true, [9153] = true, [9154] = true,
+  [9260] = true, [9261] = true, [9262] = true, [9263] = true, [9264] = true, [9265] = true,
+  [9292] = true, [9295] = true, [9299] = true, [9300] = true, [9301] = true,
+  [9302] = true, [9304] = true, [9310] = true, [9317] = true, [9318] = true,
+  [9320] = true, [9321] = true, [9333] = true, [9334] = true, [9335] = true,
+  [9336] = true, [9337] = true, [9341] = true, [9343] = true,
+}
+
+-- Questie identifies these Forever Children's Week quests explicitly because
+-- some are filed under ordinary zones rather than a holiday sort.
+local childrensWeekQuests = {
+  [171] = true, [172] = true, [558] = true, [910] = true, [911] = true,
+  [915] = true, [925] = true, [1468] = true, [1479] = true, [1558] = true,
+  [1687] = true, [1800] = true, [4822] = true, [5502] = true,
+}
+
+-- Native calendar artwork identifies holidays independently of localized titles.
+local holidayIcons = {
+  [235439] = "BREWFEST", [235440] = "BREWFEST", [235441] = "BREWFEST", [235442] = "BREWFEST",
+  [235443] = "CHILDRENS_WEEK", [235444] = "CHILDRENS_WEEK", [235445] = "CHILDRENS_WEEK",
+  [235446] = "DARKMOON_FAIRE", [235447] = "DARKMOON_FAIRE", [235448] = "DARKMOON_FAIRE",
+  [235449] = "DARKMOON_FAIRE", [235450] = "DARKMOON_FAIRE", [235451] = "DARKMOON_FAIRE",
+  [235452] = "DARKMOON_FAIRE", [235453] = "DARKMOON_FAIRE", [235454] = "DARKMOON_FAIRE", [235455] = "DARKMOON_FAIRE",
+  [235460] = "HALLOWS_END", [235461] = "HALLOWS_END", [235462] = "HALLOWS_END",
+  [235463] = "HARVEST_FESTIVAL", [235464] = "HARVEST_FESTIVAL", [235465] = "HARVEST_FESTIVAL",
+  [235466] = "LOVE_IS_IN_THE_AIR", [235467] = "LOVE_IS_IN_THE_AIR", [235468] = "LOVE_IS_IN_THE_AIR",
+  [235469] = "LUNAR_FESTIVAL", [235470] = "LUNAR_FESTIVAL", [235471] = "LUNAR_FESTIVAL",
+  [235472] = "MIDSUMMER", [235473] = "MIDSUMMER", [235474] = "MIDSUMMER",
+  [235475] = "NOBLEGARDEN", [235476] = "NOBLEGARDEN", [235477] = "NOBLEGARDEN",
+  [235482] = "WINTER_VEIL", [235483] = "WINTER_VEIL", [235484] = "WINTER_VEIL", [235485] = "WINTER_VEIL",
+  [307364] = "DAY_OF_THE_DEAD", [307365] = "DAY_OF_THE_DEAD",
+  [840588] = "DAY_OF_THE_DEAD", [840589] = "DAY_OF_THE_DEAD",
+}
+
+local fields = {
+  "name", "startedBy", "requiredLevel", "questLevel", "requiredMaxLevel",
+  "requiredRaces", "requiredClasses", "preQuestSingle", "preQuestGroup",
+  "exclusiveTo", "parentQuest", "nextQuestInChain", "breadcrumbForQuestId",
+  "breadcrumbs", "availableUntilCompleted", "availableStartingWith", "disabledByQuest",
+  "requiredSkill", "requiredMinRep", "requiredMaxRep", "requiredSpell",
+  "requiredSpecialization", "requiredRanks", "zoneOrSort", "questFlags", "specialFlags",
+  "objectivesText", "reputationReward",
+}
+
+--- Return the current profile's pin preferences.
+---@return table settings
+local function settings()
+  return db.profile.quests
+end
+
+--- Notify AceConfig after changing the character's hidden list or dependency status.
+local function notifyOptions()
+  LibStub("AceConfigRegistry-3.0"):NotifyChange("SlackHacks")
+end
+
+--- Drop event overrides when observation stops; quest changes can occur while disabled.
+local function resetSession()
+  wipe(completed)
+  wipe(accepted)
+  wipe(removed)
+  wipe(offered)
+  completedLookup = nil
+end
+
+--- Test a flag without truncating Forever's race masks to 32 bits.
+---@param mask number Bitmask.
+---@param flag number Single bit.
+---@return boolean present
+local function hasBit(mask, flag)
+  return flag > 0 and math.floor(mask / flag) % 2 == 1
+end
+
+--- Yield both large quest passes and unusually dense individual spawn lists.
+local function checkpoint()
+  sliceItems = sliceItems + 1
+  if sliceItems >= BATCH_SIZE or debugprofilestop() - sliceStart >= BUDGET_MS then
+    coroutine.yield()
+  end
+end
+
+--- Decode QuestieDB's public support tables, which may be serialized Lua tables.
+---@param value table|string Support value.
+---@return table decoded
+local function supportTable(value)
+  if type(value) == "table" then return value end
+  assert(type(value) == "string", "QuestieDB is missing Forever zone mappings.")
+  local chunk, message = loadstring(value)
+  assert(chunk, message)
+  local result = chunk()
+  assert(type(result) == "table", "QuestieDB returned invalid Forever zone mappings.")
+  return result
+end
+
+--- Compare server calendar times without local timezone conversions.
+---@param value table Native CalendarTime.
+---@return number stamp Monotonic calendar-minute key.
+local function calendarStamp(value)
+  return ((((value.year * 12 + value.month) * 32 + value.monthDay) * 24 + value.hour) * 60 + value.minute)
+end
+
+--- Read today's active native holidays without changing the calendar's viewed month.
+---@return table active Quest-sort IDs for active holidays.
+local function activeHolidays()
+  local current = C_DateAndTime.GetCurrentCalendarTime()
+  local stamp = calendarStamp(current)
+  if holidayCache and holidayStamp == stamp then return holidayCache end
+  holidayCache, holidayStamp = {}, stamp
+  local viewed = C_Calendar.GetMonthInfo(0)
+  local offset = (current.year - viewed.year) * 12 + current.month - viewed.month
+  for index = 1, C_Calendar.GetNumDayEvents(offset, current.monthDay) do
+    local event = C_Calendar.GetDayEvent(offset, current.monthDay, index)
+    if event and event.calendarType == "HOLIDAY" then
+      local holiday = C_Calendar.GetHolidayInfo(offset, current.monthDay, index)
+      local sort = holiday and holidayIcons[holiday.texture]
+      if sort and holiday.startTime and holiday.endTime
+        and stamp >= calendarStamp(holiday.startTime) and stamp < calendarStamp(holiday.endTime) then
+        holidayCache[library.Enum.sortKeys[sort]] = true
+      end
+    end
+    checkpoint()
+  end
+  return holidayCache
+end
+
+--- Explain why the optional database cannot currently be used.
+---@return string|nil reason Nil when supported.
+function module:GetUnavailableReason()
+  if not isForever() then return "Quest pins are only supported on WoW Forever." end
+  local lib = _G.LibQuestieDB
+  if not lib then return "Install and enable the QuestieDB addon to display available quests on the map." end
+  if not lib.RequireContract then return "Update QuestieDB: contract version 5 is required." end
+  local ok, message = lib.RequireContract(5)
+  if not ok then return message or "QuestieDB has an incompatible contract version." end
+  if not lib.flavor or lib.flavor.name ~= "Forever" then return "Install QuestieDB's Forever version." end
+  return self.error
+end
+
+--- Resolve a spawn's area to its display map, honoring explicit suppression overrides.
+---@param area number Area ID.
+---@return number|nil mapID
+local function areaMap(area)
+  if zones.resolved[area] ~= nil then return zones.resolved[area] or nil end
+  local original = area
+  local seen = {}
+  while area and area > 0 and not seen[area] do
+    seen[area] = true
+    local mapID = zones.mapOverride[area]
+    if mapID == nil then mapID = zones.maps[area] end
+    if mapID ~= nil then
+      zones.resolved[original] = mapID > 0 and mapID or false
+      return zones.resolved[original] or nil
+    end
+    local parent = zones.parentOverride[area]
+    if parent == nil then parent = zones.parents[area] end
+    area = parent
+  end
+  zones.resolved[original] = false
+end
+
+--- Apply Questie's starter-spacing defaults, bounding native frames in dense drop areas.
+---@param points table Already indexed points for this quest and zone.
+---@param x number X percentage.
+---@param y number Y percentage.
+---@return boolean separated
+local function separatedSpawn(points, x, y)
+  if #points >= PINS_PER_QUEST_ZONE then return false end
+  for _, point in ipairs(points) do
+    -- Standard zone art is 3:2; compare percent coordinates in the same aspect.
+    local dx, dy = (point.x * 100 - x) * 1.5, point.y * 100 - y
+    if dx * dx + dy * dy < SPAWN_DISTANCE * SPAWN_DISTANCE then return false end
+  end
+  return true
+end
+
+--- Return a cached NPC/object spawn table; never poll live NPC positions.
+---@param kind string "Npc" or "Object".
+---@param id number Entity ID.
+---@return table spawns
+local function entitySpawns(kind, id)
+  local cache = spawnCache[kind]
+  if not cache[id] then cache[id] = library[kind].spawns(id) or {} end
+  return cache[id]
+end
+
+--- Add valid, phase-appropriate points to the quest's per-zone index.
+---@param record table Quest record.
+---@param spawns table Area-keyed spawn lists.
+---@param seen table Coordinate deduplication set.
+local function indexSpawns(record, spawns, seen)
+  for area, points in pairs(spawns) do
+    local mapID = areaMap(area)
+    if mapID and zones.mapInfo[mapID] == nil then zones.mapInfo[mapID] = C_Map.GetMapInfo(mapID) or false end
+    local info = mapID and zones.mapInfo[mapID]
+    local dungeon = zones.dungeonAreas[area]
+    if dungeon then record.categories.showDungeon = true end
+    for _, point in ipairs(points) do
+      local x, y = point[1], point[2]
+      -- QuestieDB marks some unphased spawns as UNKNOWN rather than omitting the phase.
+      if not point[3] or point[3] == 0 or point[3] == 1 or point[3] == library.Enum.phases.UNKNOWN then
+        -- Questie uses (-1,-1) to locate an indoor starter at its dungeon
+        -- entrance when no floor position is known. Do not discard that start.
+        if x == -1 and y == -1 and dungeon then
+          for _, entrance in ipairs(dungeon[4]) do
+            indexSpawns(record, { [entrance[1]] = { { entrance[2], entrance[3] } } }, seen)
+          end
+        elseif info and info.mapType ~= Enum.UIMapType.World and info.mapType ~= Enum.UIMapType.Continent
+          and info.mapType ~= Enum.UIMapType.Cosmic and x >= 0 and x <= 100 and y >= 0 and y <= 100 then
+          local key = ("%d:%.6f:%.6f"):format(mapID, x, y)
+          if not seen[key] then
+            seen[key] = true
+            local entry = byMap[mapID]
+            if not entry then entry = {}; byMap[mapID] = entry end
+            local questPoints = entry[record.id]
+            if not questPoints then questPoints = {}; entry[record.id] = questPoints end
+            questPoints.spawnCount = (questPoints.spawnCount or 0) + 1
+            if separatedSpawn(questPoints, x, y) then
+              questPoints[#questPoints + 1] = { x = x / 100, y = y / 100, key = key }
+            end
+          end
+        end
+      end
+      checkpoint()
+    end
+  end
+end
+
+--- Read one quest and its starters once, using the database's composed Forever coordinates.
+---@param id number Quest ID.
+local function indexQuest(id)
+  local values = library.Quest.GetAll(id, fields)
+  assert(values, "QuestieDB could not read quest " .. tostring(id))
+  local record = { id = id }
+  for index, field in ipairs(fields) do record[field] = values[index] end
+  records[id] = record
+  local sorts, flags = library.Enum.sortKeys, library.Enum.questFlags
+  if record.zoneOrSort == sorts.AHN_QIRAJ_WAR or aq[id] or invasionQuests[id]
+    or (flags.AUTO_REWARDED and hasBit(record.questFlags, flags.AUTO_REWARDED)) then
+    record.excluded = true
+    return
+  end
+  local starters, seen = record.startedBy, {}
+  record.categories = {}
+  local categories = record.categories
+  categories.showBooks = books[id] or nil
+  categories.showClass = record.requiredClasses > 0 or nil
+  categories.showProfession = (record.requiredSkill and record.requiredSkill[1] > 0) or nil
+  categories.showItemStart = starters[3] and #starters[3] > 0 or nil
+  categories.showPvP = record.zoneOrSort == sorts.BATTLEGROUNDS or nil
+  categories.showRepeatable = hasBit(record.specialFlags, library.Enum.specialFlags.REPEATABLE)
+    or hasBit(record.questFlags, flags.DAILY) or hasBit(record.questFlags, flags.WEEKLY)
+    or hasBit(record.questFlags, flags.MONTHLY) or nil
+  categories.showDungeon = hasBit(record.questFlags, flags.RAID)
+    or zones.dungeonAreas[record.zoneOrSort] ~= nil or nil
+  local tag = C_QuestLog.GetQuestTagInfo(id)
+  if tag then
+    categories.showDungeon = categories.showDungeon or tag.tagID == 81 or tag.tagID == 62
+      or tag.tagID == 85 or tag.tagID == 88 or tag.tagID == 89 or nil
+    categories.showPvP = categories.showPvP or tag.tagID == 41 or nil
+    categories.showClass = categories.showClass or tag.tagID == 21 or nil
+  end
+  for _, name in ipairs({ "WINTER_VEIL", "HARVEST_FESTIVAL", "CHILDRENS_WEEK", "LOVE_IS_IN_THE_AIR",
+    "PILGRIMS_BOUNTY", "NOBLEGARDEN", "BREWFEST", "MIDSUMMER", "LUNAR_FESTIVAL",
+    "DARKMOON_FAIRE", "DAY_OF_THE_DEAD", "SEASONAL", "HALLOWS_END" }) do
+    if record.zoneOrSort == sorts[name] then record.holidaySort = sorts[name]; break end
+  end
+  if childrensWeekQuests[id] then record.holidaySort = sorts.CHILDRENS_WEEK end
+  if record.holidaySort then categories.showSeasonal = true end
+  if not next(categories) then categories.showNormal = true end
+  for kindIndex, kind in ipairs({ "Npc", "Object" }) do
+    for _, starterID in ipairs(starters[kindIndex] or {}) do
+      local friendly = kind == "Npc" and library.Npc.friendlyToFaction(starterID)
+      local faction = UnitFactionGroup("player")
+      if not (friendly == "A" and faction == "Horde") and not (friendly == "H" and faction == "Alliance") then
+        indexSpawns(record, entitySpawns(kind, starterID), seen)
+      end
+      checkpoint()
+    end
+  end
+  for _, itemID in ipairs(starters[3] or {}) do
+    for _, dropKind in ipairs({ { "Npc", "npcDrops" }, { "Object", "objectDrops" } }) do
+      for _, sourceID in ipairs(library.Item[dropKind[2]](itemID) or {}) do
+        indexSpawns(record, entitySpawns(dropKind[1], sourceID), seen)
+        checkpoint()
+      end
+    end
+    -- Books are their own pickup category. The other primary filters follow the
+    -- same precedence as Forever Quest Pins; repeatable/seasonal are extra gates.
+    if categories.showBooks then
+      record.categories = { showBooks = true }
+    else
+      local primary
+      for _, key in ipairs({ "showDungeon", "showPvP", "showClass", "showProfession", "showItemStart" }) do
+        if categories[key] then primary = key; break end
+      end
+      if not primary and not categories.showRepeatable and not categories.showSeasonal then primary = "showNormal" end
+      record.categories = {}
+      if primary then record.categories[primary] = true end
+      if categories.showRepeatable then record.categories.showRepeatable = true end
+      if categories.showSeasonal then record.categories.showSeasonal = true end
+    end
+  end
+end
+
+--- Return completion with immediate event overrides for Forever's lagging quest APIs.
+---@param id number Quest ID.
+---@return boolean complete
+local function isComplete(id)
+  if completed[id] then return true end
+  if not completedLookup then
+    local ids = C_QuestLog.GetAllCompletedQuestIDs()
+    if ids then
+      local lookup, canYield = {}, coroutine.running() ~= nil
+      for _, questID in ipairs(ids) do
+        lookup[questID] = true
+        if canYield then checkpoint() end
+      end
+      -- Publish only a complete lookup; closing the map can cancel this pass.
+      completedLookup = lookup
+    end
+  end
+  if completedLookup then return completedLookup[id] == true end
+  return C_QuestLog.IsQuestFlaggedCompleted(id)
+end
+
+--- Return current quest-log membership without resurrecting an abandoned quest.
+---@param id number Quest ID.
+---@return boolean active
+local function isActive(id)
+  if removed[id] then return false end
+  return accepted[id] or C_QuestLog.IsOnQuest(id)
+end
+
+--- Test whether any referenced quest is active or completed.
+---@param ids table|nil Quest IDs.
+---@return boolean blocked
+local function anyTaken(ids)
+  for _, id in ipairs(ids or {}) do
+    if isComplete(id) or isActive(id) then return true end
+  end
+  return false
+end
+
+--- Read a skill directly by ID without expanding headers or scanning unrelated skills.
+---@param player table Per-pass player cache.
+---@param id number Skill ID.
+---@return table|nil info Native skill data.
+local function playerSkill(player, id)
+  if player.skills[id] == nil then player.skills[id] = C_SkillInfo.GetSkillLineInfoByID(id) or false end
+  return player.skills[id] or nil
+end
+
+--- Verify alternative profession-rank gates from the native learned skill cap.
+---@param ranks table Required profession/rank pairs.
+---@param player table Per-pass player cache.
+---@return boolean satisfied
+local function rankRequirements(ranks, player)
+  local positive, positiveSatisfied = false, false
+  for _, requirement in ipairs(ranks) do
+    local info = playerSkill(player, requirement[1])
+    local rank = requirement[2]
+    local cap = PROFESSION_RANK_CAPS[math.abs(rank)]
+    assert(cap, "Unsupported quest profession rank: " .. tostring(rank))
+    if rank < 0 then
+      if info and info.maxRank == cap then return false end
+    else
+      positive = true
+      if info and info.maxRank >= cap then positiveSatisfied = true end
+    end
+  end
+  return not positive or positiveSatisfied
+end
+
+--- Verify specialization spells, including profession IDs meaning "not specialized yet".
+---@param id number Profession or specialization ID.
+---@param player table Per-pass player cache.
+---@return boolean satisfied
+local function specializationRequirement(id, player)
+  local enums = library.Enum
+  for name, professionID in pairs(enums.professionKeys) do
+    if id == professionID then
+      if not playerSkill(player, id) then return false end
+      for specialization, spellID in pairs(enums.specializationKeys) do
+        if specialization:sub(1, #name + 1) == name .. "_" and C_SpellBook.IsSpellKnown(spellID) then
+          return false
+        end
+      end
+      return true
+    end
+  end
+  return C_SpellBook.IsSpellKnown(id)
+end
+
+--- Evaluate current eligibility using Questie's prerequisite semantics and native player APIs.
+---@param record table Indexed quest.
+---@param player table Snapshot of level, race/class masks, and skills.
+---@return boolean available
+local function eligible(record, player)
+  local id = record.id
+  if record.excluded or isComplete(id) or isActive(id) then return false end
+  if record.categories and record.categories.showSeasonal then
+    local holiday = record.holidaySort or record.zoneOrSort
+    -- Gossip can establish availability for an unnamed seasonal event, but
+    -- must not bypass the calendar window of a known holiday.
+    if not player.holidays[holiday]
+      and not (holiday == library.Enum.sortKeys.SEASONAL and offered[id]) then return false end
+  end
+  if player.level < record.requiredLevel or (record.requiredMaxLevel > 0
+    and player.level > record.requiredMaxLevel) then return false end
+  if record.requiredRaces > 0 and not hasBit(record.requiredRaces, player.race) then return false end
+  if record.requiredClasses > 0 and not hasBit(record.requiredClasses, player.class) then return false end
+  local single = record.preQuestSingle
+  if single and #single > 0 then
+    local satisfied = record.availableStartingWith > 0
+      and (isActive(record.availableStartingWith) or isComplete(record.availableStartingWith))
+    for _, prerequisite in ipairs(single) do
+      if isComplete(prerequisite) then satisfied = true; break end
+    end
+    if not satisfied then return false end
+  else
+    for _, prerequisite in ipairs(record.preQuestGroup or {}) do
+      local satisfied = isComplete(math.abs(prerequisite))
+      -- Positive group prerequisites can be replaced by a completed exclusive alternative.
+      if not satisfied and prerequisite > 0 then
+        local alternatives = records[prerequisite] and records[prerequisite].exclusiveTo
+        for _, alternative in ipairs(alternatives or {}) do
+          if isComplete(alternative) then satisfied = true; break end
+        end
+      end
+      if not satisfied then return false end
+    end
+  end
+  if anyTaken(record.exclusiveTo) then return false end
+  if record.parentQuest > 0 and not isActive(record.parentQuest) then return false end
+  if record.nextQuestInChain > 0 and anyTaken({ record.nextQuestInChain }) then return false end
+  if record.breadcrumbForQuestId > 0 and anyTaken({ record.breadcrumbForQuestId }) then return false end
+  for _, breadcrumb in ipairs(record.breadcrumbs or {}) do
+    if isActive(breadcrumb) then return false end
+  end
+  if record.disabledByQuest > 0 and isActive(record.disabledByQuest) then return false end
+  if record.availableUntilCompleted > 0 and isComplete(record.availableUntilCompleted) then return false end
+  if record.availableStartingWith > 0 and not anyTaken({ record.availableStartingWith }) then return false end
+  local skill = record.requiredSkill
+  if skill and skill[1] > 0 then
+    local info = playerSkill(player, skill[1])
+    if not info or info.rank < skill[2] then return false end
+  end
+  for _, requirement in ipairs({ { record.requiredMinRep, true }, { record.requiredMaxRep, false } }) do
+    local rep = requirement[1]
+    if rep and rep[1] > 0 then
+      local faction = C_Reputation.GetFactionDataByID(rep[1])
+      if not faction then return false end
+      if requirement[2] and faction.currentStanding < rep[2] then return false end
+      if not requirement[2] and faction.currentStanding >= rep[2] then return false end
+    end
+  end
+  local spell = record.requiredSpell
+  if spell ~= 0 then
+    local known = C_SpellBook.IsSpellKnown(math.abs(spell))
+    if (spell > 0 and not known) or (spell < 0 and known) then return false end
+  end
+  if record.requiredSpecialization > 0 and not specializationRequirement(record.requiredSpecialization, player) then
+    return false
+  end
+  if record.requiredRanks and not rankRequirements(record.requiredRanks, player) then return false end
+  return true
+end
+
+--- Check category and character-hidden filters without relaxing quest eligibility.
+---@param record table Indexed quest.
+---@return boolean visible
+local function passesFilters(record)
+  local s = settings()
+  if db.char.quests.hidden[record.id] and not s.showHidden then return false end
+  for key in pairs(record.categories) do
+    if not s[key] then return false end
+  end
+  return true
+end
+
+--- Remove only this provider's pins, leaving all native and other-addon pins intact.
+function module:ClearPins()
+  if provider and provider:GetMap() then provider:GetMap():RemoveAllPinsByTemplate(PIN_TEMPLATE) end
+  wipe(pins)
+  self.displayMapID = nil
+end
+
+--- Stop pending work, discarding an incomplete index but retaining a finished one.
+function module:CancelWork()
+  queue:CancelAll()
+  self.refreshJob = nil
+  if self.indexing then
+    self.indexing = false
+    records, byMap, spawnCache = nil, nil, nil
+  end
+end
+
+--- Run a cancellable coroutine in budgeted Scheduler slices and expose errors explicitly.
+---@param work function Coroutine body.
+---@param done function Completion callback.
+---@return table job Scheduler handle.
+local function scheduleWork(work, done)
+  local thread = coroutine.create(work)
+  --- Resume one bounded slice; coroutine failures must not publish partial pins.
+  local function run()
+    sliceStart, sliceItems = debugprofilestop(), 0
+    local ok, message = coroutine.resume(thread)
+    if not ok then
+      module.error = "Quest pins could not be built: " .. tostring(message)
+      module:ClearPins()
+      module:CancelWork()
+      prn(module.error)
+      module:Refresh()
+      notifyOptions()
+      return
+    end
+    if coroutine.status(thread) ~= "dead" then return "continue" end
+    done()
+  end
+  -- The module coalesces requests itself. A keyed job would absorb a follow-up
+  -- enqueued by done() before the Scheduler has released the finishing job's key.
+  return queue:Enqueue(run, { initialDelay = 0.01 })
+end
+
+--- Build the static per-zone index on first use, never on frequent quest-log updates.
+function module:StartIndex()
+  library = _G.LibQuestieDB
+  self.indexing = true
+  --- Decode each quest once, yielding inside dense spawn lists as well as between quests.
+  local function build()
+    local support = library.Support.Get("ZoneDB")
+    assert(support and support.private, "QuestieDB is missing Forever zone data.")
+    support = support.private
+    zones = {
+      maps = supportTable(support.areaIdToUiMapId),
+      mapOverride = supportTable(support.areaIdToUiMapIdOverride),
+      parents = supportTable(support.subZoneToParentZone),
+      parentOverride = supportTable(support.subZoneToParentZoneOverride),
+      dungeons = support.dungeons,
+      resolved = {},
+      mapInfo = {},
+    }
+    assert(type(zones.dungeons) == "table", "QuestieDB is missing dungeon data.")
+    zones.dungeonAreas = {}
+    for area, dungeon in pairs(zones.dungeons) do
+      zones.dungeonAreas[area] = dungeon
+      for _, alias in ipairs(dungeon[2] or {}) do zones.dungeonAreas[alias] = dungeon end
+      checkpoint()
+    end
+    records, byMap, spawnCache = {}, {}, { Npc = {}, Object = {} }
+    starterNames = { Npc = {}, Object = {}, Item = {} }
+    local xpSupport = library.Support.Get("QuestXP")
+    module.baseXP = xpSupport and xpSupport.db
+    for _, id in ipairs(library.Quest.GetAllIds()) do indexQuest(id); checkpoint() end
+  end
+  --- Release temporary entity copies and draw the latest requested zone.
+  local function done()
+    module.indexing = false
+    spawnCache = nil
+    module:RequestRefresh()
+  end
+  scheduleWork(build, done)
+end
+
+--- Reconcile pins for the viewed zone; aggregate colocated quests into one native pin.
+---@param map table Owning map.
+---@param mapID number Displayed map.
+local function drawZone(map, mapID)
+  local _, _, raceID = UnitRace("player")
+  local _, _, classID = UnitClass("player")
+  local raceMask = library.Enum.raceMaskById[raceID]
+  assert(raceMask, "QuestieDB does not recognize this character's race.")
+  local player = { level = UnitLevel("player"), race = raceMask, class = 2 ^ (classID - 1),
+    skills = {}, holidays = activeHolidays() }
+  local groups = {}
+  for id, points in pairs(byMap[mapID] or {}) do
+    local record = records[id]
+    if passesFilters(record) and eligible(record, player) then
+      for _, point in ipairs(points) do
+        local exploredAreas = not settings().showUnexplored
+          and C_MapExplorationInfo.GetExploredAreaIDsAtPosition(mapID, CreateVector2D(point.x, point.y))
+        local explored = settings().showUnexplored or (exploredAreas and #exploredAreas > 0)
+        if explored then
+          local group = groups[point.key]
+          if not group then
+            group = { x = point.x, y = point.y, quests = {} }
+            groups[point.key] = group
+          end
+          group.quests[#group.quests + 1] = record
+        end
+        checkpoint()
+      end
+    end
+    checkpoint()
+  end
+  -- Keep unchanged native frames across quest-log churn. Only changed groups
+  -- touch the pin pool, which also keeps a hovered tooltip from flickering.
+  for key, pin in pairs(pins) do
+    if not groups[key] then map:RemovePin(pin); pins[key] = nil end
+    checkpoint()
+  end
+  for key, group in pairs(groups) do
+    table.sort(group.quests,
+      --- Keep shared-pin tooltips and hide menus ordered by localized quest name.
+      ---@param a table Quest record.
+      ---@param b table Quest record.
+      ---@return boolean before
+      function(a, b) return (a.name or tostring(a.id)) < (b.name or tostring(b.id)) end)
+    local ids = {}
+    group.spawnCount = byMap[mapID][group.quests[1].id].spawnCount
+    for _, quest in ipairs(group.quests) do ids[#ids + 1] = tostring(quest.id) end
+    group.signature = table.concat(ids, ":")
+    local pin = pins[key]
+    if not pin then pins[key] = map:AcquirePin(PIN_TEMPLATE, group)
+    elseif pin.group.signature ~= group.signature then
+      pin:OnAcquired(group)
+      if GameTooltip:IsOwned(pin) then pin:OnMouseEnter() end
+    end
+    checkpoint()
+  end
+end
+
+--- Coalesce updates, cancel obsolete zone work, and do nothing while the map is closed.
+function module:RequestRefresh()
+  if not self:IsEnabled() or not settings().showAvailable or self:GetUnavailableReason()
+    or not provider or not provider:GetMap():IsShown() then return end
+  local map = provider:GetMap()
+  local mapID = map:GetMapID()
+  local info = C_Map.GetMapInfo(mapID)
+  if not info or info.mapType == Enum.UIMapType.World or info.mapType == Enum.UIMapType.Continent
+    or info.mapType == Enum.UIMapType.Cosmic then
+    self:CancelWork()
+    self:ClearPins()
+    return
+  end
+  if self.displayMapID ~= mapID then self:ClearPins(); self.displayMapID = mapID end
+  if self.refreshJob and self.refreshMapID ~= mapID then
+    self.refreshJob:Cancel()
+    self.refreshJob = nil
+    self:ClearPins()
+  end
+  if self.indexing then return end
+  if not records then self:StartIndex(); return end
+  -- An event arriving mid-pass requests one follow-up, rather than continually
+  -- cancelling work and starving a busy quest log of a completed render.
+  if self.refreshJob then self.refreshAgain = true; return end
+  self.refreshMapID, self.refreshAgain = mapID, false
+  --- Build and publish only the viewed zone.
+  local function work() drawZone(map, mapID) end
+  --- Re-run once if quest state changed during the pass.
+  local function done()
+    module.refreshJob = nil
+    if module.refreshAgain then module:RequestRefresh() end
+  end
+  self.refreshJob = scheduleWork(work, done)
+end
+
+--- Hide one quest for this character and immediately refresh Options and map pins.
+---@param id number Quest ID.
+---@param name string Quest title.
+function module:HideQuest(id, name)
+  if not self:IsEnabled() or not settings().altClickHide then return end
+  db.char.quests.hidden[id] = name or ("Quest " .. id)
+  self:ClearPins()
+  notifyOptions()
+  self:RequestRefresh()
+end
+
+--- Unhide one quest, or all quests, without changing other character/profile settings.
+---@param id number|nil Quest ID; nil clears the list.
+function module:UnhideQuest(id)
+  if id then db.char.quests.hidden[id] = nil else wipe(db.char.quests.hidden) end
+  notifyOptions()
+  self:ClearPins()
+  self:RequestRefresh()
+end
+
+--- Toggle a quest's hidden state only while the Alt-click gesture is enabled.
+---@param id number Quest ID.
+---@param name string|nil Quest title.
+function module:ToggleQuestHidden(id, name)
+  if not self:IsEnabled() or not settings().altClickHide then return end
+  if db.char.quests.hidden[id] then self:UnhideQuest(id) else self:HideQuest(id, name) end
+end
+
+--- Track a quest starter using Blizzard's user waypoint, remembering what we replace.
+---@param pin table Clicked pin.
+function module:TrackPin(pin)
+  local mapID = pin:GetMap():GetMapID()
+  if not C_Map.CanSetUserWaypointOnMap(mapID) then
+    prn("A quest-start waypoint cannot be placed on this map.")
+    return
+  end
+  if self.waypoint then
+    local current = C_Map.GetUserWaypoint()
+    if not current or current.uiMapID ~= self.waypoint.uiMapID
+      or not current.position:IsEqualTo(self.waypoint.position) or not C_SuperTrack.IsSuperTrackingUserWaypoint() then
+      -- A new user destination becomes the rollback target for a later click.
+      self.waypoint, self.previousWaypoint, self.previousTracking = nil, nil, nil
+    end
+  end
+  if not self.waypoint then
+    self.previousWaypoint = C_Map.GetUserWaypoint()
+    local kind = C_SuperTrack.GetHighestPrioritySuperTrackingType()
+    local types = Enum.SuperTrackingType
+    self.previousTracking = { kind = kind }
+    if kind == types.Quest then self.previousTracking.id = C_SuperTrack.GetSuperTrackedQuestID()
+    elseif kind == types.MapPin then
+      self.previousTracking.type, self.previousTracking.id = C_SuperTrack.GetSuperTrackedMapPin()
+    elseif kind == types.Content then
+      self.previousTracking.type, self.previousTracking.id = C_SuperTrack.GetSuperTrackedContent()
+    elseif kind == types.Vignette then self.previousTracking.id = C_SuperTrack.GetSuperTrackedVignette()
+    elseif kind ~= nil and kind ~= types.UserWaypoint and kind ~= types.Corpse then
+      prn("Quest-start tracking cannot replace the current native tracking type.")
+      self.previousTracking, self.previousWaypoint = nil, nil
+      return
+    end
+  end
+  self.waypoint = UiMapPoint.CreateFromCoordinates(mapID, pin.group.x, pin.group.y)
+  C_Map.SetUserWaypoint(self.waypoint)
+  C_SuperTrack.SetSuperTrackedUserWaypoint(true)
+end
+
+--- Restore a replaced waypoint only if the user has not since changed it.
+function module:RestoreWaypoint()
+  if not self.waypoint then return end
+  local current = C_Map.GetUserWaypoint()
+  if current and current.uiMapID == self.waypoint.uiMapID
+    and current.position:IsEqualTo(self.waypoint.position) then
+    local wasTracking = C_SuperTrack.IsSuperTrackingUserWaypoint()
+    if self.previousWaypoint then C_Map.SetUserWaypoint(self.previousWaypoint) else C_Map.ClearUserWaypoint() end
+    if wasTracking then
+      C_SuperTrack.SetSuperTrackedUserWaypoint(false)
+      local previous, types = self.previousTracking, Enum.SuperTrackingType
+      if previous.kind == types.UserWaypoint and self.previousWaypoint then
+        C_SuperTrack.SetSuperTrackedUserWaypoint(true)
+      elseif previous.kind == types.Quest then C_SuperTrack.SetSuperTrackedQuestID(previous.id)
+      elseif previous.kind == types.MapPin then C_SuperTrack.SetSuperTrackedMapPin(previous.type, previous.id)
+      elseif previous.kind == types.Content then C_SuperTrack.SetSuperTrackedContent(previous.type, previous.id)
+      elseif previous.kind == types.Vignette then C_SuperTrack.SetSuperTrackedVignette(previous.id) end
+    end
+  end
+  self.waypoint, self.previousWaypoint, self.previousTracking = nil, nil, nil
+end
+
+--- Format a quest with native localized data and difficulty colors when available.
+---@param quest table Cached quest record.
+---@return string text
+---@return number r
+---@return number g
+---@return number b
+local function tooltipQuestText(quest)
+  local name = C_QuestLog.GetTitleForQuestID(quest.id) or quest.name or ("Quest " .. quest.id)
+  local level = C_QuestLog.GetQuestDifficultyLevel and C_QuestLog.GetQuestDifficultyLevel(quest.id)
+  if not level or level <= 0 then level = quest.questLevel end
+  if level and level > 0 then
+    local color = GetQuestDifficultyColor(level)
+    return ("[%d] %s"):format(level, name), color.r, color.g, color.b
+  end
+  return name, 1, 0.82, 0
+end
+
+--- Format the quest row's right-hand reward and type column.
+---@param quest table Cached quest record.
+---@param expanded boolean Whether Shift details are requested.
+---@return string text
+local function tooltipQuestSummary(quest, expanded)
+  local parts = {}
+  if expanded then
+    local xp = GetQuestLogRewardXP and GetQuestLogRewardXP(quest.id)
+    if xp and xp > 0 then parts[#parts + 1] = ("%d XP"):format(xp)
+    else
+      local base = module.baseXP and module.baseXP[quest.id]
+      -- Base XP excludes character-level scaling and temporary bonuses.
+      if base and base[2] > 0 then parts[#parts + 1] = ("Base XP: %d"):format(base[2]) end
+    end
+    local money = GetQuestLogRewardMoney and GetQuestLogRewardMoney(quest.id)
+    if money and money > 0 then parts[#parts + 1] = GetMoneyString(money, true) end
+  end
+  local tag = C_QuestLog.GetQuestTagInfo(quest.id)
+  local category = tag and tag.tagName
+  if not category and not quest.categories.showNormal then
+    for _, filter in ipairs(module.filters) do
+      if quest.categories[filter.key] then category = filter.name; break end
+    end
+  end
+  if category then parts[#parts + 1] = "(" .. category .. ")" end
+  return table.concat(parts, "  ")
+end
+
+--- Append indented quest metadata without scanning the database.
+---@param quest table Cached quest record.
+local function addQuestDetails(quest)
+  --- Add a wrapped detail below its quest, with muted metadata colors by default.
+  ---@param text string Detail text.
+  ---@param r number|nil Red.
+  ---@param g number|nil Green.
+  ---@param b number|nil Blue.
+  local function detail(text, r, g, b)
+    GameTooltip:AddLine("    " .. text, r or 0.7, g or 0.7, b or 0.7, true)
+  end
+  local dungeon = zones.dungeonAreas[quest.zoneOrSort]
+  if dungeon then detail("Instance: " .. dungeon[1]) end
+  if quest.requiredLevel and quest.requiredLevel > 0 then
+    detail("Minimum level: " .. quest.requiredLevel)
+  end
+  if quest.requiredMaxLevel and quest.requiredMaxLevel > 0 then
+    detail("Maximum level: " .. quest.requiredMaxLevel)
+  end
+  local skill = quest.requiredSkill
+  if skill and skill[1] > 0 then
+    local info = C_SkillInfo.GetSkillLineInfoByID(skill[1])
+    detail(("Requires %s (%d)"):format(info and info.name or ("Skill " .. skill[1]), skill[2]))
+  end
+  local ranks = {}
+  for _, requirement in ipairs(quest.requiredRanks or {}) do
+    local info = C_SkillInfo.GetSkillLineInfoByID(requirement[1])
+    local cap = PROFESSION_RANK_CAPS[math.abs(requirement[2])]
+    assert(cap, "Unsupported quest profession rank: " .. tostring(requirement[2]))
+    local text = ("%s %s %d"):format(info and info.name or ("Skill " .. requirement[1]),
+      requirement[2] > 0 and ">=" or "~=", cap)
+    if requirement[2] > 0 then ranks[#ranks + 1] = text
+    else detail("Requires profession cap: " .. text) end
+  end
+  if #ranks > 0 then
+    detail("Requires profession cap: " .. table.concat(ranks, " or "))
+  end
+  if quest.requiredSpecialization and quest.requiredSpecialization > 0 then
+    local id = quest.requiredSpecialization
+    local profession = C_SkillInfo.GetSkillLineInfoByID(id)
+    local spell = not profession and C_Spell.GetSpellInfo(id)
+    local text = profession and ("Requires no specialization: " .. profession.name)
+      or ("Requires specialization: " .. (spell and spell.name or ("Spell " .. id)))
+    detail(text)
+  end
+  if quest.requiredSpell and quest.requiredSpell ~= 0 then
+    local id = math.abs(quest.requiredSpell)
+    local spell = C_Spell.GetSpellInfo(id)
+    detail((quest.requiredSpell > 0 and "Requires spell: " or "Must not know: ")
+      .. (spell and spell.name or ("Spell " .. id)))
+  end
+  for _, requirement in ipairs({ { quest.requiredMinRep, ">=" }, { quest.requiredMaxRep, "<" } }) do
+    local rep = requirement[1]
+    if rep and rep[1] > 0 then
+      local faction = C_Reputation.GetFactionDataByID(rep[1])
+      detail(("Requires reputation: %s %s %d"):format(
+        faction and faction.name or ("Faction " .. rep[1]), requirement[2], rep[2]))
+    end
+  end
+  for _, text in ipairs(quest.objectivesText or {}) do
+    detail(text, 0.86, 0.86, 0.86)
+  end
+  for _, rep in ipairs(quest.reputationReward or {}) do
+    local faction = C_Reputation.GetFactionDataByID(rep[1])
+    -- Forever's database stores reputation points; bonuses remain character-dependent.
+    detail(("Base reputation: %s %+.0f"):format(
+      faction and faction.name or ("Faction " .. rep[1]), rep[2]), 0.4, 0.7, 1)
+  end
+  for _, chain in ipairs({
+    { "Breadcrumbs", quest.breadcrumbs or {} },
+    { "Leads to", quest.breadcrumbForQuestId > 0 and { quest.breadcrumbForQuestId } or {} },
+    { "Next in chain", quest.nextQuestInChain and quest.nextQuestInChain > 0 and { quest.nextQuestInChain } or {} },
+  }) do
+    if #chain[2] > 0 then detail(chain[1] .. ":") end
+    for _, id in ipairs(chain[2]) do
+      local text, r, g, b = tooltipQuestText(records[id] or { id = id })
+      detail("  " .. text, r, g, b)
+    end
+  end
+end
+
+--- Create the native pin mixin only after Blizzard's MapCanvas has loaded.
+local function createPinMixin()
+  local pin = CreateFromMixins(MapCanvasPinMixin)
+  _G.SlackHacksQuestPinMixin = pin
+  --- Initialize native map scaling, frame levels, and hover event dispatch.
+  function pin:OnLoad()
+    self:SetScalingLimits(1, 1, 1)
+    self:UseFrameLevelType("PIN_FRAME_LEVEL_QUEST_OFFER")
+    self:SetScript("OnEvent", self.OnEvent)
+  end
+  --- Bind this pooled pin to the current group of quest starts.
+  ---@param group table Coordinates and available quests.
+  function pin:OnAcquired(group)
+    self.group = group
+    local repeatable = group.quests[1].categories.showRepeatable
+    self.Texture:SetAtlas(repeatable and "QuestDaily" or "QuestNormal")
+    self:SetPosition(group.x, group.y)
+  end
+  --- Supply a localized display name to native map/gamepad navigation.
+  ---@return string name
+  function pin:GetDisplayName()
+    local quest = self.group.quests[1]
+    return quest.name or ("Quest " .. quest.id)
+  end
+  --- Drop references and native tags when a pin is recycled.
+  function pin:OnReleased()
+    self:UnregisterEvent("MODIFIER_STATE_CHANGED")
+    if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+    self.group = nil
+    MapCanvasPinMixin.OnReleased(self)
+  end
+  --- Show difficulty-colored quests, starter details, and enabled click actions.
+  function pin:OnMouseEnter()
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    -- Observe modifier changes only while hovered, not throughout normal gameplay.
+    self:RegisterEvent("MODIFIER_STATE_CHANGED")
+    local quests, shown, breadcrumbs = self.group.quests, {}, 0
+    local expanded = IsShiftKeyDown()
+    local giver
+    for index, kind in ipairs({ "Npc", "Object", "Item" }) do
+      local starters = quests[1].startedBy[index]
+      local id = starters and starters[1]
+      if id then
+        local cache = starterNames[kind]
+        if cache[id] == nil then cache[id] = library[kind].name(id) or false end
+        giver = cache[id] or nil
+        break
+      end
+    end
+    local heading = giver or "Available Quests"
+    if expanded then GameTooltip:SetText(heading, 0.2, 1, 0.2)
+    else GameTooltip:AddDoubleLine(heading, "(Hold Shift)", 0.2, 1, 0.2, 0.43, 0.43, 0.43) end
+    for _, quest in ipairs(quests) do
+      local name, r, g, b = tooltipQuestText(quest)
+      if #quests > 1 and quest.categories.showRepeatable then name = name .. " (Repeatable)" end
+      if not shown[name] then
+        if expanded and next(shown) then GameTooltip:AddLine(" ") end
+        GameTooltip:AddDoubleLine("  " .. name, tooltipQuestSummary(quest, expanded), r, g, b, 1, 1, 0)
+        shown[name] = true
+        if db.char.quests.hidden[quest.id] then GameTooltip:AddLine("    Hidden quest", 0.6, 0.6, 0.6) end
+        if expanded then addQuestDetails(quest) end
+      end
+      if quest.breadcrumbForQuestId > 0 then breadcrumbs = breadcrumbs + 1 end
+    end
+    if breadcrumbs > 0 then
+      GameTooltip:AddLine(breadcrumbs == #quests and "    Breadcrumb quest" or "    Includes a breadcrumb quest",
+        0.62, 0.62, 0.62)
+    end
+    if self.group.spawnCount and self.group.spawnCount > 1 then
+      GameTooltip:AddLine(("    %d possible spawn locations"):format(self.group.spawnCount), 0.8, 0.8, 0.8)
+    end
+    if settings().enablePinTracking or settings().altClickHide then GameTooltip:AddLine(" ") end
+    if settings().enablePinTracking then GameTooltip:AddLine("Click to track this quest start.", 0.7, 0.7, 0.7) end
+    if settings().altClickHide then
+      local hint = #quests > 1 and "Alt-click to hide or unhide a quest."
+        or (db.char.quests.hidden[quests[1].id] and "Alt-click to unhide a quest." or "Alt-click to hide a quest.")
+      GameTooltip:AddLine(hint, 0.7, 0.7, 0.7)
+    end
+    GameTooltip:Show()
+  end
+  --- Hide only this pin's tooltip.
+  function pin:OnMouseLeave()
+    self:UnregisterEvent("MODIFIER_STATE_CHANGED")
+    if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
+  end
+  --- Update only this hovered tooltip when Shift is pressed or released.
+  ---@param event string Native event name.
+  ---@param key string Changed modifier.
+  function pin:OnEvent(event, key)
+    if event == "MODIFIER_STATE_CHANGED" and (key == "LSHIFT" or key == "RSHIFT")
+      and GameTooltip:IsOwned(self) then self:OnMouseEnter() end
+  end
+  --- Toggle visibility before tracking; shared pins offer a native quest-selection menu.
+  ---@param button string Mouse button.
+  function pin:OnMouseClickAction(button)
+    if button ~= "LeftButton" or not module:IsEnabled() then return end
+    if IsAltKeyDown() and settings().altClickHide then
+      local quests = self.group.quests
+      if #quests == 1 then module:ToggleQuestHidden(quests[1].id, quests[1].name)
+      else
+        MenuUtil.CreateContextMenu(self,
+          --- Offer the appropriate hide or unhide action for each quest at this starter.
+          ---@param _ table Menu owner.
+          ---@param root table Menu description.
+          function(_, root)
+            root:CreateTitle("Quest Visibility")
+            for _, quest in ipairs(quests) do
+              local id, name = quest.id, quest.name
+              local action = db.char.quests.hidden[id] and "Unhide: " or "Hide: "
+              root:CreateButton(action .. (name or tostring(id)),
+                --- Toggle only the quest selected from the shared-pin menu.
+                function() module:ToggleQuestHidden(id, name) end)
+            end
+          end)
+      end
+    elseif settings().enablePinTracking then module:TrackPin(self) end
+  end
+end
+
+--- Attach a removable native map provider; no permanent frame hooks or OnUpdate.
+function module:AttachMap()
+  if provider or not WorldMapFrame then return end
+  createPinMixin()
+  provider = CreateFromMixins(MapCanvasDataProviderMixin)
+  --- Ask the module to redraw on native map refreshes and map changes.
+  function provider:RefreshAllData() module:RequestRefresh() end
+  --- Refresh on open, when player state may have changed while hidden.
+  function provider:OnShow()
+    completedLookup, holidayCache = nil, nil
+    C_Calendar.OpenCalendar()
+    module:RequestRefresh()
+  end
+  --- Stop work and hide pins when the map closes.
+  function provider:OnHide() module:CancelWork(); module:ClearPins(); wipe(offered) end
+  --- Release only this provider's data.
+  function provider:RemoveAllData() module:ClearPins() end
+  WorldMapFrame:AddDataProvider(provider)
+  self:UnregisterEvent("ADDON_LOADED")
+  if WorldMapFrame:IsShown() then provider:OnShow() end
+end
+
+--- Build the map's native tracking menu only while this feature is enabled.
+---@param _ table Menu owner.
+---@param root table Menu description.
+local function mapFilters(_, root)
+  if not module:IsEnabled() or module:GetUnavailableReason() then return end
+  root:CreateDivider()
+  root:CreateTitle("SlackHacks Quests")
+  root:CreateCheckbox("Quest Start",
+    --- Return whether this profile requests available quest pins.
+    ---@return boolean selected
+    function() return settings().showAvailable end,
+    --- Toggle rendering without disabling the independent Quests module.
+    function() module:SetOption("showAvailable", not settings().showAvailable) end)
+  for _, option in ipairs(module.filters) do
+    local key = option.key
+    local checkbox = root:CreateCheckbox(option.name,
+      --- Return the active profile's filter value.
+      ---@return boolean selected
+      function() return settings()[key] end,
+      --- Toggle a filter through the module's settings lifecycle.
+      function() module:SetOption(key, not settings()[key]) end)
+    checkbox:SetEnabled(settings().showAvailable)
+  end
+  root:CreateCheckbox("Show Hidden Quests",
+    --- Read the visibility override also exposed in Options.
+    ---@return boolean selected
+    function() return settings().showHidden end,
+    --- Toggle hidden-pin visibility without changing the saved hidden list.
+    function() module:SetOption("showHidden", not settings().showHidden) end):SetEnabled(settings().showAvailable)
+end
+
+--- Apply saved module state after profile changes without modifying hidden character quests.
+function module:SyncProfile()
+  self:CancelWork()
+  self:ClearPins()
+  self:RestoreWaypoint()
+  if isForever() and settings().enabled then
+    if self:IsEnabled() then self:Refresh() else self:Enable() end
+  else self:Disable() end
+end
+
+--- Persist and apply the module's master switch.
+---@param enabled boolean New value.
+function module:SetEnabled(enabled)
+  if enabled then self.error = nil end
+  settings().enabled = enabled
+  self:SyncProfile()
+end
+
+--- Persist a pin preference and reconcile providers, subscriptions, and owned waypoints.
+---@param key string Preference key.
+---@param value boolean New value.
+function module:SetOption(key, value)
+  settings()[key] = value
+  if self:IsEnabled() then self:Refresh() end
+  notifyOptions()
+end
+
+--- Register update events only when database pins are requested and usable.
+function module:Refresh()
+  self:UnregisterAllEvents()
+  self:CancelWork()
+  if not settings().enablePinTracking then self:RestoreWaypoint() end
+  if not self.menuRegistered and not self:GetUnavailableReason() then
+    self.menuRegistered = true
+    Menu.ModifyMenu("MENU_WORLD_MAP_TRACKING", mapFilters)
+  end
+  if not settings().showAvailable or self:GetUnavailableReason() then
+    resetSession()
+    self:ClearPins()
+    self:RestoreWaypoint()
+    if provider then WorldMapFrame:RemoveDataProvider(provider); provider = nil end
+    return
+  end
+  for _, event in ipairs({ "QUEST_LOG_UPDATE", "QUEST_ACCEPTED", "QUEST_REMOVED", "QUEST_TURNED_IN",
+    "PLAYER_LEVEL_UP", "UPDATE_FACTION", "SKILL_LINES_CHANGED", "LEARNED_SPELL_IN_SKILL_LINE",
+    "PLAYER_ENTERING_WORLD", "CALENDAR_UPDATE_EVENT_LIST", "GOSSIP_SHOW" }) do
+    self:RegisterEvent(event, "OnQuestStateChanged")
+  end
+  if WorldMapFrame then self:AttachMap()
+  else self:RegisterEvent("ADDON_LOADED", "AttachMap") end
+  self:RequestRefresh()
+end
+
+--- Record immediate quest transitions before requesting a coalesced zone refresh.
+---@param event string Event name.
+---@param first number|nil Quest/log ID.
+---@param second number|nil Accepted quest ID.
+function module:OnQuestStateChanged(event, first, second)
+  if event == "PLAYER_ENTERING_WORLD" then completedLookup = nil end
+  if event == "CALENDAR_UPDATE_EVENT_LIST" then holidayCache = nil; wipe(offered) end
+  if event == "GOSSIP_SHOW" then
+    for _, quest in ipairs(C_GossipInfo.GetAvailableQuests()) do offered[quest.questID] = true end
+  end
+  if event == "QUEST_ACCEPTED" then
+    local id = second or first
+    accepted[id], removed[id] = true, nil
+    offered[id] = nil
+  elseif event == "QUEST_REMOVED" then
+    accepted[first], removed[first] = nil, true
+  elseif event == "QUEST_TURNED_IN" then
+    completed[first], accepted[first] = true, nil
+    offered[first] = nil
+  end
+  self:RequestRefresh()
+end
+
+--- Keep this new feature opt-in and bind profile callbacks before AceAddon enables modules.
+function module:OnInitialize()
+  for _, event in ipairs({ "OnProfileChanged", "OnProfileCopied", "OnProfileReset", "OnDatabaseReset" }) do
+    db.RegisterCallback(self, event, "SyncProfile")
+  end
+  self:SetEnabledState(isForever() and settings().enabled)
+end
+
+--- Begin observing and rendering only this enabled module's features.
+function module:OnEnable()
+  self:Refresh()
+end
+
+--- Roll back subscriptions, pending work, pins, provider membership, and owned waypoints.
+function module:OnDisable()
+  self:UnregisterAllEvents()
+  resetSession()
+  self:CancelWork()
+  self:ClearPins()
+  self:RestoreWaypoint()
+  if provider then WorldMapFrame:RemoveDataProvider(provider); provider = nil end
+end

@@ -17,6 +17,7 @@ dbDefaults = {
     },
   },
   char = {
+    quests = { hidden = {} },
     mounts = { enabled = false, defaults = {}, situations = {} },
     inventoryLog = { entries = {}, actions = {}, bindings = {}, categories = {} },
     listviewBag = {
@@ -138,6 +139,24 @@ dbDefaults = {
       numberKeys = false,
       spacebar = false,
       questItemButton = false
+    },
+    -- New opt-in module; additive defaults do not alter any existing saved settings.
+    quests = {
+      enabled = false,
+      showAvailable = false,
+      showHidden = false,
+      altClickHide = true,
+      showUnexplored = true,
+      showNormal = true,
+      showClass = true,
+      showDungeon = true,
+      showPvP = true,
+      showProfession = true,
+      showItemStart = true,
+      showSeasonal = true,
+      showRepeatable = true,
+      showBooks = true,
+      enablePinTracking = false,
     },
     combat = {
       assistTankMacro = {
@@ -1169,6 +1188,130 @@ local function listviewFlagItemOptions(itemsField, flagName)
   return args
 end
 
+--- Build the character's hidden quest list with the same native rows as bag flag lists.
+---@return table args Hidden quest controls.
+local function hiddenQuestOptions()
+  local args = {
+    clear = {
+      type = "execute", name = "Unhide All", width = "full", order = 0,
+      confirm = true, confirmText = "Unhide all quests for this character?",
+      --- Disable clearing an empty character list.
+      ---@return boolean disabled
+      disabled = function() return not next(db.char.quests.hidden) end,
+      --- Restore every manually hidden quest.
+      func = function() Self.Quests:UnhideQuest() end,
+    },
+  }
+  local quests = {}
+  for id, name in pairs(db.char.quests.hidden) do quests[#quests + 1] = { id = id, name = name } end
+  table.sort(quests,
+    --- Sort hidden quests by their saved localized titles, then by ID.
+    ---@param a table Hidden quest.
+    ---@param b table Hidden quest.
+    ---@return boolean before
+    function(a, b) return a.name == b.name and a.id < b.id or a.name < b.name end)
+  for order, quest in ipairs(quests) do
+    local id = quest.id
+    local row = removableItemRow({ name = quest.name, suffix = "(" .. id .. ")" },
+      --- Restore the selected quest without changing the other hidden entries.
+      function() Self.Quests:UnhideQuest(id) end, "Unhide this quest.", order)
+    row.args.remove.name = "Unhide"
+    args["quest:" .. id] = row
+  end
+  return args
+end
+
+--- Build the independent Forever quest module's sidebar options.
+---@return table options AceConfig group.
+local function questModuleOptions()
+  --- Disable dependent pin controls while their independent module is off.
+  ---@return boolean disabled
+  local function pinsDisabled() return not db.profile.quests.enabled end
+  local args = {
+    enabled = {
+      type = "toggle", name = "Enable Quests Module", width = "full", order = 0,
+      --- Return the module's profile switch independently of Dialog automation.
+      ---@return boolean enabled
+      get = function() return db.profile.quests.enabled end,
+      --- Apply the independent quest module's master switch.
+      ---@param _ table Option path.
+      ---@param value boolean New switch value.
+      set = function(_, value) Self.Quests:SetEnabled(value) end,
+    },
+    showAvailable = {
+      type = "toggle", name = "Show Available Quests on Map", width = "full", order = 1,
+      desc = "Install and enable the 'QuestieDB' addon to display available quest starts on zone maps. Questie itself is not required. World and continent maps never show these pins.",
+      descStyle = "inline",
+      --- Disable pin rendering when the module or optional database is unavailable.
+      ---@return boolean disabled
+      disabled = function() return not db.profile.quests.enabled or Self.Quests:GetUnavailableReason() ~= nil end,
+      --- Return the saved pin-rendering preference.
+      ---@return boolean enabled
+      get = function() return db.profile.quests.showAvailable end,
+      --- Apply pin rendering and its event subscriptions.
+      ---@param _ table Option path.
+      ---@param value boolean New preference.
+      set = function(_, value) Self.Quests:SetOption("showAvailable", value) end,
+    },
+    status = {
+      type = "description", width = "full", order = 1.1,
+      --- Expose a missing/incompatible database or a failed pin build.
+      ---@return string message
+      name = function() return Self.Quests:GetUnavailableReason() or "" end,
+    },
+    showHidden = {
+      type = "toggle", name = "Show Hidden Quests", width = "full", order = 2,
+      disabled = pinsDisabled,
+      desc = "Show manually hidden quests when they are still available and pass the map filters.",
+      --- Read the visibility override without deleting saved hidden quests.
+      ---@return boolean enabled
+      get = function() return db.profile.quests.showHidden end,
+      --- Apply the hidden-pin visibility override.
+      ---@param _ table Option path.
+      ---@param value boolean New preference.
+      set = function(_, value) Self.Quests:SetOption("showHidden", value) end,
+    },
+    altClickHide = {
+      type = "toggle", name = "Alt-Click Pins to Hide or Unhide Quests", width = "full", order = 3,
+      disabled = pinsDisabled,
+      desc = "Alt-click a quest pin to hide or unhide it for this character. Shared pins let you choose a quest. Enable Show Hidden Quests to see hidden pins, or restore quests from the list below.",
+      --- Read the visibility-toggle gesture preference.
+      ---@return boolean enabled
+      get = function() return db.profile.quests.altClickHide end,
+      --- Enable or disable the visibility-toggle gesture.
+      ---@param _ table Option path.
+      ---@param value boolean New preference.
+      set = function(_, value) Self.Quests:SetOption("altClickHide", value) end,
+    },
+    filters = {
+      type = "group", name = "Filters", inline = true, order = 4,
+      disabled = pinsDisabled, args = {},
+    },
+    hiddenQuests = {
+      type = "group", name = "Hidden Quests", inline = true, order = 5, args = {},
+    },
+  }
+  for order, filter in ipairs(Self.Quests.filters) do
+    local key = filter.key
+    args.filters.args[key] = {
+      type = "toggle", name = filter.name, width = "full", order = order,
+      --- Read the same profile preference used by the native map menu.
+      ---@return boolean enabled
+      get = function() return db.profile.quests[key] end,
+      --- Apply the shared preference and refresh quest pins.
+      ---@param _ table Option path.
+      ---@param value boolean New preference.
+      set = function(_, value) Self.Quests:SetOption(key, value) end,
+    }
+  end
+  return {
+    type = "group", name = "Quests", order = 9.6, args = args,
+    --- Only expose this module on the Forever client.
+    ---@return boolean hidden
+    hidden = function() return not isForever() end,
+  }
+end
+
 local essentialSearch = { query = "" }
 
 --- Reset the temporary search when the active profile changes.
@@ -1512,9 +1655,10 @@ end
 
 local bindingKeyOption
 
---- Refresh dynamic inventory and mount controls whenever AceConfig requests the options table.
+--- Refresh dynamic inventory, quest, and mount controls whenever AceConfig requests the options table.
 ---@return table options The shared addon options table.
 local function getOptions()
+  options.args.quests.args.hiddenQuests.args = hiddenQuestOptions()
   options.args.mounts = Self.Mounts:GetOptions(bindingKeyOption)
   options.args.inventory.args.inventoryLog.args.actionsToLog.args = inventoryLogActionOptions()
   options.args.inventory.args.listviewBag.args.autoVendorItems.args =
@@ -5097,6 +5241,7 @@ options = {
         }
       }
     },
+    quests = questModuleOptions(),
     vendor = {
       type = "group",
       name = "Self Vendor",

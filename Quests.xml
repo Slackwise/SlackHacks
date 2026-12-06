@@ -1,0 +1,15 @@
+<Ui xmlns="http://www.blizzard.com/wow/ui/">
+  <Frame name="SlackHacksQuestPinTemplate" virtual="true" enableMouse="true" mixin="SlackHacksQuestPinMixin">
+    <Size x="24" y="24"/>
+    <Layers>
+      <Layer level="ARTWORK">
+        <Texture parentKey="Texture" atlas="QuestNormal">
+          <Anchors>
+            <Anchor point="TOPLEFT"/>
+            <Anchor point="BOTTOMRIGHT"/>
+          </Anchors>
+        </Texture>
+      </Layer>
+    </Layers>
+  </Frame>
+</Ui>

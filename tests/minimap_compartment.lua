@@ -210,6 +210,7 @@ end
 ---@return string
 function SlackHacks.getAddonVersion() return "35" end
 SlackHacks.RaidStatus = { categories = {} }
+SlackHacks.Quests = { filters = {} }
 assert(loadfile("Options.lua"))()
 
 local callbacks = {}

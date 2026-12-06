@@ -660,6 +660,7 @@ function addon.isSlackwise() return tester end
 ---@return string version
 function addon.getAddonVersion() return "28" end
 SlackHacks.RaidStatus = { categories = {} }
+SlackHacks.Quests = { filters = {} }
 assert(loadfile("Options.lua"))()
 assert(addon.dbDefaults.profile.combat.raiseCastingNameplates == nil)
 assert(addon.dbDefaults.profile.nameplates.raiseCastingNameplates == false)
