@@ -1,5 +1,11 @@
 # SlackHacks Changelog
 
+## v53
+
+### Quests
+- Switched icons for loot/kill
+- Added icon padding/offset
+
 ## v52
 
 ### Info Display
