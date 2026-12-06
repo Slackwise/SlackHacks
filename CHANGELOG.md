@@ -1,5 +1,11 @@
 # SlackHacks Changelog
 
+## v53
+
+### Quests
+- Switched icons for loot/kill
+- Added icon padding/offset
+
 ## v52
 
 ### Info Display
@@ -9,7 +15,7 @@
 
 ### Quests
 - Added a lightweight module that shows pins for available quests. Depends on **QuestieDB** to function.
-- Added default-enabled enemy nameplate kill/loot icons for unfinished quest objectives, independently of map pins.
+- Added default-enabled enemy nameplate transparent sword and vendor-bag icons for unfinished kill/loot objectives, sized to the health bar with a left gap and independently of map pins.
 
 ## v51
 
