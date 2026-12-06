@@ -3,6 +3,7 @@ local forever, alt, now, scriptMS = true, false, 0, 0
 local shift = false
 local timers, callbacks, notices = {}, {}, {}
 local reads, spawnReads, acquisitions, releases, completionReads = 0, 0, 0, 0, 0
+local ringAcquisitions = 0
 local questReadCost, activeQueryCost = 0.25, 0
 local loadedAddons = { QuestieDB = true }
 C_AddOns = {
@@ -353,6 +354,7 @@ local quests = {
   [7] = { name = "Holiday start", startedBy = { { 1 } }, zoneOrSort = -404 },
   [8] = { name = "Other faction's starter", startedBy = { { 4 } } },
   [9] = { name = "Dungeon start", startedBy = { { 5 } } },
+  [90010] = { name = "Many spawn positions", startedBy = { { 6 } } },
   [78124] = { name = "A library book", startedBy = { nil, { 1 } } },
   [8492] = { name = "AQ donation", startedBy = { { 1 } } },
   [8496] = { name = "Not an AQ donation", startedBy = { { 1 } } },
@@ -380,7 +382,14 @@ local npcSpawns = {
   [2] = { [200] = { { 10, 20 } } },
   [3] = { [200] = { { 11, 21 } } },
   [5] = { [501] = { { -1, -1 } } },
+  [6] = { [100] = {} },
 }
+for index = 1, 128 do
+  npcSpawns[6][100][index] = { 10 + index / 100, 10 + index / 200 }
+end
+npcSpawns[6][100][129] = npcSpawns[6][100][1]
+npcSpawns[6][100][130] = { 200, 50 }
+npcSpawns[6][100][131] = { 10, 20, 2 }
 local lib = {
   flavor = { name = "Forever" },
   --- Accept the supported public contract.
@@ -648,9 +657,14 @@ function map:RemoveDataProvider(value) value:RemoveAllData(); value.owningMap = 
 ---@param group table Group.
 ---@return table pin
 function map:AcquirePin(template, group)
-  assert(template == "SlackHacksQuestPinTemplate")
-  acquisitions = acquisitions + 1
-  local pin = CreateFromMixins(SlackHacksQuestPinMixin)
+  local isRing = template == "SlackHacksQuestSpawnPinTemplate"
+  assert(isRing or template == "SlackHacksQuestPinTemplate")
+  if isRing then
+    ringAcquisitions = ringAcquisitions + 1
+    scriptMS = scriptMS + 0.1
+  else acquisitions = acquisitions + 1 end
+  local pin = CreateFromMixins(isRing and SlackHacksQuestSpawnPinMixin or SlackHacksQuestPinMixin)
+  pin.template = template
   pin.map = self
   pin.Texture = { SetAtlas = function() end }
   pin:OnLoad()
@@ -660,12 +674,16 @@ function map:AcquirePin(template, group)
 end
 --- Release a selected native pin.
 ---@param pin table Pin.
-function map:RemovePin(pin) releases = releases + 1; self.pins[pin] = nil; pin:OnReleased() end
+function map:RemovePin(pin)
+  if pin.template == "SlackHacksQuestPinTemplate" then releases = releases + 1 end
+  self.pins[pin] = nil
+  pin:OnReleased()
+end
 --- Remove this provider's template without touching unrelated map data.
 ---@param template string Template.
 function map:RemoveAllPinsByTemplate(template)
-  assert(template == "SlackHacksQuestPinTemplate")
-  for pin in pairs(self.pins) do self:RemovePin(pin) end
+  assert(template == "SlackHacksQuestPinTemplate" or template == "SlackHacksQuestSpawnPinTemplate")
+  for pin in pairs(self.pins) do if pin.template == template then self:RemovePin(pin) end end
 end
 local menuCallback, hideMenu
 Menu = {
@@ -728,14 +746,16 @@ assert(indexFrames <= 6,
 assert(not loading.shown and next(map.pins), "The indicator must disappear once initial pins are ready")
 print(("quests: first-load regression completed in %d frames at simulated 60 FPS"):format(indexFrames))
 assert(not module.error, module.error)
-assert(reads == #ids and spawnReads == 4, "Index must read each quest once and share NPC spawns")
+assert(reads == #ids and spawnReads == 5, "Index must read each quest once and share NPC spawns")
 
 --- Return the visible quest-ID set.
 ---@return table ids
 local function visibleIDs()
   local result = {}
   for pin in pairs(map.pins) do
-    for _, quest in ipairs(pin.group.quests) do result[quest.id] = true end
+    if pin.group then
+      for _, quest in ipairs(pin.group.quests) do result[quest.id] = true end
+    end
   end
   return result
 end
@@ -863,12 +883,124 @@ assert(GameTooltip.lines[1].text == "Quest-start item", "Item starts must not in
 tooltipPin:OnReleased()
 assert(not tooltipPin.modifierEvent and not GameTooltip.owner and not tooltipPin.group)
 
+--- Locate a real displayed quest pin, ignoring temporary spawn rings.
+---@param id number Quest ID.
+---@return table pin
+local function questPin(id)
+  for pin in pairs(map.pins) do
+    for _, quest in ipairs(pin.group and pin.group.quests or {}) do
+      if quest.id == id then return pin end
+    end
+  end
+  error("Missing quest pin: " .. id)
+end
+
+--- Return the currently visible native hover rings.
+---@return table rings
+local function spawnRings()
+  local result = {}
+  for pin in pairs(map.pins) do
+    if pin.template == "SlackHacksQuestSpawnPinTemplate" then result[#result + 1] = pin end
+  end
+  return result
+end
+
+local hoverReads, hoverSpawnReads = reads, spawnReads
+local densePin = questPin(90010)
+densePin:OnMouseEnter()
+assert(tick())
+assert(#spawnRings() > 0 and #spawnRings() < 128, "Dense hover clouds must yield before drawing every ring")
+densePin:OnMouseLeave()
+local cancelledRings = ringAcquisitions
+assert(not next(spawnRings()) and not module.spawnJob, "Leaving a pin must immediately remove its partial cloud")
+drain()
+assert(ringAcquisitions == cancelledRings, "Cancelled hover work must not create late rings")
+densePin:OnMouseEnter()
+assert(drain() > 1, "Dense ring creation must span budgeted work frames")
+assert(#spawnRings() == 128, "Hover must expose all valid positions, not just the spaced quest-pin anchors")
+local coordinates = {}
+for _, ring in ipairs(spawnRings()) do
+  local key = ("%.6f:%.6f"):format(ring.x, ring.y)
+  assert(not coordinates[key], "Spawn rings must not duplicate coordinates")
+  coordinates[key] = true
+end
+for index = 1, 128 do
+  local point = npcSpawns[6][100][index]
+  assert(coordinates[("%.6f:%.6f"):format(point[1] / 100, point[2] / 100)],
+    "Native hover rings must use normalized QuestieDB coordinates")
+end
+assert(densePin.group.spawnCount == 128, "The tooltip count must agree with the actual hover cloud")
+local beforeShiftRings = ringAcquisitions
+shift = true
+densePin:OnEvent("MODIFIER_STATE_CHANGED", "LSHIFT")
+assert(not module.spawnJob and ringAcquisitions == beforeShiftRings and #spawnRings() == 128,
+  "Expanding a tooltip must not restart or flicker its spawn cloud")
+shift = false
+local sharedSpawnPin = questPin(1)
+sharedSpawnPin:OnMouseEnter()
+assert(not next(spawnRings()), "Hovering another pin must remove the previous cloud before drawing its replacement")
+drain()
+assert(#spawnRings() == 2 and sharedSpawnPin.group.spawnCount == 2,
+  "Shared quests must deduplicate starter coordinates and omit invalid phases and coordinates")
+map.id = 20
+map.provider:RefreshAllData()
+assert(not next(spawnRings()) and not module.spawnJob, "Changing zones must remove the old hover cloud")
+drain()
+map.id = 10
+map.provider:RefreshAllData()
+drain()
+local fixedPin = questPin(78124)
+fixedPin:OnMouseEnter()
+drain()
+assert(not next(spawnRings()), "A single fixed starter does not need a redundant hover ring")
+fixedPin:OnMouseLeave()
+local exploredAreaQuery = C_MapExplorationInfo.GetExploredAreaIDsAtPosition
+--- Reveal only the first half of the dense starter's positions.
+---@param _ number Map ID.
+---@param point table Native position vector.
+---@return table areas
+C_MapExplorationInfo.GetExploredAreaIDsAtPosition = function(_, point)
+  return point.x < 0.10645 and { 1 } or {}
+end
+module:SetOption("showUnexplored", false)
+drain()
+questPin(90010):OnMouseEnter()
+drain()
+assert(#spawnRings() == 64 and questPin(90010).group.spawnCount == 64,
+  "Hover clouds must not reveal positions excluded by the exploration filter")
+C_MapExplorationInfo.GetExploredAreaIDsAtPosition = exploredAreaQuery
+module:SetOption("showUnexplored", true)
+drain()
+questPin(90010):OnMouseEnter()
+drain()
+module:OnQuestStateChanged("QUEST_ACCEPTED", 12, 90010)
+drain()
+assert(not visibleIDs()[90010] and not next(spawnRings()) and not module.spawnOwner,
+  "Accepting a hovered quest must recycle its pin and remove its spawn cloud")
+module:OnQuestStateChanged("QUEST_REMOVED", 90010)
+drain()
+for _, cleanup in ipairs({ "map-close", "module-disable" }) do
+  questPin(90010):OnMouseEnter()
+  assert(tick() and #spawnRings() > 0)
+  if cleanup == "map-close" then map.shown = false; map.provider:OnHide()
+  else module:SetEnabled(false) end
+  assert(not next(spawnRings()) and not module.spawnJob, "Map/module shutdown must remove partial hover clouds")
+  local stoppedRings = ringAcquisitions
+  drain()
+  assert(ringAcquisitions == stoppedRings, "Shutdown must cancel pending hover-ring callbacks")
+  if cleanup == "map-close" then map.shown = true; map.provider:OnShow()
+  else module:SetEnabled(true) end
+  drain()
+end
+assert(reads == hoverReads and spawnReads == hoverSpawnReads, "Hover clouds must use cached coordinates without rescanning")
+
 local initialReads, initialAcquisitions, initialReleases = reads, acquisitions, releases
+local initialCompletionReads = completionReads
 for _ = 1, 100 do module:OnQuestStateChanged("QUEST_LOG_UPDATE") end
 drain()
 assert(reads == initialReads and acquisitions == initialAcquisitions and releases == initialReleases,
   "Quest-log bursts must not rescan the database or recycle unchanged pins")
-assert(completionReads == 1, "Quest-log churn must not rebuild the historical completion set")
+assert(completionReads == initialCompletionReads, "Quest-log churn must not rebuild the historical completion set")
 
 gossipQuests = { { questID = 172 }, { questID = 14 } }
 module:OnQuestStateChanged("GOSSIP_SHOW")

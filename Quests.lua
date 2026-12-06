@@ -4,6 +4,7 @@ local module = Self:NewModule("Quests", "AceEvent-3.0")
 Self.Quests = module
 
 local PIN_TEMPLATE = "SlackHacksQuestPinTemplate"
+local SPAWN_TEMPLATE = "SlackHacksQuestSpawnPinTemplate"
 local BUDGET_MS = 2
 local SPAWN_DISTANCE, PINS_PER_QUEST_ZONE = 28, 30
 local PROFESSION_RANK_CAPS = { 75, 150, 225, 300, 375, 450, 525, 600 }
@@ -280,10 +281,21 @@ local function indexSpawns(record, spawns, seen)
             local entry = byMap[mapID]
             if not entry then entry = {}; byMap[mapID] = entry end
             local questPoints = entry[record.id]
-            if not questPoints then questPoints = {}; entry[record.id] = questPoints end
+            if not questPoints then
+              questPoints = { spawnPoints = {} }
+              entry[record.id] = questPoints
+            end
+            -- Share normalized coordinates across quests using the same starter,
+            -- retaining the full hover cloud without duplicating every point table.
+            local position = spawnCache.positions[key]
+            if not position then
+              position = { x = x / 100, y = y / 100, key = key }
+              spawnCache.positions[key] = position
+            end
+            questPoints.spawnPoints[#questPoints.spawnPoints + 1] = position
             questPoints.spawnCount = (questPoints.spawnCount or 0) + 1
             if separatedSpawn(questPoints, x, y) then
-              questPoints[#questPoints + 1] = { x = x / 100, y = y / 100, key = key }
+              questPoints[#questPoints + 1] = position
             end
           end
         end
@@ -546,8 +558,17 @@ local function passesFilters(record)
   return true
 end
 
+--- Cancel a hover cloud and release only its native spawn-ring pins.
+function module:ClearSpawnPins()
+  local job = self.spawnJob
+  self.spawnJob, self.spawnOwner, self.spawnGroup = nil, nil, nil
+  if job then job:Cancel() end
+  if provider and provider:GetMap() then provider:GetMap():RemoveAllPinsByTemplate(SPAWN_TEMPLATE) end
+end
+
 --- Remove only this provider's pins, leaving all native and other-addon pins intact.
 function module:ClearPins()
+  self:ClearSpawnPins()
   if provider and provider:GetMap() then provider:GetMap():RemoveAllPinsByTemplate(PIN_TEMPLATE) end
   wipe(pins)
   self.displayMapID = nil
@@ -556,6 +577,7 @@ end
 --- Stop pending work, discarding an incomplete index but retaining a finished one.
 function module:CancelWork()
   queue:CancelAll()
+  self:ClearSpawnPins()
   self.refreshJob, self.refreshStarted = nil, nil
   self.indexProcessed, self.indexTotal = nil, nil
   if loading then loading:Hide() end
@@ -630,6 +652,50 @@ local function scheduleWork(work, done)
   return queue:Enqueue(run, { initialDelay = 0.01 })
 end
 
+--- Draw cached starter locations for a hovered pin in cancellable, budgeted slices.
+---@param pin table Hovered quest pin.
+function module:ShowSpawnPins(pin)
+  if self.spawnOwner == pin and self.spawnGroup == pin.group then return end
+  self:ClearSpawnPins()
+  local map, group = pin:GetMap(), pin.group
+  if not map or not group or not provider or map ~= provider:GetMap() or not map:IsShown()
+    or not self:IsEnabled() or not settings().showAvailable or self:GetUnavailableReason() then return end
+  local mapID = map:GetMapID()
+  self.spawnOwner, self.spawnGroup = pin, group
+  --- Deduplicate shared quests before drawing, and respect exploration filters.
+  local function work()
+    local points, seen = {}, {}
+    for _, quest in ipairs(group.quests) do
+      local starts = byMap[mapID] and byMap[mapID][quest.id]
+      for _, point in ipairs(starts and starts.spawnPoints or {}) do
+        if not seen[point.key] then
+          seen[point.key] = true
+          local areas = not settings().showUnexplored
+            and C_MapExplorationInfo.GetExploredAreaIDsAtPosition(mapID, CreateVector2D(point.x, point.y))
+          if settings().showUnexplored or (areas and #areas > 0) then points[#points + 1] = point end
+        end
+        checkpoint()
+      end
+    end
+    group.spawnCount = #points
+    -- A ring on a single fixed starter adds no useful location information.
+    if #points > 1 then
+      for _, point in ipairs(points) do
+        map:AcquirePin(SPAWN_TEMPLATE, point)
+        checkpoint()
+      end
+    end
+  end
+  --- Refresh the count without restarting an unchanged hovered cloud.
+  local function done()
+    module.spawnJob = nil
+    if module.spawnOwner == pin and module.spawnGroup == group and GameTooltip:IsOwned(pin) then
+      pin:OnMouseEnter()
+    end
+  end
+  self.spawnJob = scheduleWork(work, done)
+end
+
 --- Build the static per-zone index on first use, never on frequent quest-log updates.
 function module:StartIndex()
   library = _G.LibQuestieDB
@@ -656,7 +722,7 @@ function module:StartIndex()
       for _, alias in ipairs(dungeon[2] or {}) do zones.dungeonAreas[alias] = dungeon end
       checkpoint()
     end
-    records, byMap, spawnCache = {}, {}, { Npc = {}, Object = {} }
+    records, byMap, spawnCache = {}, {}, { Npc = {}, Object = {}, positions = {} }
     starterNames = { Npc = {}, Object = {}, Item = {} }
     local xpSupport = library.Support.Get("QuestXP")
     module.baseXP = xpSupport and xpSupport.db
@@ -989,6 +1055,18 @@ end
 
 --- Create the native pin mixin only after Blizzard's MapCanvas has loaded.
 local function createPinMixin()
+  local spawn = CreateFromMixins(MapCanvasPinMixin)
+  _G.SlackHacksQuestSpawnPinMixin = spawn
+  --- Keep native spawn rings non-interactive and scaled consistently with quest pins.
+  function spawn:OnLoad()
+    self:SetScalingLimits(1, 1, 1)
+    self:UseFrameLevelType("PIN_FRAME_LEVEL_QUEST_OFFER")
+  end
+  --- Position a pooled ring using the database's normalized map coordinates.
+  ---@param point table Spawn coordinates.
+  function spawn:OnAcquired(point)
+    self:SetPosition(point.x, point.y)
+  end
   local pin = CreateFromMixins(MapCanvasPinMixin)
   _G.SlackHacksQuestPinMixin = pin
   --- Initialize native map scaling, frame levels, and hover event dispatch.
@@ -1000,6 +1078,7 @@ local function createPinMixin()
   --- Bind this pooled pin to the current group of quest starts.
   ---@param group table Coordinates and available quests.
   function pin:OnAcquired(group)
+    if module.spawnOwner == self then module:ClearSpawnPins() end
     self.group = group
     local repeatable = group.quests[1].categories.showRepeatable
     self.Texture:SetAtlas(repeatable and "QuestDaily" or "QuestNormal")
@@ -1013,6 +1092,7 @@ local function createPinMixin()
   end
   --- Drop references and native tags when a pin is recycled.
   function pin:OnReleased()
+    if module.spawnOwner == self then module:ClearSpawnPins() end
     self:UnregisterEvent("MODIFIER_STATE_CHANGED")
     if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
     self.group = nil
@@ -1020,6 +1100,7 @@ local function createPinMixin()
   end
   --- Show difficulty-colored quests, starter details, and enabled click actions.
   function pin:OnMouseEnter()
+    module:ShowSpawnPins(self)
     GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
     -- Observe modifier changes only while hovered, not throughout normal gameplay.
     self:RegisterEvent("MODIFIER_STATE_CHANGED")
@@ -1067,8 +1148,9 @@ local function createPinMixin()
     end
     GameTooltip:Show()
   end
-  --- Hide only this pin's tooltip.
+  --- Hide this pin's tooltip and cancel its temporary spawn rings.
   function pin:OnMouseLeave()
+    if module.spawnOwner == self then module:ClearSpawnPins() end
     self:UnregisterEvent("MODIFIER_STATE_CHANGED")
     if GameTooltip:IsOwned(self) then GameTooltip:Hide() end
   end

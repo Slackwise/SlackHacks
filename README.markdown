@@ -62,7 +62,11 @@ Use the **Filters** groupbox in Quests Options or the native map's **Map Filter*
 unexplored areas, and click-to-track. Both controls share the same saved settings.
 Controls below **Show Available Quests on Map** are disabled while pins are turned off or unavailable.
 Pin tooltips show difficulty-colored quest titles and types, repeatable and breadcrumb notes, the quest giver,
-and the number of possible spawn locations. Hold **Shift** for instance, level and
+and the number of possible spawn locations. Hover a pin to temporarily highlight its possible starter
+locations with native map rings. Shared quests' coordinates are deduplicated, and exploration filters still apply.
+Large hover clouds use cancellable 2ms slices and cached coordinates, without additional database reads;
+rings disappear when you leave the pin, change maps, or disable the feature.
+Hold **Shift** for instance, level and
 profession/reputation requirements, objective text, available rewards, and breadcrumb/next-chain details.
 The native tooltip uses a green starter heading, aligned quest/reward columns, indented details,
 and a separated gray action footer with Alt-click last.
