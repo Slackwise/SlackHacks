@@ -1,5 +1,10 @@
 # SlackHacks Changelog
 
+## v51
+
+### Utilities
+- Auto-opening loot containers now retries for one minute and avoids timeout warnings when there is nothing to open.
+
 ## v50
 
 ### Inventory

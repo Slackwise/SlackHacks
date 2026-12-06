@@ -17,7 +17,7 @@ function module:GetLootContainerOptions()
     description = {
       type = "description", order = 0, width = "full",
       name = "Open all carried containers in checked categories. Waits during combat, casting, and inventory "
-        .. "interactions, including open mail. Retries for up to five minutes and uses your normal auto-loot setting.",
+        .. "interactions, including open mail. Retries for up to one minute and uses your normal auto-loot setting.",
     },
   }
   for index, container in ipairs(self.LootContainers) do
@@ -42,6 +42,7 @@ function module:ResetLootContainerTracking()
   self.openingLootContainer = nil
   self.lootContainerUseError = nil
   self.lootContainerScanError = nil
+  self.lootContainerWaitReason = nil
   local active = false
   if self:IsEnabled() then
     for _, category in ipairs(self.LootContainers) do
@@ -74,7 +75,9 @@ end
 --- Coalesces changed bags into the active loot-container scan.
 function module:QueueLootContainerWork()
   local _, created = self.lootContainerQueue:Enqueue(self.lootContainerAction, self.lootContainerOptions)
-  if created then self.lootContainerUseError, self.lootContainerScanError = nil, nil end
+  if created then
+    self.lootContainerUseError, self.lootContainerScanError, self.lootContainerWaitReason = nil, nil, nil
+  end
 end
 
 --- Changes one opt-in preference and rescans the enabled categories.
@@ -87,15 +90,19 @@ end
 
 --- Reports contexts where using a bag item could sell, transfer, trade, or interrupt instead of opening it.
 ---@param interactions table Active inventory interactions.
----@return boolean blocked Whether opening should wait.
+---@return string|nil reason Why opening should wait, or nil when it is safe.
 local function lootContainerOpeningBlocked(interactions)
-  if next(interactions) or InCombatLockdown() or UnitIsDeadOrGhost("player") or IsMounted()
-    or UnitCastingInfo("player") or UnitChannelInfo("player") or GetCursorInfo() then return true end
+  if InCombatLockdown() then return "in combat" end
+  if UnitIsDeadOrGhost("player") then return "dead or a ghost" end
+  if IsMounted() then return "mounted" end
+  if UnitCastingInfo("player") or UnitChannelInfo("player") then return "casting or channeling" end
+  if GetCursorInfo() then return "cursor is occupied" end
+  if next(interactions) then return "loot or an inventory interaction is open" end
   for _, name in ipairs(AUTO_OPEN_LOOT_BLOCKING_FRAMES) do
     local frame = _G[name]
-    if frame and frame:IsShown() then return true end
+    if frame and frame:IsShown() then return "loot or an inventory interaction is open" end
   end
-  return GetNumLootItems() > 0
+  if GetNumLootItems() > 0 then return "loot is open" end
 end
 
 --- Calls one bag API and reports its first failure while the worker retries.
@@ -106,6 +113,7 @@ end
 ---@return any extra Second API result.
 local function readLootContainer(name, ...)
   local ok, value, extra = pcall(C_Container[name], ...)
+  if not ok then module.lootContainerWaitReason = "bag scan failed" end
   if not ok and not module.lootContainerScanError then
     module.lootContainerScanError = true
     prn("Could not scan loot containers (" .. name .. "): " .. tostring(value))
@@ -121,8 +129,6 @@ function module:OpenNextLootContainer()
     self:ResetLootContainerTracking()
     return "done"
   end
-  if lootContainerOpeningBlocked(self.lootContainerInteractions) then return "retry" end
-
   local opening = self.openingLootContainer
   if opening then
     local ok, info = readLootContainer("GetContainerItemInfo", opening.bag, opening.slot)
@@ -132,6 +138,9 @@ function module:OpenNextLootContainer()
       self.lootContainerBags[opening.bag] = true
       return "progress"
     end
+    local blocked = lootContainerOpeningBlocked(self.lootContainerInteractions)
+    if blocked then self.lootContainerWaitReason = blocked; return "retry" end
+    self.lootContainerWaitReason = "item " .. opening.itemID .. " did not open"
     if GetTime() - opening.lastAttempt < 5 then return "retry" end
     -- Move on to other slots instead of letting one refused item block the entire queue.
     self.lootContainerRetrySlots[opening.bag .. ":" .. opening.slot] = GetTime() + 3
@@ -161,23 +170,32 @@ function module:OpenNextLootContainer()
     if not readOK then return "retry" end
     local category = info and lootContainerTypes[info.itemID]
     if category and self.lootContainerSettings[category.key] and (not category.retailOnly or isRetail()) then
-      local cooldownOK, start, duration = readLootContainer("GetContainerItemCooldown", scan.bag, slot)
-      if not cooldownOK then return "retry" end
-      local retryAt = self.lootContainerRetrySlots[scan.bag .. ":" .. slot]
-      if info.isLocked or (retryAt and retryAt > GetTime())
-        or (duration > 0 and start + duration > GetTime()) then
+      -- Bag reads are safe while interacting; only using the item must wait.
+      local blocked = lootContainerOpeningBlocked(self.lootContainerInteractions)
+      if blocked then
+        self.lootContainerWaitReason = blocked
         self.lootContainerRetryBags[scan.bag] = true
       else
-        scan.slot = slot + 1
-        self.openingLootContainer = {
-          bag = scan.bag, slot = slot, itemID = info.itemID, count = info.stackCount, lastAttempt = GetTime(),
-        }
-        local ok, err = pcall(C_Container.UseContainerItem, scan.bag, slot)
-        if not ok and not self.lootContainerUseError then
-          self.lootContainerUseError = true
-          prn("Could not automatically use item " .. info.itemID .. ": " .. tostring(err))
+        local cooldownOK, start, duration = readLootContainer("GetContainerItemCooldown", scan.bag, slot)
+        if not cooldownOK then return "retry" end
+        local retryAt = self.lootContainerRetrySlots[scan.bag .. ":" .. slot]
+        if info.isLocked or (retryAt and retryAt > GetTime())
+          or (duration > 0 and start + duration > GetTime()) then
+          self.lootContainerWaitReason = "item " .. info.itemID .. " is locked, on cooldown, or awaiting retry"
+          self.lootContainerRetryBags[scan.bag] = true
+        else
+          scan.slot = slot + 1
+          self.openingLootContainer = {
+            bag = scan.bag, slot = slot, itemID = info.itemID, count = info.stackCount, lastAttempt = GetTime(),
+          }
+          self.lootContainerWaitReason = "item " .. info.itemID .. " did not open"
+          local ok, err = pcall(C_Container.UseContainerItem, scan.bag, slot)
+          if not ok and not self.lootContainerUseError then
+            self.lootContainerUseError = true
+            prn("Could not automatically use item " .. info.itemID .. ": " .. tostring(err))
+          end
+          return "retry"
         end
-        return "retry"
       end
     end
     scan.slot = slot + 1
@@ -198,10 +216,13 @@ function module:EnableLootContainerTracking()
     end
     self.lootContainerOptions = {
       key = "scan",
-      initialDelay = 0.1, retryStep = 0.1, maxDelay = 3, timeout = 300, afterCombat = true,
+      initialDelay = 0.1, retryStep = 0.1, maxDelay = 3, timeout = 60, afterCombat = true,
       --- Reports containers that could not be opened within the retry budget.
       onTimeout = function()
-        prn("Could not automatically open all loot containers within five minutes; use the remaining items manually.")
+        local reason = self.lootContainerWaitReason
+        prn("Could not automatically open loot containers within one minute"
+          .. (reason and " (last issue: " .. reason .. ")" or "")
+          .. "; check your bags and open any remaining containers manually.")
       end,
     }
     --- Queues changed carried bags without scanning in the event handler.

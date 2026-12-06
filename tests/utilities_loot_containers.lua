@@ -265,7 +265,7 @@ advance(20)
 C_Container.UseContainerItem = useItem
 assert(#opened == 1 and #messages == 1 and messages[1]:find("temporary use failure", 1, true))
 
--- Combat defers all bag reads and pauses the five-minute retry budget.
+-- Combat defers all bag reads and pauses the one-minute retry budget.
 reset()
 combat = true
 fire("PLAYER_REGEN_DISABLED")
@@ -277,6 +277,38 @@ combat = false
 fire("PLAYER_REGEN_ENABLED")
 advance(3)
 assert(#opened == 1 and #messages == 0)
+
+-- A bag update while blocked must not time out if the bag contains no enabled containers.
+for _, blocked in ipairs({ "mounted", "casting", "cursor", "loot", "dead", "merchant" }) do
+  reset()
+  if blocked == "mounted" then mounted = true
+  elseif blocked == "casting" then casting = true
+  elseif blocked == "cursor" then cursor = true
+  elseif blocked == "loot" then loot = 1
+  elseif blocked == "dead" then dead = true
+  else fire("MERCHANT_SHOW") end
+  fire("BAG_UPDATE", 0)
+  advance(61)
+  assert(not module.lootContainerQueue.head and #messages == 0,
+    blocked .. " must not cause a timeout without any containers")
+  if blocked == "merchant" then fire("MERCHANT_CLOSED") end
+end
+
+-- A consumed container is confirmed even if its loot window remains open.
+reset()
+put(0, 1, 5523)
+local previousUse = C_Container.UseContainerItem
+function C_Container.UseContainerItem(bag, slot)
+  previousUse(bag, slot)
+  loot = 1
+  fire("LOOT_OPENED")
+end
+fire("BAG_UPDATE", 0)
+advance(61)
+C_Container.UseContainerItem = previousUse
+assert(#opened == 1 and #messages == 0 and not module.lootContainerQueue.head,
+  "Open loot must not prevent confirming an already consumed container")
+fire("LOOT_CLOSED")
 
 -- Inventory interactions and temporary restrictions defer work and retry automatically.
 for _, blocked in ipairs({ "mounted", "casting", "cursor", "loot", "dead", "merchant", "locked", "cooldown" }) do
@@ -299,6 +331,15 @@ for _, blocked in ipairs({ "mounted", "casting", "cursor", "loot", "dead", "merc
   assert(#opened == 1, blocked .. " must resume automatically")
 end
 
+-- A genuine blocker is identified if an eligible container cannot be opened within a minute.
+reset()
+mounted = true
+put(0, 1, 5523)
+fire("BAG_UPDATE", 0)
+advance(60)
+assert(#opened == 0 and not module.lootContainerQueue.head and #messages == 1
+  and messages[1]:find("mounted", 1, true) and messages[1]:find("one minute", 1, true))
+
 -- A refused item cannot starve later slots, and retries eventually stop with a warning.
 reset()
 refused[5523] = true
@@ -309,8 +350,11 @@ advance(20)
 local sawOther = false
 for _, itemID in ipairs(opened) do if itemID == 7973 then sawOther = true end end
 assert(sawOther and inventory[0][1], "A refused item must not block other containers")
-advance(290)
-assert(not module.lootContainerQueue.head and #messages == 1)
+advance(39.9)
+assert(module.lootContainerQueue.head and #messages == 0, "Retries must continue until one minute")
+advance(0.1)
+assert(not module.lootContainerQueue.head and #messages == 1
+  and messages[1]:find("one minute", 1, true) and messages[1]:find("5523", 1, true))
 local attempts = #opened
 advance(20)
 assert(#opened == attempts, "Retries must stop after the deadline")
@@ -353,6 +397,7 @@ assert(#opened == 0 and not next(frame.events))
 local options = module:GetLootContainerOptions()
 assert(options.clams.type == "toggle" and options.fishing.type == "toggle" and options.holidayRewards.type == "toggle")
 assert(options.description.name:find("all carried containers", 1, true))
+assert(options.description.name:find("one minute", 1, true))
 
 -- Real options and profile callbacks preserve unrelated Utilities preferences.
 addon.Talents = { MAX_SPECS = 0 }

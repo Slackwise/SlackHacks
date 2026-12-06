@@ -6,5 +6,8 @@
     {
       "path": "../SlackHacks_Config"
     }
-  ]
+  ],
+  "settings": {
+    "autoHide.autoHideSideBar": false
+  }
 }
