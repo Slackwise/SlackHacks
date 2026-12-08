@@ -93,6 +93,7 @@ The database index is built in cancellable 2ms slices on first map use. Quest wo
 Scheduler continuations rather than coroutines to avoid Forever's protected `resume()` boundary.
 Map-pin and hover-ring rendering waits until combat ends to avoid protected mouse-passthrough calls;
 nameplate progress updates continue independently, and closing the map cancels deferred rendering.
+Waypoint setting is not deferred; clicking an existing pin still sets its waypoint immediately during combat.
 A native loading spinner, left of
 the bottom-right side-panel toggle, shows indexing progress until the initial pins are ready;
 slower zone updates also show the indicator.

@@ -1462,10 +1462,19 @@ for _, kind in ipairs({ Enum.SuperTrackingType.MapPin, Enum.SuperTrackingType.Co
   pin = next(map.pins)
 end
 otherTracking = nil
+setCombat(true)
+map.provider:RefreshAllData(); drain()
+assert(module.refreshJob, "Map rendering must be waiting for combat in the waypoint regression")
 pin:OnMouseClickAction("LeftButton")
+local combatX, combatY = waypoint.position:GetXY()
+assert(waypoint.uiMapID == map.id and combatX == pin.group.x and combatY == pin.group.y and trackedWaypoint,
+  "Clicking an existing pin must set and track its waypoint immediately, even while rendering waits for combat")
 local newPoint = UiMapPoint.CreateFromCoordinates(10, 0.8, 0.9)
-waypoint = newPoint
+C_Map.SetUserWaypoint(newPoint)
+assert(waypoint == newPoint, "Native waypoint setting outside the module must remain unrestricted during combat")
 module:SetEnabled(false)
+assert(waypoint == newPoint, "Disabling during combat must preserve a waypoint set elsewhere")
+setCombat(false)
 drain()
 assert(waypoint == newPoint, "Disable must not overwrite a waypoint the user changed")
 assert(not next(module.events) and not map.provider and not next(map.pins))
