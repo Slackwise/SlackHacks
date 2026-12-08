@@ -16,6 +16,13 @@ open my $fh, '>', $mock or die "Cannot write mock CLI: $!";
 print {$fh} <<'MOCK';
 #!/usr/bin/env bash
 printf '%s\n' "$@" >> "$MOCK_OP_LOG"
+if [ "$1" = account ]; then
+    printf '%s' "$MOCK_OP_ACCOUNTS"
+    exit "${MOCK_ACCOUNT_STATUS:-0}"
+fi
+if [ -n "$MOCK_ACCOUNT_LOG" ]; then
+    printf '%s' "$OP_ACCOUNT" > "$MOCK_ACCOUNT_LOG"
+fi
 printf '%s' "$MOCK_OP_OUTPUT"
 exit "${MOCK_OP_STATUS:-0}"
 MOCK
@@ -28,7 +35,7 @@ local %ENV = (%ENV,
     OP_FIELD => 'Credentials/Secret', MOCK_OP_LOG => $log,
     MOCK_OP_OUTPUT => "test-secret\n", MOCK_OP_STATUS => 0,
 );
-delete @ENV{qw(GITHUB_TOKEN CURSEFORGE_API_TOKEN)};
+delete @ENV{qw(GITHUB_TOKEN CURSEFORGE_API_TOKEN OP_ACCOUNT OP_ACCOUNT_EMAIL)};
 
 is(fetch_token('GITHUB_TOKEN', 'OP_ITEM_GITHUB'), 'test-secret', 'reads GitHub token');
 is(fetch_token('CURSEFORGE_API_TOKEN', 'OP_ITEM_CURSEFORGE'), 'test-secret', 'reads CurseForge token');
@@ -63,6 +70,36 @@ $ENV{MOCK_OP_OUTPUT} = " \n";
     ok(!defined fetch_token('GITHUB_TOKEN', 'OP_ITEM_GITHUB'), 'empty field is rejected');
 }
 like(join('', @warnings), qr/empty field/, 'empty field is reported');
+
+$ENV{MOCK_OP_OUTPUT} = "test-secret\n";
+$ENV{OP_ACCOUNT_EMAIL} = 'USER@example.invalid';
+$ENV{MOCK_OP_ACCOUNTS} = '[{"email":"user@example.invalid","user_uuid":"selected-user"}]';
+$ENV{MOCK_ACCOUNT_LOG} = File::Spec->catfile($dir, 'account');
+is(fetch_token('GITHUB_TOKEN', 'OP_ITEM_GITHUB'), 'test-secret', 'resolves account by email');
+open my $account_fh, '<', $ENV{MOCK_ACCOUNT_LOG} or die "Cannot read account log: $!";
+my $account = do { local $/; <$account_fh> };
+close $account_fh;
+is($account, 'selected-user', 'passes resolved user ID to 1Password');
+ok(!defined $ENV{OP_ACCOUNT}, 'resolved user ID does not alter the caller environment');
+
+for my $case (
+    ['[]', qr/exactly one/, 'missing account'],
+    ['[{"email":"user@example.invalid","user_uuid":"a"},{"email":"USER@example.invalid","user_uuid":"b"}]',
+        qr/exactly one/, 'ambiguous email'],
+    ['invalid json', qr/invalid account data/, 'invalid account list'],
+) {
+    $ENV{MOCK_OP_ACCOUNTS} = $case->[0];
+    @warnings = ();
+    {
+        local $SIG{__WARN__} = sub { push @warnings, @_ };
+        ok(!defined fetch_token('GITHUB_TOKEN', 'OP_ITEM_GITHUB'), "$case->[2] fails");
+    }
+    like(join('', @warnings), $case->[1], "$case->[2] is reported");
+}
+
+$ENV{OP_ACCOUNT} = 'explicit-user';
+is(fetch_token('GITHUB_TOKEN', 'OP_ITEM_GITHUB'), 'test-secret', 'explicit account bypasses email resolution');
+delete @ENV{qw(OP_ACCOUNT OP_ACCOUNT_EMAIL)};
 
 my $copilot = File::Spec->catfile($dir, 'mock-copilot');
 my $copilot_token = File::Spec->catfile($dir, 'copilot-token');
