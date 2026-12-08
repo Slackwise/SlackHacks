@@ -64,8 +64,9 @@ Map filters, Alt-click, and hidden-quest controls are disabled while pins are tu
 **Show Quest Objectives on Nameplates**, above Alt-click, is enabled by default once the module is enabled.
 It adds native transparent attack-cursor sword (kill) and vendor-bag (loot) icons for unfinished objectives of quests in your log.
 Icons use the native raid-marker position but draw underneath Blizzard's raid marker, without changing it.
-Both match the raid marker's size without padding or extra scaling; the loot bag is shifted up 2 pixels and the sword left 2 pixels. They work
-independently of map pins. Objective definitions and item-drop sources are cached; quest updates share the
+Both match the raid marker's size without padding or extra scaling; the loot bag is shifted up 2 pixels and the sword left 2 pixels.
+For elites, rare elites, and bosses, quest icons sit to the left of the native elite marker instead.
+They work independently of map pins. Objective definitions and item-drop sources are cached; quest updates share the
 existing cancellable 2ms work queue, and newly visible plates use a cached NPC lookup without database scans.
 Like Questie, markers are suppressed inside Forever instances; forbidden plates and restricted unit data
 are skipped. Turning the option or module off detaches its icons and removes its nameplate subscriptions.

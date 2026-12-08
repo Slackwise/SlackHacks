@@ -1,9 +1,14 @@
 # SlackHacks Changelog
 
+## v55
+
+### Quests
+- Added elite mob marker offset.
+
 ## v54
 
 ### Quests
-- Finalized appearance of nameplate markers
+- Finalized appearance of nameplate markers; quest icons sit left of the native elite marker for elites, rare elites, and bosses.
 - Fixed several in-combat errors
 
 ## v53
