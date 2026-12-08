@@ -63,7 +63,8 @@ unexplored areas, and click-to-track. Both controls share the same saved setting
 Map filters, Alt-click, and hidden-quest controls are disabled while pins are turned off or unavailable.
 **Show Quest Objectives on Nameplates**, above Alt-click, is enabled by default once the module is enabled.
 It adds native transparent attack-cursor sword (kill) and vendor-bag (loot) icons for unfinished objectives of quests in your log.
-Icons stay square, match the health bar's height, and sit 6 pixels to its left,
+Icons stay square, with centered swords matching the health bar's height and loot bags
+twice that size, raised 2 pixels above center. Both sit 6 pixels to its left,
 independently of map pins. Objective definitions and item-drop sources are cached; quest updates share the
 existing cancellable 2ms work queue, and newly visible plates use a cached NPC lookup without database scans.
 Like Questie, markers are suppressed inside Forever instances; forbidden plates and restricted unit data

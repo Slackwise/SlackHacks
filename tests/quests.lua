@@ -713,6 +713,9 @@ function CreateFrame(kind, name, parent, template)
     --- Apply the callback's width adjustment with native size-change semantics.
     ---@param width number New width.
     function frame:SetWidth(width) self:SetSize(width, self.height) end
+    --- Return the native marker dimensions when its objective type changes.
+    ---@return number, number width, height
+    function frame:GetSize() return self.width, self.height end
     --- Show the marker.
     function frame:Show() self.shown = true end
     --- Hide the marker.
@@ -721,9 +724,19 @@ function CreateFrame(kind, name, parent, template)
     ---@return table texture
     function frame:CreateTexture()
       local texture = {}
-      --- Fill the marker.
+      --- Keep enlarged artwork centered on the marker's right edge.
+      ---@param point string Texture anchor.
       ---@param owner table Marker.
-      function texture:SetAllPoints(owner) self.owner = owner end
+      ---@param relativePoint string Marker anchor.
+      ---@param x number Horizontal offset.
+      ---@param y number Vertical offset.
+      function texture:SetPoint(point, owner, relativePoint, x, y)
+        self.point, self.owner, self.relativePoint, self.x, self.y = point, owner, relativePoint, x, y
+      end
+      --- Record the rendered artwork dimensions independently of the marker frame.
+      ---@param width number Width.
+      ---@param height number Height.
+      function texture:SetSize(width, height) self.width, self.height = width, height end
       --- Record the native icon.
       ---@param value string Texture.
       function texture:SetTexture(value) self.texture = value end
@@ -1722,6 +1735,9 @@ module:OnNameplateAdded("NAME_PLATE_UNIT_ADDED", "nameplateVehicle")
 assert(marker("nameplateVehicle").kind == "kill" and reads == beforeReads and dropReads == beforeDrops)
 local switchedMarker = marker("nameplate101")
 assert(switchedMarker.Icon.texture == "Interface\\Cursor\\Attack")
+assert(switchedMarker.Icon.width == sizedBar.height and switchedMarker.Icon.height == sizedBar.height,
+  "Kill artwork must retain its health-bar-matched size")
+assert(switchedMarker.Icon.y == 0, "Kill artwork must retain its centered vertical position")
 nativeObjectives[120001][1].numFulfilled = 3
 module:OnQuestStateChanged("QUEST_LOG_UPDATE")
 local objectiveJob = module.nameplateJob
@@ -1733,6 +1749,15 @@ assert(marker("nameplate101").kind == "loot" and marker("nameplateVehicle").kind
 assert(marker("nameplate101") == switchedMarker
   and switchedMarker.Icon.texture == "Interface\\GossipFrame\\VendorGossipIcon",
   "An existing kill marker must switch to the native vendor bag when only loot remains")
+assert(switchedMarker.Icon.width == 2 * sizedBar.height and switchedMarker.Icon.height == 2 * sizedBar.height,
+  "Loot artwork must double in both dimensions when an existing marker changes type")
+assert(switchedMarker.Icon.point == "RIGHT" and switchedMarker.Icon.owner == switchedMarker
+  and switchedMarker.Icon.relativePoint == "RIGHT" and switchedMarker.Icon.x == 0 and switchedMarker.Icon.y == 2,
+  "The enlarged bag must sit 2 pixels above center without expanding into the health-bar gap")
+sizedBar.height = 12
+switchedMarker:SetSize(switchedMarker.width, sizedBar.height)
+assert(switchedMarker.Icon.width == 24 and switchedMarker.Icon.height == 24,
+  "Loot artwork must retain its doubled size when the native bar resizes")
 assert(reads == beforeReads and dropReads == beforeDrops, "Progress updates must reuse definitions/drop sources")
 nativeObjectives[120001][6].finished = true
 module:OnQuestStateChanged("QUEST_LOG_UPDATE"); drain()
@@ -1756,6 +1781,10 @@ assert(marker("nameplate107").kind == "kill" and #markerFrames == allocations,
   "Recycled units must reuse detached frames without stale icons or GUID assumptions")
 assert(marker("nameplate107").width == 14 and marker("nameplate107").height == 14,
   "Recycled icons must match the new unit's health-bar size rather than retaining the old dimensions")
+assert(marker("nameplate107").Icon.width == 14 and marker("nameplate107").Icon.height == 14,
+  "Recycling a loot marker as a kill marker must restore the smaller artwork")
+assert(marker("nameplate107").Icon.y == 0,
+  "Recycling a loot marker as a kill marker must remove the bag's vertical offset")
 module:OnQuestStateChanged("QUEST_REMOVED", 120002); drain()
 assert(not marker("nameplate106") and not marker("nameplate107"), "Removed quests must override stale log rows")
 module:OnQuestStateChanged("QUEST_ACCEPTED", 1, 120002); drain()

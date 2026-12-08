@@ -806,12 +806,14 @@ local function objectiveIncomplete(objective)
   end
 end
 
---- Keep cursor artwork square when native health-bar anchors resize the marker.
+--- Keep marker artwork square, with loot bags twice the native health-bar height.
 ---@param icon Frame Owned marker.
 ---@param width number Current width.
 ---@param height number Current height.
 local function keepNameplateIconSquare(icon, width, height)
   if height > 0 and width ~= height then icon:SetWidth(height) end
+  local size = height * (icon.kind == "loot" and 2 or 1)
+  icon.Icon:SetSize(size, size)
 end
 
 --- Release an owned marker without relying on a removed unit's GUID.
@@ -851,7 +853,7 @@ local function updateNameplate(unit)
     frame = CreateFrame("Frame")
     frame:SetSize(16, 16)
     frame.Icon = frame:CreateTexture(nil, "OVERLAY")
-    frame.Icon:SetAllPoints(frame)
+    frame.Icon:SetPoint("RIGHT", frame, "RIGHT", 0, 0)
     frame:SetScript("OnSizeChanged", keepNameplateIconSquare)
   end
   nameplateFrames[unit] = frame
@@ -865,6 +867,8 @@ local function updateNameplate(unit)
       or "Interface\\GossipFrame\\VendorGossipIcon")
     frame.Icon:SetTexCoord(0, 1, 0, 1)
     frame.kind = objective
+    frame.Icon:SetPoint("RIGHT", frame, "RIGHT", 0, objective == "loot" and 2 or 0)
+    keepNameplateIconSquare(frame, frame:GetSize())
   end
   frame:Show()
 end
