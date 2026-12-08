@@ -88,7 +88,9 @@ character; shared pins offer separate Hide/Unhide actions. **Show Hidden Quests*
 groupbox and the map's **Map Filter** menu, temporarily displays hidden quests so you can Alt-click to unhide them without bypassing
 eligibility/category filters. The **Hidden Quests** list has individual **Unhide** buttons
 and **Unhide All**. Disabling this module removes its pins, events, pending work, and owned waypoint changes.
-The database index is built in cancellable 2ms slices on first map use. A native loading spinner, left of
+The database index is built in cancellable 2ms slices on first map use. Quest work uses explicit
+Scheduler continuations rather than coroutines to avoid Forever's protected `resume()` boundary.
+A native loading spinner, left of
 the bottom-right side-panel toggle, shows indexing progress until the initial pins are ready;
 slower zone updates also show the indicator.
 Completed indexes are cached, but closing the map before indexing finishes discards partial work.

@@ -1,4 +1,8 @@
 -- Run from the addon root with Lua 5.1.
+local resume = coroutine.resume
+--- Reproduce the client's blocked coroutine boundary throughout map and nameplate tests.
+function coroutine.resume() error("ADDON_ACTION_BLOCKED: protected function 'resume()'") end
+
 local forever, alt, now, scriptMS = true, false, 0, 0
 local shift = false
 local timers, callbacks, notices = {}, {}, {}
@@ -477,6 +481,7 @@ local lib = {
     ---@param fields table Field names.
     ---@return table values
     GetAll = function(id, fields)
+      assert(not coroutine.running(), "Quest database reads must run on the normal scheduler stack")
       reads = reads + 1
       scriptMS = scriptMS + questReadCost
       if not quests[id] then return end
@@ -1827,4 +1832,5 @@ assert(marker("nameplate103"))
 module:SetEnabled(false); drain()
 for _, frame in ipairs(markerFrames) do assert(not frame.shown and not frame.parent) end
 
-print("quests: map/hover behavior, objective nameplates, cached/budgeted updates, settings, and rollback passed")
+coroutine.resume = resume
+print("quests: map/hover behavior, objective nameplates, cached/budgeted updates, settings, and rollback passed without coroutine resumes")
