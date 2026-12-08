@@ -19,7 +19,6 @@ local objectiveDefinitions, objectiveDrops = {}, {}
 local nameplateUnits, nameplateFrames, nameplatePool, nameplateObjectives = {}, {}, {}, {}
 local holidayCache, holidayStamp
 local queue = Scheduler:New()
-local sliceStart
 
 module.filters = {
   { key = "showUnexplored", name = "Quests in Unexplored Areas" },
@@ -137,13 +136,38 @@ local function hasBit(mask, flag)
   return flag > 0 and math.floor(mask / flag) % 2 == 1
 end
 
---- Yield both large quest passes and unusually dense individual spawn lists.
-local function checkpoint()
-  -- Cheap work must use the time budget: a fixed item cap adds a frame of
-  -- latency every few quests even when almost none of the budget was spent.
-  if debugprofilestop() - sliceStart >= BUDGET_MS then
-    coroutine.yield()
+--- Visit one entry per step, optionally returning nested work before the next entry.
+---@param values table Entries to visit; callers must not insert keys during a keyed pass.
+---@param visit function Receives value and key; returns nested work or nil.
+---@param ordered boolean|nil Use array order rather than table keys.
+---@return function step Returns false to continue, a child step, or nil when finished.
+local function eachStep(values, visit, ordered)
+  local key = ordered and 0 or nil
+  --- Advance before handing nested work to the scheduler so entries are never replayed.
+  ---@return function|boolean|nil child Nested iterator, false to continue, or nil on completion.
+  return function()
+    local value
+    if ordered then
+      key = key + 1
+      value = values[key]
+      if value == nil then return end
+    else
+      key, value = next(values, key)
+      if key == nil then return end
+    end
+    return visit(value, key) or false
   end
+end
+
+--- Run a fixed sequence of setup, nested iteration, and publication steps.
+---@param actions table Ordered functions returning nested work or nil.
+---@return function step Sequence iterator.
+local function sequenceSteps(actions)
+  return eachStep(actions,
+    --- Invoke the next action without restarting it after its nested work finishes.
+    ---@param action function Sequence action.
+    ---@return function|nil child Nested iterator.
+    function(action) return action() end, true)
 end
 
 --- Decode QuestieDB's public support tables, which may be serialized Lua tables.
@@ -166,28 +190,37 @@ local function calendarStamp(value)
   return ((((value.year * 12 + value.month) * 32 + value.monthDay) * 24 + value.hour) * 60 + value.minute)
 end
 
---- Read today's active native holidays without changing the calendar's viewed month.
----@return table active Quest-sort IDs for active holidays.
-local function activeHolidays()
+--- Read today's active holidays in slices without changing the calendar's viewed month.
+---@param player table Eligibility snapshot receiving the active holiday set.
+---@return function|nil step Holiday iterator, unless already cached.
+local function activeHolidaySteps(player)
   local current = C_DateAndTime.GetCurrentCalendarTime()
   local stamp = calendarStamp(current)
-  if holidayCache and holidayStamp == stamp then return holidayCache end
-  holidayCache, holidayStamp = {}, stamp
+  if holidayCache and holidayStamp == stamp then player.holidays = holidayCache; return end
+  local active = {}
   local viewed = C_Calendar.GetMonthInfo(0)
   local offset = (current.year - viewed.year) * 12 + current.month - viewed.month
-  for index = 1, C_Calendar.GetNumDayEvents(offset, current.monthDay) do
+  local index, count = 0, C_Calendar.GetNumDayEvents(offset, current.monthDay)
+  --- Inspect one calendar event, publishing only a complete active-holiday snapshot.
+  ---@return boolean|nil remaining False to continue or nil on completion.
+  return function()
+    index = index + 1
+    if index > count then
+      holidayCache, holidayStamp = active, stamp
+      player.holidays = active
+      return
+    end
     local event = C_Calendar.GetDayEvent(offset, current.monthDay, index)
     if event and event.calendarType == "HOLIDAY" then
       local holiday = C_Calendar.GetHolidayInfo(offset, current.monthDay, index)
       local sort = holiday and holidayIcons[holiday.texture]
       if sort and holiday.startTime and holiday.endTime
         and stamp >= calendarStamp(holiday.startTime) and stamp < calendarStamp(holiday.endTime) then
-        holidayCache[library.Enum.sortKeys[sort]] = true
+        active[library.Enum.sortKeys[sort]] = true
       end
     end
-    checkpoint()
+    return false
   end
-  return holidayCache
 end
 
 --- Explain why quest pins cannot currently be used, including addon conflicts.
@@ -258,57 +291,71 @@ end
 ---@param record table Quest record.
 ---@param spawns table Area-keyed spawn lists.
 ---@param seen table Coordinate deduplication set.
+---@return function step Spawn iterator, including dungeon entrances.
 local function indexSpawns(record, spawns, seen)
-  for area, points in pairs(spawns) do
-    local mapID = areaMap(area)
-    if mapID and zones.mapInfo[mapID] == nil then zones.mapInfo[mapID] = C_Map.GetMapInfo(mapID) or false end
-    local info = mapID and zones.mapInfo[mapID]
-    local dungeon = zones.dungeonAreas[area]
-    if dungeon then record.categories.showDungeon = true end
-    for _, point in ipairs(points) do
-      local x, y = point[1], point[2]
-      -- QuestieDB marks some unphased spawns as UNKNOWN rather than omitting the phase.
-      if not point[3] or point[3] == 0 or point[3] == 1 or point[3] == library.Enum.phases.UNKNOWN then
-        -- Questie uses (-1,-1) to locate an indoor starter at its dungeon
-        -- entrance when no floor position is known. Do not discard that start.
-        if x == -1 and y == -1 and dungeon then
-          for _, entrance in ipairs(dungeon[4]) do
-            indexSpawns(record, { [entrance[1]] = { { entrance[2], entrance[3] } } }, seen)
+  return eachStep(spawns,
+    --- Prepare one area's metadata before visiting its coordinates.
+    ---@param points table Spawn coordinates.
+    ---@param area number Area ID.
+    ---@return function step Coordinate iterator.
+    function(points, area)
+      local mapID = areaMap(area)
+      if mapID and zones.mapInfo[mapID] == nil then zones.mapInfo[mapID] = C_Map.GetMapInfo(mapID) or false end
+      local info = mapID and zones.mapInfo[mapID]
+      local dungeon = zones.dungeonAreas[area]
+      if dungeon then record.categories.showDungeon = true end
+      return eachStep(points,
+        --- Index a coordinate or expand an indoor starter's entrance positions.
+        ---@param point table Coordinate tuple.
+        ---@return function|nil child Entrance iterator.
+        function(point)
+          local x, y = point[1], point[2]
+          -- QuestieDB marks some unphased spawns as UNKNOWN rather than omitting the phase.
+          if not point[3] or point[3] == 0 or point[3] == 1 or point[3] == library.Enum.phases.UNKNOWN then
+            -- Questie uses (-1,-1) to locate an indoor starter at its dungeon
+            -- entrance when no floor position is known. Do not discard that start.
+            if x == -1 and y == -1 and dungeon then
+              return eachStep(dungeon[4],
+                --- Project one entrance using the same validation and deduplication.
+                ---@param entrance table Area and coordinates.
+                ---@return function step Projected coordinate iterator.
+                function(entrance)
+                  return indexSpawns(record, { [entrance[1]] = { { entrance[2], entrance[3] } } }, seen)
+                end, true)
+            elseif info and info.mapType ~= Enum.UIMapType.World and info.mapType ~= Enum.UIMapType.Continent
+              and info.mapType ~= Enum.UIMapType.Cosmic and x >= 0 and x <= 100 and y >= 0 and y <= 100 then
+              local key = ("%d:%.6f:%.6f"):format(mapID, x, y)
+              if not seen[key] then
+                seen[key] = true
+                local entry = byMap[mapID]
+                if not entry then entry = {}; byMap[mapID] = entry end
+                local questPoints = entry[record.id]
+                if not questPoints then
+                  questPoints = { spawnPoints = {} }
+                  entry[record.id] = questPoints
+                end
+                -- Share normalized coordinates across quests using the same starter,
+                -- retaining the full hover cloud without duplicating every point table.
+                local position = spawnCache.positions[key]
+                if not position then
+                  position = { x = x / 100, y = y / 100, key = key }
+                  spawnCache.positions[key] = position
+                end
+                questPoints.spawnPoints[#questPoints.spawnPoints + 1] = position
+                questPoints.spawnCount = (questPoints.spawnCount or 0) + 1
+                if separatedSpawn(questPoints, x, y) then
+                  questPoints[#questPoints + 1] = position
+                end
+              end
+            end
           end
-        elseif info and info.mapType ~= Enum.UIMapType.World and info.mapType ~= Enum.UIMapType.Continent
-          and info.mapType ~= Enum.UIMapType.Cosmic and x >= 0 and x <= 100 and y >= 0 and y <= 100 then
-          local key = ("%d:%.6f:%.6f"):format(mapID, x, y)
-          if not seen[key] then
-            seen[key] = true
-            local entry = byMap[mapID]
-            if not entry then entry = {}; byMap[mapID] = entry end
-            local questPoints = entry[record.id]
-            if not questPoints then
-              questPoints = { spawnPoints = {} }
-              entry[record.id] = questPoints
-            end
-            -- Share normalized coordinates across quests using the same starter,
-            -- retaining the full hover cloud without duplicating every point table.
-            local position = spawnCache.positions[key]
-            if not position then
-              position = { x = x / 100, y = y / 100, key = key }
-              spawnCache.positions[key] = position
-            end
-            questPoints.spawnPoints[#questPoints.spawnPoints + 1] = position
-            questPoints.spawnCount = (questPoints.spawnCount or 0) + 1
-            if separatedSpawn(questPoints, x, y) then
-              questPoints[#questPoints + 1] = position
-            end
-          end
-        end
-      end
-      checkpoint()
-    end
-  end
+        end, true)
+    end)
 end
 
 --- Read one quest and its starters once, using the database's composed Forever coordinates.
 ---@param id number Quest ID.
+---@return function|nil step Starter iterator; nil for excluded quests.
 local function indexQuest(id)
   local values = library.Quest.GetAll(id, fields)
   assert(values, "QuestieDB could not read quest " .. tostring(id))
@@ -349,39 +396,78 @@ local function indexQuest(id)
   if childrensWeekQuests[id] then record.holidaySort = sorts.CHILDRENS_WEEK end
   if record.holidaySort then categories.showSeasonal = true end
   if not next(categories) then categories.showNormal = true end
-  for kindIndex, kind in ipairs({ "Npc", "Object" }) do
-    for _, starterID in ipairs(starters[kindIndex] or {}) do
-      local friendly = kind == "Npc" and library.Npc.friendlyToFaction(starterID)
-      local faction = UnitFactionGroup("player")
-      if not (friendly == "A" and faction == "Horde") and not (friendly == "H" and faction == "Alliance") then
-        indexSpawns(record, entitySpawns(kind, starterID), seen)
-      end
-      checkpoint()
-    end
-  end
-  for _, itemID in ipairs(starters[3] or {}) do
-    for _, dropKind in ipairs({ { "Npc", "npcDrops" }, { "Object", "objectDrops" } }) do
-      for _, sourceID in ipairs(library.Item[dropKind[2]](itemID) or {}) do
-        indexSpawns(record, entitySpawns(dropKind[1], sourceID), seen)
-        checkpoint()
-      end
-    end
-    -- Books are their own pickup category. The other primary filters follow the
-    -- same precedence as Forever Quest Pins; repeatable/seasonal are extra gates.
-    if categories.showBooks then
-      record.categories = { showBooks = true }
-    else
-      local primary
-      for _, key in ipairs({ "showDungeon", "showPvP", "showClass", "showProfession", "showItemStart" }) do
-        if categories[key] then primary = key; break end
-      end
-      if not primary and not categories.showRepeatable and not categories.showSeasonal then primary = "showNormal" end
-      record.categories = {}
-      if primary then record.categories[primary] = true end
-      if categories.showRepeatable then record.categories.showRepeatable = true end
-      if categories.showSeasonal then record.categories.showSeasonal = true end
-    end
-  end
+  return sequenceSteps({
+    --- Visit direct NPC and object starters before item-drop sources.
+    ---@return function step Starter-kind iterator.
+    function()
+      return eachStep({ "Npc", "Object" },
+        --- Visit this quest's starters of one entity kind.
+        ---@param kind string Entity kind.
+        ---@param kindIndex number Starter-list index.
+        ---@return function step Starter iterator.
+        function(kind, kindIndex)
+          return eachStep(starters[kindIndex] or {},
+            --- Filter opposing-faction starters before indexing their coordinates.
+            ---@param starterID number Entity ID.
+            ---@return function|nil step Spawn iterator.
+            function(starterID)
+              local friendly = kind == "Npc" and library.Npc.friendlyToFaction(starterID)
+              local faction = UnitFactionGroup("player")
+              if not (friendly == "A" and faction == "Horde") and not (friendly == "H" and faction == "Alliance") then
+                return indexSpawns(record, entitySpawns(kind, starterID), seen)
+              end
+            end, true)
+        end, true)
+    end,
+    --- Resolve item-drop starters without processing a dense drop list in one slice.
+    ---@return function step Item iterator.
+    function()
+      return eachStep(starters[3] or {},
+        --- Index both NPC and object sources before applying item-start categories.
+        ---@param itemID number Starting item ID.
+        ---@return function step Source and category sequence.
+        function(itemID)
+          return sequenceSteps({
+            --- Expand one source list at a time.
+            ---@return function step Drop-kind iterator.
+            function()
+              return eachStep({ { "Npc", "npcDrops" }, { "Object", "objectDrops" } },
+                --- Query one item's source entities.
+                ---@param dropKind table Entity kind and getter.
+                ---@return function step Source iterator.
+                function(dropKind)
+                  return eachStep(library.Item[dropKind[2]](itemID) or {},
+                    --- Index one source's shared coordinates.
+                    ---@param sourceID number Entity ID.
+                    ---@return function step Spawn iterator.
+                    function(sourceID) return indexSpawns(record, entitySpawns(dropKind[1], sourceID), seen) end,
+                    true)
+                end, true)
+            end,
+            --- Preserve the existing primary category precedence for item-start quests.
+            function()
+              -- Books are their own pickup category. The other primary filters follow the
+              -- same precedence as Forever Quest Pins; repeatable/seasonal are extra gates.
+              if categories.showBooks then
+                record.categories = { showBooks = true }
+              else
+                local primary
+                for _, key in ipairs({ "showDungeon", "showPvP", "showClass", "showProfession", "showItemStart" }) do
+                  if categories[key] then primary = key; break end
+                end
+                if not primary and not categories.showRepeatable and not categories.showSeasonal then
+                  primary = "showNormal"
+                end
+                record.categories = {}
+                if primary then record.categories[primary] = true end
+                if categories.showRepeatable then record.categories.showRepeatable = true end
+                if categories.showSeasonal then record.categories.showSeasonal = true end
+              end
+            end,
+          })
+        end, true)
+    end,
+  })
 end
 
 --- Return completion with immediate event overrides for Forever's lagging quest APIs.
@@ -392,10 +478,9 @@ local function isComplete(id)
   if not completedLookup then
     local ids = C_QuestLog.GetAllCompletedQuestIDs()
     if ids then
-      local lookup, canYield = {}, coroutine.running() ~= nil
+      local lookup = {}
       for _, questID in ipairs(ids) do
         lookup[questID] = true
-        if canYield then checkpoint() end
       end
       -- Publish only a complete lookup; closing the map can cancel this pass.
       completedLookup = lookup
@@ -625,35 +710,65 @@ function module:UpdateLoading()
   loading:Show()
 end
 
---- Run a cancellable coroutine in budgeted Scheduler slices and expose errors explicitly.
----@param work function Coroutine body.
+--- Run explicit continuations in budgeted Scheduler slices and expose errors explicitly.
+---@param work function Setup action returning nested steps.
 ---@param done function Completion callback.
----@return table job Scheduler handle.
-local function scheduleWork(work, done)
-  local thread = coroutine.create(work)
-  --- Resume one bounded slice; coroutine failures must not publish partial pins.
-  local function run()
-    sliceStart = debugprofilestop()
-    local ok, message = coroutine.resume(thread)
-    if not ok then
-      module.error = "Quest data could not be processed: " .. tostring(message)
-      module:ClearPins()
-      module:CancelWork()
-      prn(module.error)
-      module:Refresh()
-      notifyOptions()
-      return
-    end
-    if coroutine.status(thread) ~= "dead" then
-      module:UpdateLoading()
-      return "continue"
-    end
+---@param afterCombat boolean|nil Defer native map-pin acquisition during combat.
+---@return table job Cancellable work handle.
+local function scheduleWork(work, done, afterCombat)
+  -- Keep native calls on the timer's normal Lua stack. A coroutine boundary can
+  -- turn a blocked operation into an opaque protected 'resume()' error in Forever.
+  local stack = { sequenceSteps({ work }) }
+  local job, run = {}, nil
+  --- Cancel whichever queued slice or combat wait currently owns this logical job.
+  function job:Cancel()
+    self.cancelled = true
+    if self.pending then self.pending:Cancel(); self.pending = nil end
+  end
+  --- Resume heavy work through the shared FIFO, never directly from a combat event.
+  local function enqueue()
+    if not job.cancelled then job.pending = queue:Enqueue(run, { initialDelay = 0.01 }) end
+  end
+  --- Wait independently so paused map rendering cannot block objective-nameplate updates.
+  local function waitForCombat()
+    job.pending = queue:After(enqueue, { afterCombat = true })
+  end
+  --- Execute one time slice without coroutines or replaying partially finished work.
+  ---@return string|nil result Scheduler continuation or completion.
+  run = function()
+    local sliceStart = debugprofilestop()
+    repeat
+      if job.cancelled then return end
+      -- MapCanvas acquisition configures protected mouse passthrough, even for hover rings.
+      if afterCombat and InCombatLockdown() then waitForCombat(); return end
+      local ok, child = pcall(stack[#stack])
+      if not ok then
+        module.error = "Quest data could not be processed: " .. tostring(child)
+        module:ClearPins()
+        module:CancelWork()
+        prn(module.error)
+        module:Refresh()
+        notifyOptions()
+        return
+      end
+      if type(child) == "function" then stack[#stack + 1] = child
+      elseif child == nil then stack[#stack] = nil
+      else assert(child == false, "Quest work returned an invalid continuation") end
+      if #stack == 0 then break end
+      -- Cheap work uses the full time budget rather than an item-count cap.
+      if debugprofilestop() - sliceStart >= BUDGET_MS then
+        module:UpdateLoading()
+        return "continue"
+      end
+    until false
+    job.pending = nil
     done()
     module:UpdateLoading()
   end
   -- The module coalesces requests itself. A keyed job would absorb a follow-up
   -- enqueued by done() before the Scheduler has released the finishing job's key.
-  return queue:Enqueue(run, { initialDelay = 0.01 })
+  if afterCombat and InCombatLockdown() then waitForCombat() else enqueue() end
+  return job
 end
 
 --- Detect protected values before inspecting quest or unit information.
@@ -711,14 +826,6 @@ local function objectiveIncomplete(objective)
   end
 end
 
---- Keep cursor artwork square when native health-bar anchors resize the marker.
----@param icon Frame Owned marker.
----@param width number Current width.
----@param height number Current height.
-local function keepNameplateIconSquare(icon, width, height)
-  if height > 0 and width ~= height then icon:SetWidth(height) end
-end
-
 --- Release an owned marker without relying on a removed unit's GUID.
 ---@param unit string Nameplate unit token.
 local function releaseNameplate(unit)
@@ -727,6 +834,7 @@ local function releaseNameplate(unit)
   nameplateFrames[unit] = nil
   frame:Hide()
   frame:ClearAllPoints()
+  frame.Icon:ClearAllPoints()
   frame:SetParent(nil)
   nameplatePool[#nameplatePool + 1] = frame
 end
@@ -749,22 +857,28 @@ local function updateNameplate(unit)
   if not plate or plate:IsForbidden() then releaseNameplate(unit); return end
   local host = plate.UnitFrame or plate
   if host:IsForbidden() then releaseNameplate(unit); return end
-  local anchor = host.healthBar or host.HealthBar or host
-  if anchor:IsForbidden() then releaseNameplate(unit); return end
+  local raidTarget = host.RaidTargetFrame
+  if not raidTarget or raidTarget:IsForbidden() then releaseNameplate(unit); return end
   local frame = nameplateFrames[unit] or table.remove(nameplatePool)
   if not frame then
     frame = CreateFrame("Frame")
-    frame:SetSize(16, 16)
     frame.Icon = frame:CreateTexture(nil, "OVERLAY")
-    frame.Icon:SetAllPoints(frame)
-    frame:SetScript("OnSizeChanged", keepNameplateIconSquare)
   end
   nameplateFrames[unit] = frame
   frame:SetParent(host)
-  frame:SetFrameLevel(anchor:GetFrameLevel() + 1)
+  frame:SetFrameLevel(math.max(0, raidTarget:GetFrameLevel() - 1))
   frame:ClearAllPoints()
-  frame:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -6, 0)
-  frame:SetPoint("BOTTOMRIGHT", anchor, "BOTTOMLEFT", -6, 0)
+  -- Follow native bounds without inheriting the raid marker's hidden state.
+  frame:SetAllPoints(raidTarget)
+  if objective == "loot" then
+    frame:SetPoint("TOPLEFT", raidTarget, "TOPLEFT", 0, 2)
+    frame:SetPoint("BOTTOMRIGHT", raidTarget, "BOTTOMRIGHT", 0, 2)
+  else
+    frame:SetPoint("TOPLEFT", raidTarget, "TOPLEFT", -2, 0)
+    frame:SetPoint("BOTTOMRIGHT", raidTarget, "BOTTOMRIGHT", -2, 0)
+  end
+  frame.Icon:ClearAllPoints()
+  frame.Icon:SetAllPoints(frame)
   if frame.kind ~= objective then
     frame.Icon:SetTexture(objective == "kill" and "Interface\\Cursor\\Attack"
       or "Interface\\GossipFrame\\VendorGossipIcon")
@@ -796,11 +910,16 @@ function module:RequestNameplateRefresh()
   if self.nameplateJob then self.nameplateAgain = true; return end
   self.nameplateAgain = false
   --- Index only unfinished objectives in the player's current quest log.
+  ---@return function step Quest lookup and visible-marker update sequence.
   local function work()
     local lookup, pending = {}, nil
-    for index = 1, C_QuestLog.GetNumQuestLogEntries() do
+    local index, count = 0, C_QuestLog.GetNumQuestLogEntries()
+    --- Read the next quest-log entry before resolving its objective definitions.
+    ---@return function|boolean|nil child Quest iterator or continuation state.
+    local function logStep()
+      index = index + 1
+      if index > count then return end
       local info = C_QuestLog.GetInfo(index)
-      checkpoint()
       if not info or restricted(info.isHeader) or restricted(info.questID)
         or restricted(info.isComplete) or restricted(info.isFailed) then
         pending = pending or "Quest nameplates are waiting for accessible quest-log data."
@@ -809,73 +928,102 @@ function module:RequestNameplateRefresh()
         and info.isComplete ~= -1 and not removed[info.questID]
         and not (completed[info.questID] and not accepted[info.questID]) then
         local id = info.questID
-        local definitions = questObjectiveDefinitions(id)
-        checkpoint()
-        local objectives = C_QuestLog.GetQuestObjectives(id)
-        checkpoint()
-        if not definitions then
-          pending = pending or ("QuestieDB is missing objective data for quest " .. id .. ".")
-        elseif not objectives or (#objectives == 0 and #definitions > 0) then
-          pending = pending or ("Quest nameplates are waiting for objective data for quest " .. id .. ".")
-        else
-          for objectiveIndex, objective in ipairs(objectives) do
-            local definition = definitions[objectiveIndex]
-            if not definition and not restricted(objective.type)
-              and (objective.type == "monster" or objective.type == "item") then
-              pending = pending or ("QuestieDB is missing objective definitions for quest " .. id .. ".")
-            elseif definition and (definition.type == "monster" or definition.type == "killcredit"
-              or definition.type == "item") then
-              local expectedType = definition.type == "item" and "item" or "monster"
-              local incomplete = objectiveIncomplete(objective)
-              if restricted(objective.type) or objective.type ~= expectedType or incomplete == nil then
-                pending = pending or ("Quest nameplates cannot match objective data for quest " .. id .. ".")
-              elseif incomplete then
-                local marker = definition.type == "item" and "loot" or "kill"
-                -- QuestieDB's icon overrides use Questie's 1=kill and 2=loot.
-                -- Other overrides denote talk/interact/etc., not kill or loot targets.
-                if definition.icon and definition.icon ~= 0 then
-                  marker = definition.icon == 1 and "kill" or (definition.icon == 2 and "loot" or nil)
-                end
-                if marker then
-                  local ids
-                  if definition.type == "item" then
-                    if not objectiveDrops[definition.id] then
-                      objectiveDrops[definition.id] = library.Item.npcDrops(definition.id) or {}
-                      checkpoint()
+        local definitions, objectives
+        return sequenceSteps({
+          --- Fetch cached database definitions separately from native progress.
+          function() definitions = questObjectiveDefinitions(id) end,
+          --- Read the current native snapshot.
+          function() objectives = C_QuestLog.GetQuestObjectives(id) end,
+          --- Validate progress before visiting individual objectives.
+          ---@return function|nil step Objective iterator.
+          function()
+            if not definitions then
+              pending = pending or ("QuestieDB is missing objective data for quest " .. id .. ".")
+              return
+            elseif not objectives or (#objectives == 0 and #definitions > 0) then
+              pending = pending or ("Quest nameplates are waiting for objective data for quest " .. id .. ".")
+              return
+            end
+            return eachStep(objectives,
+              --- Resolve only unfinished kill/loot sources, retaining native row order.
+              ---@param objective table Native progress.
+              ---@param objectiveIndex number Native row index.
+              ---@return function|nil step Source iterator.
+              function(objective, objectiveIndex)
+                local definition = definitions[objectiveIndex]
+                if not definition and not restricted(objective.type)
+                  and (objective.type == "monster" or objective.type == "item") then
+                  pending = pending or ("QuestieDB is missing objective definitions for quest " .. id .. ".")
+                elseif definition and (definition.type == "monster" or definition.type == "killcredit"
+                  or definition.type == "item") then
+                  local expectedType = definition.type == "item" and "item" or "monster"
+                  local incomplete = objectiveIncomplete(objective)
+                  if restricted(objective.type) or objective.type ~= expectedType or incomplete == nil then
+                    pending = pending or ("Quest nameplates cannot match objective data for quest " .. id .. ".")
+                  elseif incomplete then
+                    local marker = definition.type == "item" and "loot" or "kill"
+                    -- QuestieDB's icon overrides use Questie's 1=kill and 2=loot.
+                    -- Other overrides denote talk/interact/etc., not kill or loot targets.
+                    if definition.icon and definition.icon ~= 0 then
+                      marker = definition.icon == 1 and "kill" or (definition.icon == 2 and "loot" or nil)
                     end
-                    ids = objectiveDrops[definition.id]
-                  else ids = definition.ids or { definition.id } end
-                  for _, npcID in ipairs(ids) do
-                    -- Like Questie, the first unfinished objective determines the icon.
-                    if not lookup[npcID] then lookup[npcID] = marker end
-                    checkpoint()
+                    if marker then
+                      local ids
+                      if definition.type == "item" then
+                        if not objectiveDrops[definition.id] then
+                          objectiveDrops[definition.id] = library.Item.npcDrops(definition.id) or {}
+                        end
+                        ids = objectiveDrops[definition.id]
+                      else ids = definition.ids or { definition.id } end
+                      return eachStep(ids,
+                        --- Retain Questie's first applicable unfinished objective.
+                        ---@param npcID number Creature ID.
+                        function(npcID)
+                          if not lookup[npcID] then lookup[npcID] = marker end
+                        end, true)
+                    end
                   end
                 end
-              end
-            end
-            checkpoint()
-          end
+              end, true)
+          end,
+        })
+      end
+      return false
+    end
+    return sequenceSteps({
+      --- Build the complete accepted-quest lookup before publishing it.
+      ---@return function step Quest-log iterator.
+      function() return logStep end,
+      --- Publish the lookup and explain any unavailable native data.
+      function()
+        nameplateObjectives = lookup
+        if pending ~= module.nameplateStatus then
+          module.nameplateStatus = pending
+          if pending then prn(pending) end
+          notifyOptions()
         end
-      end
-      checkpoint()
-    end
-    nameplateObjectives = lookup
-    if pending ~= module.nameplateStatus then
-      module.nameplateStatus = pending
-      if pending then prn(pending) end
-      notifyOptions()
-    end
-    for _, plate in ipairs(C_NamePlate.GetNamePlates()) do
-      if not plate:IsForbidden() then
-        local unit = plate.namePlateUnitToken
-        if not restricted(unit) and type(unit) == "string" then nameplateUnits[unit] = true end
-      end
-      checkpoint()
-    end
-    -- Added/removed events can mutate the unit set between slices; do not yield inside pairs().
-    local units = {}
-    for unit in pairs(nameplateUnits) do units[#units + 1] = unit end
-    for _, unit in ipairs(units) do updateNameplate(unit); checkpoint() end
+      end,
+      --- Discover plates already visible when the feature was enabled.
+      ---@return function step Native plate iterator.
+      function()
+        return eachStep(C_NamePlate.GetNamePlates(),
+          --- Record accessible unit tokens without mutating native frames.
+          ---@param plate Frame Native nameplate.
+          function(plate)
+            if not plate:IsForbidden() then
+              local unit = plate.namePlateUnitToken
+              if not restricted(unit) and type(unit) == "string" then nameplateUnits[unit] = true end
+            end
+          end, true)
+      end,
+      --- Snapshot event-owned tokens before a pass that can span frames.
+      ---@return function step Cached marker update iterator.
+      function()
+        local units = {}
+        for unit in pairs(nameplateUnits) do units[#units + 1] = unit end
+        return eachStep(units, updateNameplate, true)
+      end,
+    })
   end
   --- Apply a single follow-up if quest state changed while the snapshot was being built.
   local function done()
@@ -913,28 +1061,45 @@ function module:ShowSpawnPins(pin)
   local mapID = map:GetMapID()
   self.spawnOwner, self.spawnGroup = pin, group
   --- Deduplicate shared quests before drawing, and respect exploration filters.
+  ---@return function step Coordinate collection and drawing sequence.
   local function work()
     local points, seen = {}, {}
-    for _, quest in ipairs(group.quests) do
-      local starts = byMap[mapID] and byMap[mapID][quest.id]
-      for _, point in ipairs(starts and starts.spawnPoints or {}) do
-        if not seen[point.key] then
-          seen[point.key] = true
-          local areas = not settings().showUnexplored
-            and C_MapExplorationInfo.GetExploredAreaIDsAtPosition(mapID, CreateVector2D(point.x, point.y))
-          if settings().showUnexplored or (areas and #areas > 0) then points[#points + 1] = point end
+    return sequenceSteps({
+      --- Collect the visible union before allocating any rings.
+      ---@return function step Hovered-quest iterator.
+      function()
+        return eachStep(group.quests,
+          --- Use only the hovered quests' cached coordinates.
+          ---@param quest table Quest record.
+          ---@return function step Coordinate iterator.
+          function(quest)
+            local starts = byMap[mapID] and byMap[mapID][quest.id]
+            return eachStep(starts and starts.spawnPoints or {},
+              --- Filter and deduplicate one possible starter coordinate.
+              ---@param point table Normalized coordinates.
+              function(point)
+                if not seen[point.key] then
+                  seen[point.key] = true
+                  local areas = not settings().showUnexplored
+                    and C_MapExplorationInfo.GetExploredAreaIDsAtPosition(mapID, CreateVector2D(point.x, point.y))
+                  if settings().showUnexplored or (areas and #areas > 0) then points[#points + 1] = point end
+                end
+              end, true)
+          end, true)
+      end,
+      --- Draw the completed visible union in budgeted native pin operations.
+      ---@return function|nil step Ring iterator, unless only one location exists.
+      function()
+        group.spawnCount = #points
+        -- A ring on a single fixed starter adds no useful location information.
+        if #points > 1 then
+          return eachStep(points,
+            --- Allocate one noninteractive native ring.
+            ---@param point table Normalized coordinates.
+            function(point) map:AcquirePin(SPAWN_TEMPLATE, point) end, true)
         end
-        checkpoint()
-      end
-    end
-    group.spawnCount = #points
-    -- A ring on a single fixed starter adds no useful location information.
-    if #points > 1 then
-      for _, point in ipairs(points) do
-        map:AcquirePin(SPAWN_TEMPLATE, point)
-        checkpoint()
-      end
-    end
+      end,
+    })
   end
   --- Refresh the count without restarting an unchanged hovered cloud.
   local function done()
@@ -945,7 +1110,7 @@ function module:ShowSpawnPins(pin)
   end
   --- Start budgeted drawing after a continuous hover, without holding the render FIFO.
   local function begin()
-    module.spawnJob = scheduleWork(work, done)
+    module.spawnJob = scheduleWork(work, done, true)
   end
   self.spawnJob = queue:After(begin, { initialDelay = 0.2 })
 end
@@ -955,7 +1120,8 @@ function module:StartIndex()
   library = _G.LibQuestieDB
   self.indexing = true
   self.indexProcessed, self.indexTotal = 0, nil
-  --- Decode each quest once, yielding inside dense spawn lists as well as between quests.
+  --- Decode each quest once, splitting dense spawn lists as well as the full quest pass.
+  ---@return function step Metadata initialization and quest index sequence.
   local function build()
     local support = library.Support.Get("ZoneDB")
     assert(support and support.private, "QuestieDB is missing Forever zone data.")
@@ -971,22 +1137,48 @@ function module:StartIndex()
     }
     assert(type(zones.dungeons) == "table", "QuestieDB is missing dungeon data.")
     zones.dungeonAreas = {}
-    for area, dungeon in pairs(zones.dungeons) do
-      zones.dungeonAreas[area] = dungeon
-      for _, alias in ipairs(dungeon[2] or {}) do zones.dungeonAreas[alias] = dungeon end
-      checkpoint()
-    end
-    records, byMap, spawnCache = {}, {}, { Npc = {}, Object = {}, positions = {} }
-    starterNames = { Npc = {}, Object = {}, Item = {} }
-    local xpSupport = library.Support.Get("QuestXP")
-    module.baseXP = xpSupport and xpSupport.db
-    local ids = library.Quest.GetAllIds()
-    module.indexTotal = #ids
-    for position, id in ipairs(ids) do
-      indexQuest(id)
-      module.indexProcessed = position
-      checkpoint()
-    end
+    return sequenceSteps({
+      --- Cache dungeon aliases before resolving any starter coordinates.
+      ---@return function step Dungeon iterator.
+      function()
+        return eachStep(zones.dungeons,
+          --- Share one dungeon descriptor across its area aliases.
+          ---@param dungeon table Dungeon metadata.
+          ---@param area number Area ID.
+          ---@return function step Alias iterator.
+          function(dungeon, area)
+            zones.dungeonAreas[area] = dungeon
+            return eachStep(dungeon[2] or {},
+              --- Resolve an alternate area to the same dungeon.
+              ---@param alias number Area ID.
+              function(alias) zones.dungeonAreas[alias] = dungeon end, true)
+          end)
+      end,
+      --- Start a fresh per-zone index after metadata is ready.
+      ---@return function step Quest iterator.
+      function()
+        records, byMap, spawnCache = {}, {}, { Npc = {}, Object = {}, positions = {} }
+        starterNames = { Npc = {}, Object = {}, Item = {} }
+        local xpSupport = library.Support.Get("QuestXP")
+        module.baseXP = xpSupport and xpSupport.db
+        local ids = library.Quest.GetAllIds()
+        module.indexTotal = #ids
+        return eachStep(ids,
+          --- Finish one quest's spawn work before reporting indexing progress.
+          ---@param id number Quest ID.
+          ---@param position number Quest index.
+          ---@return function step Quest and progress sequence.
+          function(id, position)
+            return sequenceSteps({
+              --- Read and expand the quest's starters once.
+              ---@return function|nil step Starter iterator.
+              function() return indexQuest(id) end,
+              --- Count only fully indexed quests.
+              function() module.indexProcessed = position end,
+            })
+          end, true)
+      end,
+    })
   end
   --- Release temporary entity copies and draw the latest requested zone.
   local function done()
@@ -1002,59 +1194,108 @@ end
 --- Reconcile pins for the viewed zone; aggregate colocated quests into one native pin.
 ---@param map table Owning map.
 ---@param mapID number Displayed map.
+---@return function step Completion, grouping, and native pin reconciliation sequence.
 local function drawZone(map, mapID)
   local _, _, raceID = UnitRace("player")
   local _, _, classID = UnitClass("player")
   local raceMask = library.Enum.raceMaskById[raceID]
   assert(raceMask, "QuestieDB does not recognize this character's race.")
-  local player = { level = UnitLevel("player"), race = raceMask, class = 2 ^ (classID - 1),
-    skills = {}, holidays = activeHolidays() }
+  local player = { level = UnitLevel("player"), race = raceMask, class = 2 ^ (classID - 1), skills = {} }
   local groups = {}
-  for id, points in pairs(byMap[mapID] or {}) do
-    local record = records[id]
-    if passesFilters(record) and eligible(record, player) then
-      for _, point in ipairs(points) do
-        local exploredAreas = not settings().showUnexplored
-          and C_MapExplorationInfo.GetExploredAreaIDsAtPosition(mapID, CreateVector2D(point.x, point.y))
-        local explored = settings().showUnexplored or (exploredAreas and #exploredAreas > 0)
-        if explored then
-          local group = groups[point.key]
-          if not group then
-            group = { x = point.x, y = point.y, quests = {} }
-            groups[point.key] = group
+  return sequenceSteps({
+    --- Prepare calendar gating before testing seasonal quests.
+    ---@return function|nil step Calendar iterator, unless cached.
+    function() return activeHolidaySteps(player) end,
+    --- Build completion state in slices before eligibility reads it.
+    ---@return function|nil step Completion lookup iterator.
+    function()
+      if completedLookup then return end
+      local ids = C_QuestLog.GetAllCompletedQuestIDs()
+      if not ids then return end
+      local lookup = {}
+      return sequenceSteps({
+        --- Copy native completion IDs without publishing partial state.
+        ---@return function step Completion ID iterator.
+        function()
+          return eachStep(ids,
+            --- Record a completed quest.
+            ---@param id number Quest ID.
+            function(id) lookup[id] = true end, true)
+        end,
+        --- Publish only after all completion IDs are copied.
+        function() completedLookup = lookup end,
+      })
+    end,
+    --- Group visible starts while preserving current eligibility rules.
+    ---@return function step Zone quest iterator.
+    function()
+      return eachStep(byMap[mapID] or {},
+        --- Check one quest before visiting its spaced starter pins.
+        ---@param points table Starter coordinates.
+        ---@param id number Quest ID.
+        ---@return function|nil step Visible coordinate iterator.
+        function(points, id)
+          local record = records[id]
+          if passesFilters(record) and eligible(record, player) then
+            return eachStep(points,
+              --- Add an explored coordinate to its colocated quest group.
+              ---@param point table Normalized starter.
+              function(point)
+                local exploredAreas = not settings().showUnexplored
+                  and C_MapExplorationInfo.GetExploredAreaIDsAtPosition(mapID, CreateVector2D(point.x, point.y))
+                local explored = settings().showUnexplored or (exploredAreas and #exploredAreas > 0)
+                if explored then
+                  local group = groups[point.key]
+                  if not group then
+                    group = { x = point.x, y = point.y, quests = {} }
+                    groups[point.key] = group
+                  end
+                  group.quests[#group.quests + 1] = record
+                end
+              end, true)
           end
-          group.quests[#group.quests + 1] = record
-        end
-        checkpoint()
-      end
-    end
-    checkpoint()
-  end
-  -- Keep unchanged native frames across quest-log churn. Only changed groups
-  -- touch the pin pool, which also keeps a hovered tooltip from flickering.
-  for key, pin in pairs(pins) do
-    if not groups[key] then map:RemovePin(pin); pins[key] = nil end
-    checkpoint()
-  end
-  for key, group in pairs(groups) do
-    table.sort(group.quests,
-      --- Keep shared-pin tooltips and hide menus ordered by localized quest name.
-      ---@param a table Quest record.
-      ---@param b table Quest record.
-      ---@return boolean before
-      function(a, b) return (a.name or tostring(a.id)) < (b.name or tostring(b.id)) end)
-    local ids = {}
-    group.spawnCount = byMap[mapID][group.quests[1].id].spawnCount
-    for _, quest in ipairs(group.quests) do ids[#ids + 1] = tostring(quest.id) end
-    group.signature = table.concat(ids, ":")
-    local pin = pins[key]
-    if not pin then pins[key] = map:AcquirePin(PIN_TEMPLATE, group)
-    elseif pin.group.signature ~= group.signature then
-      pin:OnAcquired(group)
-      if GameTooltip:IsOwned(pin) then pin:OnMouseEnter() end
-    end
-    checkpoint()
-  end
+        end)
+    end,
+    -- Keep unchanged native frames across quest-log churn. Only changed groups
+    -- touch the pin pool, which also keeps a hovered tooltip from flickering.
+    --- Release only native frames that are no longer in the visible union.
+    ---@return function step Existing pin iterator.
+    function()
+      return eachStep(pins,
+        --- Remove one obsolete frame.
+        ---@param pin Frame Owned pin.
+        ---@param key string Coordinate key.
+        function(pin, key)
+          if not groups[key] then map:RemovePin(pin); pins[key] = nil end
+        end)
+    end,
+    --- Reuse unchanged frames and acquire only new visible groups.
+    ---@return function step Visible group iterator.
+    function()
+      return eachStep(groups,
+        --- Reconcile one colocated quest pin.
+        ---@param group table Visible quests and coordinates.
+        ---@param key string Coordinate key.
+        function(group, key)
+          table.sort(group.quests,
+            --- Keep shared-pin tooltips and hide menus ordered by localized quest name.
+            ---@param a table Quest record.
+            ---@param b table Quest record.
+            ---@return boolean before
+            function(a, b) return (a.name or tostring(a.id)) < (b.name or tostring(b.id)) end)
+          local ids = {}
+          group.spawnCount = byMap[mapID][group.quests[1].id].spawnCount
+          for _, quest in ipairs(group.quests) do ids[#ids + 1] = tostring(quest.id) end
+          group.signature = table.concat(ids, ":")
+          local pin = pins[key]
+          if not pin then pins[key] = map:AcquirePin(PIN_TEMPLATE, group)
+          elseif pin.group.signature ~= group.signature then
+            pin:OnAcquired(group)
+            if GameTooltip:IsOwned(pin) then pin:OnMouseEnter() end
+          end
+        end)
+    end,
+  })
 end
 
 --- Coalesce updates, cancel obsolete zone work, and do nothing while the map is closed.
@@ -1083,14 +1324,15 @@ function module:RequestRefresh()
   if self.refreshJob then self.refreshAgain = true; return end
   self.refreshMapID, self.refreshAgain = mapID, false
   --- Build and publish only the viewed zone.
-  local function work() drawZone(map, mapID) end
+  ---@return function step Zone reconciliation sequence.
+  local function work() return drawZone(map, mapID) end
   --- Re-run once if quest state changed during the pass.
   local function done()
     module.refreshJob, module.refreshStarted = nil, nil
     if module.refreshAgain then module:RequestRefresh() end
   end
   self.refreshStarted = GetTime()
-  self.refreshJob = scheduleWork(work, done)
+  self.refreshJob = scheduleWork(work, done, true)
   self:UpdateLoading()
 end
 
@@ -1122,6 +1364,18 @@ function module:ToggleQuestHidden(id, name)
   if db.char.quests.hidden[id] then self:UnhideQuest(id) else self:HideQuest(id, name) end
 end
 
+--- Compare native or Lua-created waypoints without relying on Lua-only vector mixins.
+---@param left table|nil First waypoint.
+---@param right table|nil Second waypoint.
+---@return boolean equal Same map and coordinates.
+local function sameWaypoint(left, right)
+  if not left or not right or left.uiMapID ~= right.uiMapID then return false end
+  local x, y = left.position:GetXY()
+  local otherX, otherY = right.position:GetXY()
+  -- Native vector round trips can round Lua coordinates to single precision.
+  return math.abs(x - otherX) <= 1e-7 and math.abs(y - otherY) <= 1e-7
+end
+
 --- Track a quest starter using Blizzard's user waypoint, remembering what we replace.
 ---@param pin table Clicked pin.
 function module:TrackPin(pin)
@@ -1132,8 +1386,7 @@ function module:TrackPin(pin)
   end
   if self.waypoint then
     local current = C_Map.GetUserWaypoint()
-    if not current or current.uiMapID ~= self.waypoint.uiMapID
-      or not current.position:IsEqualTo(self.waypoint.position) or not C_SuperTrack.IsSuperTrackingUserWaypoint() then
+    if not sameWaypoint(current, self.waypoint) or not C_SuperTrack.IsSuperTrackingUserWaypoint() then
       -- A new user destination becomes the rollback target for a later click.
       self.waypoint, self.previousWaypoint, self.previousTracking = nil, nil, nil
     end
@@ -1164,8 +1417,7 @@ end
 function module:RestoreWaypoint()
   if not self.waypoint then return end
   local current = C_Map.GetUserWaypoint()
-  if current and current.uiMapID == self.waypoint.uiMapID
-    and current.position:IsEqualTo(self.waypoint.position) then
+  if sameWaypoint(current, self.waypoint) then
     local wasTracking = C_SuperTrack.IsSuperTrackingUserWaypoint()
     if self.previousWaypoint then C_Map.SetUserWaypoint(self.previousWaypoint) else C_Map.ClearUserWaypoint() end
     if wasTracking then

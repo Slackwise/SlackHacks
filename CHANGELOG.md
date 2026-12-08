@@ -1,5 +1,11 @@
 # SlackHacks Changelog
 
+## v54
+
+### Quests
+- Finalized appearance of nameplate markers
+- Fixed several in-combat errors
+
 ## v53
 
 ### Quests

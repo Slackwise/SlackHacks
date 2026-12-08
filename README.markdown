@@ -63,7 +63,8 @@ unexplored areas, and click-to-track. Both controls share the same saved setting
 Map filters, Alt-click, and hidden-quest controls are disabled while pins are turned off or unavailable.
 **Show Quest Objectives on Nameplates**, above Alt-click, is enabled by default once the module is enabled.
 It adds native transparent attack-cursor sword (kill) and vendor-bag (loot) icons for unfinished objectives of quests in your log.
-Icons stay square, match the health bar's height, and sit 6 pixels to its left,
+Icons use the native raid-marker position but draw underneath Blizzard's raid marker, without changing it.
+Both match the raid marker's size without padding or extra scaling; the loot bag is shifted up 2 pixels and the sword left 2 pixels. They work
 independently of map pins. Objective definitions and item-drop sources are cached; quest updates share the
 existing cancellable 2ms work queue, and newly visible plates use a cached NPC lookup without database scans.
 Like Questie, markers are suppressed inside Forever instances; forbidden plates and restricted unit data
@@ -88,7 +89,12 @@ character; shared pins offer separate Hide/Unhide actions. **Show Hidden Quests*
 groupbox and the map's **Map Filter** menu, temporarily displays hidden quests so you can Alt-click to unhide them without bypassing
 eligibility/category filters. The **Hidden Quests** list has individual **Unhide** buttons
 and **Unhide All**. Disabling this module removes its pins, events, pending work, and owned waypoint changes.
-The database index is built in cancellable 2ms slices on first map use. A native loading spinner, left of
+The database index is built in cancellable 2ms slices on first map use. Quest work uses explicit
+Scheduler continuations rather than coroutines to avoid Forever's protected `resume()` boundary.
+Map-pin and hover-ring rendering waits until combat ends to avoid protected mouse-passthrough calls;
+nameplate progress updates continue independently, and closing the map cancels deferred rendering.
+Waypoint setting is not deferred; clicking an existing pin still sets its waypoint immediately during combat.
+A native loading spinner, left of
 the bottom-right side-panel toggle, shows indexing progress until the initial pins are ready;
 slower zone updates also show the indicator.
 Completed indexes are cached, but closing the map before indexing finishes discards partial work.

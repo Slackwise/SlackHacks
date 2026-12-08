@@ -1,7 +1,24 @@
 -- Run from the addon root with Lua 5.1.
+local resume = coroutine.resume
+--- Reproduce the client's blocked coroutine boundary throughout map and nameplate tests.
+function coroutine.resume() error("ADDON_ACTION_BLOCKED: protected function 'resume()'") end
+
 local forever, alt, now, scriptMS = true, false, 0, 0
 local shift = false
 local timers, callbacks, notices = {}, {}, {}
+local combat, combatFrames = false, {}
+--- Report native combat lockdown independently of instance state.
+---@return boolean locked
+function InCombatLockdown() return combat end
+--- Dispatch combat transitions to Scheduler's temporary event subscribers.
+---@param active boolean Whether combat is active.
+local function setCombat(active)
+  combat = active
+  local event = active and "PLAYER_REGEN_DISABLED" or "PLAYER_REGEN_ENABLED"
+  for frame in pairs(combatFrames) do
+    if frame.events[event] then frame.scripts.OnEvent(frame, event) end
+  end
+end
 local reads, spawnReads, acquisitions, releases, completionReads = 0, 0, 0, 0, 0
 local ringAcquisitions = 0
 local questReadCost, activeQueryCost = 0.25, 0
@@ -125,6 +142,7 @@ Enum = { UIMapType = { Cosmic = 0, World = 1, Continent = 2, Zone = 3, Dungeon =
 Enum.SuperTrackingType = { Quest = 0, UserWaypoint = 1, Corpse = 2, MapPin = 3, Vignette = 4, Content = 5 }
 local mapTypes = { [10] = 3, [20] = 3, [30] = 2, [40] = 1, [50] = 4 }
 local waypoint, trackedQuest, trackedWaypoint, otherTracking
+local waypointRoundoff = 0
 C_Map = {
   --- Return native map metadata.
   ---@param id number Map ID.
@@ -135,7 +153,16 @@ C_Map = {
   CanSetUserWaypointOnMap = function() return true end,
   --- Return the current user waypoint.
   ---@return table|nil point
-  GetUserWaypoint = function() return waypoint end,
+  GetUserWaypoint = function()
+    if not waypoint then return end
+    local x, y = waypoint.position:GetXY()
+    x, y = x + waypointRoundoff, y + waypointRoundoff
+    return { uiMapID = waypoint.uiMapID, position = {
+      --- Native API vectors expose coordinates, not Lua Vector2DMixin methods.
+      ---@return number, number x, y
+      GetXY = function() return x, y end,
+    } }
+  end,
   --- Replace the user waypoint.
   ---@param value table Point.
   SetUserWaypoint = function(value) waypoint = value end,
@@ -148,6 +175,9 @@ C_Map = {
 ---@return table vector
 function CreateVector2D(x, y)
   local vector = { x = x, y = y }
+  --- Expose the coordinate getter shared by native and Lua-created vectors.
+  ---@return number, number x, y
+  function vector:GetXY() return self.x, self.y end
   --- Compare native positions.
   ---@param other table Vector.
   ---@return boolean equal
@@ -477,6 +507,7 @@ local lib = {
     ---@param fields table Field names.
     ---@return table values
     GetAll = function(id, fields)
+      assert(not coroutine.running(), "Quest database reads must run on the normal scheduler stack")
       reads = reads + 1
       scriptMS = scriptMS + questReadCost
       if not quests[id] then return end
@@ -671,7 +702,15 @@ function CreateFrame(kind, name, parent, template)
   if not template then
     assert(kind == "Frame" and not name and not parent)
     scriptMS = scriptMS + 0.15
-    local frame = { points = {}, scripts = {} }
+    local frame = { points = {}, scripts = {}, events = {} }
+    --- Record Scheduler's combat subscriptions.
+    ---@param event string Native event.
+    function frame:RegisterEvent(event)
+      assert(event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED")
+      self.events[event], combatFrames[self] = true, true
+    end
+    --- Release combat subscriptions when the last waiting job finishes or is cancelled.
+    function frame:UnregisterAllEvents() self.events = {}; combatFrames[self] = nil end
     --- Record native widget callbacks without adding timers or game events.
     ---@param event string Widget callback.
     ---@param callback function Handler.
@@ -695,19 +734,29 @@ function CreateFrame(kind, name, parent, template)
         self:SetSize(self.width, relative.height)
       end
     end
+    --- Bind the marker to the native raid-marker rectangle without offsets.
+    ---@param relative table Native raid-marker frame.
+    function frame:SetAllPoints(relative)
+      self.relative, self.allPoints = relative, relative
+      self:SetSize(relative.width, relative.height)
+    end
     --- Clear the old plate anchor.
-    function frame:ClearAllPoints() self.relative = nil; self.points = {} end
+    function frame:ClearAllPoints() self.relative, self.allPoints = nil, nil; self.points = {} end
     --- Record marker dimensions.
     ---@param width number Width.
     ---@param height number Height.
     function frame:SetSize(width, height)
       local changed = self.width ~= width or self.height ~= height
       self.width, self.height = width, height
+      if self.Icon and self.Icon.allPoints == self then self.Icon:SetSize(width, height) end
       if changed and self.scripts.OnSizeChanged then self.scripts.OnSizeChanged(self, width, height) end
     end
     --- Apply the callback's width adjustment with native size-change semantics.
     ---@param width number New width.
     function frame:SetWidth(width) self:SetSize(width, self.height) end
+    --- Return the native marker dimensions when its objective type changes.
+    ---@return number, number width, height
+    function frame:GetSize() return self.width, self.height end
     --- Show the marker.
     function frame:Show() self.shown = true end
     --- Hide the marker.
@@ -716,9 +765,27 @@ function CreateFrame(kind, name, parent, template)
     ---@return table texture
     function frame:CreateTexture()
       local texture = {}
-      --- Fill the marker.
-      ---@param owner table Marker.
-      function texture:SetAllPoints(owner) self.owner = owner end
+      --- Record the artwork's independent native raid-marker anchor.
+      ---@param point string Texture anchor.
+      ---@param owner table Native raid-marker frame.
+      ---@param relativePoint string Relative anchor.
+      ---@param x number Horizontal offset.
+      ---@param y number Vertical offset.
+      function texture:SetPoint(point, owner, relativePoint, x, y)
+        self.point, self.owner, self.relativePoint, self.x, self.y = point, owner, relativePoint, x, y
+      end
+      --- Fill the owned marker using native texture anchors.
+      ---@param owner table Owned marker.
+      function texture:SetAllPoints(owner)
+        self.owner, self.allPoints = owner, owner
+        self:SetSize(owner.width, owner.height)
+      end
+      --- Release native nameplate references on recycling.
+      function texture:ClearAllPoints() self.point, self.owner, self.allPoints = nil, nil, nil end
+      --- Record the rendered artwork dimensions independently of the marker frame.
+      ---@param width number Width.
+      ---@param height number Height.
+      function texture:SetSize(width, height) self.width, self.height = width, height end
       --- Record the native icon.
       ---@param value string Texture.
       function texture:SetTexture(value) self.texture = value end
@@ -786,6 +853,7 @@ function map:RemoveDataProvider(value) value:RemoveAllData(); value.owningMap = 
 ---@param group table Group.
 ---@return table pin
 function map:AcquirePin(template, group)
+  assert(not combat, "ADDON_ACTION_BLOCKED: protected Frame:SetPassThroughButtons() during pin acquisition")
   local isRing = template == "SlackHacksQuestSpawnPinTemplate"
   assert(isRing or template == "SlackHacksQuestPinTemplate")
   if isRing then
@@ -1080,6 +1148,27 @@ for index = 1, 128 do
     "Native hover rings must use normalized QuestieDB coordinates")
 end
 assert(densePin.group.spawnCount == 128, "The tooltip count must agree with the actual hover cloud")
+densePin:OnMouseLeave()
+setCombat(true)
+local beforeCombatRings = ringAcquisitions
+densePin:OnMouseEnter()
+drain()
+assert(module.spawnJob and ringAcquisitions == beforeCombatRings and next(combatFrames),
+  "Hovering in combat must wait without acquiring native pins or polling")
+densePin:OnMouseLeave()
+assert(not next(combatFrames), "Leaving a combat-deferred hover must release combat subscriptions")
+setCombat(false); drain()
+assert(not next(spawnRings()) and ringAcquisitions == beforeCombatRings,
+  "A cancelled hover must not draw stale rings after combat")
+densePin:OnMouseEnter()
+assert(tick() and tick() and #spawnRings() > 0 and #spawnRings() < 128)
+local partialRings = #spawnRings()
+setCombat(true); drain()
+assert(module.spawnJob and #spawnRings() == partialRings,
+  "Entering combat between hover slices must pause further native acquisitions")
+setCombat(false); drain()
+assert(#spawnRings() == 128 and not next(combatFrames),
+  "Hover drawing must resume its existing continuation without duplicates or leaked subscriptions")
 local beforeShiftRings = ringAcquisitions
 shift = true
 densePin:OnEvent("MODIFIER_STATE_CHANGED", "LSHIFT")
@@ -1104,6 +1193,34 @@ fixedPin:OnMouseEnter()
 drain()
 assert(not next(spawnRings()), "A single fixed starter does not need a redundant hover ring")
 fixedPin:OnMouseLeave()
+setCombat(true)
+local beforeCombatPins = acquisitions
+map.id = 20
+map.provider:RefreshAllData(); drain()
+assert(module.refreshJob and acquisitions == beforeCombatPins and not next(map.pins),
+  "Changing zones in combat must defer native quest-pin creation")
+map.id = 10
+map.provider:RefreshAllData(); drain()
+setCombat(false); drain()
+assert(visibleIDs()[1] and not visibleIDs()[5] and not next(combatFrames),
+  "Combat exit must render only the latest requested zone")
+for _, cleanup in ipairs({ "map-close", "module-disable" }) do
+  setCombat(true)
+  map.id = 20
+  map.provider:RefreshAllData(); drain()
+  beforeCombatPins = acquisitions
+  assert(module.refreshJob and next(combatFrames))
+  if cleanup == "map-close" then map.shown = false; map.provider:OnHide()
+  else module:SetEnabled(false) end
+  assert(not module.refreshJob and not next(combatFrames),
+    "Map closure or module disable must cancel combat-deferred map work")
+  setCombat(false); drain()
+  assert(acquisitions == beforeCombatPins and not next(map.pins),
+    "Cancelled combat work must not publish stale pins")
+  map.shown, map.id = true, 10
+  if cleanup == "map-close" then map.provider:OnShow() else module:SetEnabled(true) end
+  drain()
+end
 local exploredAreaQuery = C_MapExplorationInfo.GetExploredAreaIDsAtPosition
 --- Reveal only the first half of the dense starter's positions.
 ---@param _ number Map ID.
@@ -1317,8 +1434,18 @@ local oldPoint = UiMapPoint.CreateFromCoordinates(20, 0.2, 0.3)
 waypoint, trackedQuest, trackedWaypoint = oldPoint, 123, false
 pin:OnMouseClickAction("LeftButton")
 assert(waypoint.uiMapID == 10 and trackedWaypoint)
+assert(not C_Map.GetUserWaypoint().position.IsEqualTo,
+  "Native waypoint fixtures must not accidentally provide the Lua-only equality method")
+waypointRoundoff = 3e-8
+pin:OnMouseClickAction("LeftButton")
+assert(waypoint.uiMapID == 10 and trackedWaypoint,
+  "Repeated pin clicks must accept native vectors and tolerate single-precision coordinate rounding")
 module:SetOption("enablePinTracking", false)
-assert(waypoint == oldPoint and trackedQuest == 123 and not trackedWaypoint)
+waypointRoundoff = 0
+local restoredX, restoredY = waypoint.position:GetXY()
+assert(waypoint.uiMapID == oldPoint.uiMapID and restoredX == 0.2 and restoredY == 0.3
+  and trackedQuest == 123 and not trackedWaypoint,
+  "Stopping quest tracking must restore the original native waypoint and tracked quest")
 drain()
 module:SetOption("enablePinTracking", true)
 drain()
@@ -1335,10 +1462,19 @@ for _, kind in ipairs({ Enum.SuperTrackingType.MapPin, Enum.SuperTrackingType.Co
   pin = next(map.pins)
 end
 otherTracking = nil
+setCombat(true)
+map.provider:RefreshAllData(); drain()
+assert(module.refreshJob, "Map rendering must be waiting for combat in the waypoint regression")
 pin:OnMouseClickAction("LeftButton")
-local newPoint = UiMapPoint.CreateFromCoordinates(20, 0.8, 0.9)
-waypoint = newPoint
+local combatX, combatY = waypoint.position:GetXY()
+assert(waypoint.uiMapID == map.id and combatX == pin.group.x and combatY == pin.group.y and trackedWaypoint,
+  "Clicking an existing pin must set and track its waypoint immediately, even while rendering waits for combat")
+local newPoint = UiMapPoint.CreateFromCoordinates(10, 0.8, 0.9)
+C_Map.SetUserWaypoint(newPoint)
+assert(waypoint == newPoint, "Native waypoint setting outside the module must remain unrestricted during combat")
 module:SetEnabled(false)
+assert(waypoint == newPoint, "Disabling during combat must preserve a waypoint set elsewhere")
+setCombat(false)
 drain()
 assert(waypoint == newPoint, "Disable must not overwrite a waypoint the user changed")
 assert(not next(module.events) and not map.provider and not next(map.pins))
@@ -1619,6 +1755,13 @@ local function addPlate(unit, id, kind)
   local plate = { namePlateUnitToken = unit }
   local host, bar = {}, { height = 10 }
   plate.UnitFrame, host.healthBar = host, bar
+  host.RaidTargetFrame = { shown = false, width = 22, height = 22 }
+  --- Report native raid-marker restrictions.
+  ---@return boolean forbidden
+  function host.RaidTargetFrame:IsForbidden() return self.forbidden == true end
+  --- Place raid markers above the health bar's rendering level.
+  ---@return number level
+  function host.RaidTargetFrame:GetFrameLevel() return 6 end
   --- Report native root restrictions.
   ---@return boolean forbidden
   function plate:IsForbidden() return self.forbidden == true end
@@ -1671,7 +1814,7 @@ addPlate("nameplateFriendly", 101)
 plateUnits.nameplateFriendly.attackable, plateUnits.nameplateFriendly.enemy = false, false
 addPlate("nameplateForbidden", 101).forbidden = true
 addPlate("nameplateForbiddenHost", 101).UnitFrame.forbidden = true
-addPlate("nameplateForbiddenBar", 101).UnitFrame.healthBar.forbidden = true
+addPlate("nameplateForbiddenRaid", 101).UnitFrame.RaidTargetFrame.forbidden = true
 addPlate("nameplateSecret", 101)
 plateUnits.nameplateSecret.guid = secretValue
 addPlate("nameplateSecretEnemy", 101)
@@ -1693,30 +1836,32 @@ for _, id in ipairs({ 101, 103, 104, 106, 108, 110 }) do
 end
 for _, id in ipairs({ 102, 107, 109 }) do assert(marker("nameplate" .. id).kind == "loot") end
 for _, unit in ipairs({ "nameplate105", "nameplateRootCredit", "nameplatePlayer", "nameplatePet",
-  "nameplateFriendly", "nameplateForbidden", "nameplateForbiddenHost", "nameplateForbiddenBar", "nameplateSecret",
+  "nameplateFriendly", "nameplateForbidden", "nameplateForbiddenHost", "nameplateForbiddenRaid", "nameplateSecret",
   "nameplateSecretEnemy" }) do assert(not marker(unit), "Unrelated/restricted units must not get markers") end
-assert(marker("nameplate101").relative == plates.nameplate101.UnitFrame.healthBar
-  and marker("nameplate101").level == 4)
-local sizedMarker, sizedBar = marker("nameplate101"), plates.nameplate101.UnitFrame.healthBar
-assert(sizedMarker.width == sizedBar.height and sizedMarker.height == sizedBar.height,
-  "Icons must match the actual bar height rather than a fixed 16-pixel size")
-assert(sizedMarker.points.TOPRIGHT.relative == sizedBar
-  and sizedMarker.points.TOPRIGHT.relativePoint == "TOPLEFT"
-  and sizedMarker.points.BOTTOMRIGHT.relative == sizedBar
-  and sizedMarker.points.BOTTOMRIGHT.relativePoint == "BOTTOMLEFT"
-  and sizedMarker.points.TOPRIGHT.x == -6 and sizedMarker.points.BOTTOMRIGHT.x == -6
-  and sizedMarker.points.TOPRIGHT.y == 0 and sizedMarker.points.BOTTOMRIGHT.y == 0,
-  "Native top/bottom anchors must keep icons centered with a 6-pixel gap as bars resize")
-sizedBar.height = 18
-sizedMarker:SetSize(sizedMarker.width, sizedBar.height)
-assert(sizedMarker.width == 18 and sizedMarker.height == 18,
-  "Native resize notifications must preserve square cursor artwork without polling")
+assert(marker("nameplate101").relative == plates.nameplate101.UnitFrame.RaidTargetFrame
+  and marker("nameplate101").level < plates.nameplate101.UnitFrame.RaidTargetFrame:GetFrameLevel(),
+  "Quest artwork must render below the native raid marker")
+local sizedMarker = marker("nameplate101")
+local raidAnchor = plates.nameplate101.UnitFrame.RaidTargetFrame
+assert(sizedMarker.allPoints == raidAnchor and sizedMarker.Icon.allPoints == sizedMarker
+  and sizedMarker.parent == plates.nameplate101.UnitFrame and sizedMarker.shown and not raidAnchor.shown,
+  "Quest icons must overlay the native raid-marker spot even when Blizzard's raid marker is hidden")
+assert(sizedMarker.Icon.width == 22 and sizedMarker.Icon.height == 22
+  and sizedMarker.points.TOPLEFT.x == -2 and sizedMarker.points.BOTTOMRIGHT.x == -2
+  and sizedMarker.points.TOPLEFT.y == 0 and sizedMarker.points.BOTTOMRIGHT.y == 0,
+  "Kill artwork must retain native raid-marker size while shifting 2 pixels left")
+raidAnchor.width, raidAnchor.height = 30, 26
+sizedMarker:SetSize(raidAnchor.width, raidAnchor.height)
+assert(sizedMarker.Icon.width == 30 and sizedMarker.Icon.height == 26,
+  "Native anchors must follow raid-marker size changes exactly, without scaling or a resize callback")
 beforeReads, beforeDrops = reads, dropReads
 addPlate("nameplateVehicle", 101, "Vehicle")
 module:OnNameplateAdded("NAME_PLATE_UNIT_ADDED", "nameplateVehicle")
 assert(marker("nameplateVehicle").kind == "kill" and reads == beforeReads and dropReads == beforeDrops)
 local switchedMarker = marker("nameplate101")
 assert(switchedMarker.Icon.texture == "Interface\\Cursor\\Attack")
+assert(switchedMarker.Icon.width == raidAnchor.width and switchedMarker.Icon.height == raidAnchor.height,
+  "Kill artwork must match the native raid-marker size")
 nativeObjectives[120001][1].numFulfilled = 3
 module:OnQuestStateChanged("QUEST_LOG_UPDATE")
 local objectiveJob = module.nameplateJob
@@ -1728,6 +1873,19 @@ assert(marker("nameplate101").kind == "loot" and marker("nameplateVehicle").kind
 assert(marker("nameplate101") == switchedMarker
   and switchedMarker.Icon.texture == "Interface\\GossipFrame\\VendorGossipIcon",
   "An existing kill marker must switch to the native vendor bag when only loot remains")
+assert(switchedMarker.Icon.width == raidAnchor.width and switchedMarker.Icon.height == raidAnchor.height
+  and switchedMarker.allPoints == raidAnchor and switchedMarker.Icon.allPoints == switchedMarker
+  and switchedMarker.points.TOPLEFT.relative == raidAnchor
+  and switchedMarker.points.BOTTOMRIGHT.relative == raidAnchor
+  and switchedMarker.points.TOPLEFT.x == 0 and switchedMarker.points.BOTTOMRIGHT.x == 0
+  and switchedMarker.points.TOPLEFT.y == 2 and switchedMarker.points.BOTTOMRIGHT.y == 2,
+  "Switching from kill to loot must raise the bag 2 pixels without changing its native raid-marker size")
+assert(switchedMarker.level < raidAnchor:GetFrameLevel(),
+  "Loot artwork must remain below the native raid marker after changing objective type")
+raidAnchor.width, raidAnchor.height = 24, 24
+switchedMarker:SetSize(raidAnchor.width, raidAnchor.height)
+assert(switchedMarker.Icon.width == 24 and switchedMarker.Icon.height == 24,
+  "Loot artwork must follow native raid-marker resizing")
 assert(reads == beforeReads and dropReads == beforeDrops, "Progress updates must reuse definitions/drop sources")
 nativeObjectives[120001][6].finished = true
 module:OnQuestStateChanged("QUEST_LOG_UPDATE"); drain()
@@ -1744,13 +1902,22 @@ assert(not marker("nameplate101") and not marker("nameplate102") and not marker(
 local recycled, allocations = marker("nameplate107"), #markerFrames
 plateUnits.nameplate107.guid = nil
 module:OnNameplateRemoved("NAME_PLATE_UNIT_REMOVED", "nameplate107")
-assert(not recycled.shown and not recycled.parent and not recycled.relative)
+assert(not recycled.shown and not recycled.parent and not recycled.relative and not recycled.Icon.owner)
 addPlate("nameplate107", 106, "Vehicle").UnitFrame.healthBar.height = 14
+plates.nameplate107.UnitFrame.RaidTargetFrame.width = 20
+plates.nameplate107.UnitFrame.RaidTargetFrame.height = 20
 module:OnNameplateAdded("NAME_PLATE_UNIT_ADDED", "nameplate107")
 assert(marker("nameplate107").kind == "kill" and #markerFrames == allocations,
   "Recycled units must reuse detached frames without stale icons or GUID assumptions")
-assert(marker("nameplate107").width == 14 and marker("nameplate107").height == 14,
-  "Recycled icons must match the new unit's health-bar size rather than retaining the old dimensions")
+assert(marker("nameplate107").Icon.width == 20 and marker("nameplate107").Icon.height == 20,
+  "Recycled artwork must match the new raid marker, independently of health-bar size")
+assert(marker("nameplate107").level < plates.nameplate107.UnitFrame.RaidTargetFrame:GetFrameLevel(),
+  "Recycled kill artwork must remain below the new native raid marker")
+assert(marker("nameplate107").allPoints == plates.nameplate107.UnitFrame.RaidTargetFrame
+  and marker("nameplate107").Icon.allPoints == marker("nameplate107")
+  and marker("nameplate107").points.TOPLEFT.x == -2 and marker("nameplate107").points.BOTTOMRIGHT.x == -2
+  and marker("nameplate107").points.TOPLEFT.y == 0 and marker("nameplate107").points.BOTTOMRIGHT.y == 0,
+  "Recycled kill artwork must use its left offset without retaining the loot bag's upward offset")
 module:OnQuestStateChanged("QUEST_REMOVED", 120002); drain()
 assert(not marker("nameplate106") and not marker("nameplate107"), "Removed quests must override stale log rows")
 module:OnQuestStateChanged("QUEST_ACCEPTED", 1, 120002); drain()
@@ -1804,6 +1971,23 @@ assert(drain() > 1 and marker("nameplateDense160"), "Dense plate creation must y
 module:SetOption("showAvailable", false)
 assert(marker("nameplate103"), "Changing map preferences must not detach independent nameplate icons")
 drain()
+map.shown, map.id = true, 10
+setCombat(true)
+module:SetOption("showAvailable", true); drain()
+assert(module.refreshJob and not module.nameplateJob,
+  "Combat-deferred map rendering must not hold the shared work queue")
+nativeObjectives[120001][6].finished = true
+module:OnQuestStateChanged("QUEST_LOG_UPDATE"); drain()
+assert(not marker("nameplate103") and module.refreshJob and not module.nameplateJob,
+  "Objective completion must still update nameplates while map rendering waits for combat")
+nativeObjectives[120001][6].finished = false
+module:OnQuestStateChanged("QUEST_LOG_UPDATE"); drain()
+assert(marker("nameplate103") and module.refreshJob and not module.nameplateJob)
+module:SetOption("showAvailable", false)
+assert(not next(combatFrames), "Turning off map pins must release their combat wait")
+setCombat(false)
+map.shown = false
+drain()
 module:SetOption("showNameplateObjectives", false)
 assert(not module.events.NAME_PLATE_UNIT_ADDED and not next(module.events))
 for _, frame in ipairs(markerFrames) do assert(not frame.shown and not frame.parent) end
@@ -1827,4 +2011,5 @@ assert(marker("nameplate103"))
 module:SetEnabled(false); drain()
 for _, frame in ipairs(markerFrames) do assert(not frame.shown and not frame.parent) end
 
-print("quests: map/hover behavior, objective nameplates, cached/budgeted updates, settings, and rollback passed")
+coroutine.resume = resume
+print("quests: map/hover behavior, objective nameplates, cached/budgeted updates, settings, and rollback passed without coroutine resumes")
