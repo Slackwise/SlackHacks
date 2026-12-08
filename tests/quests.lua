@@ -700,14 +700,21 @@ function CreateFrame(kind, name, parent, template)
         self:SetSize(self.width, relative.height)
       end
     end
+    --- Bind the marker to the native raid-marker rectangle without offsets.
+    ---@param relative table Native raid-marker frame.
+    function frame:SetAllPoints(relative)
+      self.relative, self.allPoints = relative, relative
+      self:SetSize(relative.width, relative.height)
+    end
     --- Clear the old plate anchor.
-    function frame:ClearAllPoints() self.relative = nil; self.points = {} end
+    function frame:ClearAllPoints() self.relative, self.allPoints = nil, nil; self.points = {} end
     --- Record marker dimensions.
     ---@param width number Width.
     ---@param height number Height.
     function frame:SetSize(width, height)
       local changed = self.width ~= width or self.height ~= height
       self.width, self.height = width, height
+      if self.Icon and self.Icon.allPoints == self then self.Icon:SetSize(width, height) end
       if changed and self.scripts.OnSizeChanged then self.scripts.OnSizeChanged(self, width, height) end
     end
     --- Apply the callback's width adjustment with native size-change semantics.
@@ -724,15 +731,23 @@ function CreateFrame(kind, name, parent, template)
     ---@return table texture
     function frame:CreateTexture()
       local texture = {}
-      --- Keep enlarged artwork centered on the marker's right edge.
+      --- Record the artwork's independent native raid-marker anchor.
       ---@param point string Texture anchor.
-      ---@param owner table Marker.
-      ---@param relativePoint string Marker anchor.
+      ---@param owner table Native raid-marker frame.
+      ---@param relativePoint string Relative anchor.
       ---@param x number Horizontal offset.
       ---@param y number Vertical offset.
       function texture:SetPoint(point, owner, relativePoint, x, y)
         self.point, self.owner, self.relativePoint, self.x, self.y = point, owner, relativePoint, x, y
       end
+      --- Fill the owned marker using native texture anchors.
+      ---@param owner table Owned marker.
+      function texture:SetAllPoints(owner)
+        self.owner, self.allPoints = owner, owner
+        self:SetSize(owner.width, owner.height)
+      end
+      --- Release native nameplate references on recycling.
+      function texture:ClearAllPoints() self.point, self.owner, self.allPoints = nil, nil, nil end
       --- Record the rendered artwork dimensions independently of the marker frame.
       ---@param width number Width.
       ---@param height number Height.
@@ -1637,6 +1652,13 @@ local function addPlate(unit, id, kind)
   local plate = { namePlateUnitToken = unit }
   local host, bar = {}, { height = 10 }
   plate.UnitFrame, host.healthBar = host, bar
+  host.RaidTargetFrame = { shown = false, width = 22, height = 22 }
+  --- Report native raid-marker restrictions.
+  ---@return boolean forbidden
+  function host.RaidTargetFrame:IsForbidden() return self.forbidden == true end
+  --- Place raid markers above the health bar's rendering level.
+  ---@return number level
+  function host.RaidTargetFrame:GetFrameLevel() return 6 end
   --- Report native root restrictions.
   ---@return boolean forbidden
   function plate:IsForbidden() return self.forbidden == true end
@@ -1689,7 +1711,7 @@ addPlate("nameplateFriendly", 101)
 plateUnits.nameplateFriendly.attackable, plateUnits.nameplateFriendly.enemy = false, false
 addPlate("nameplateForbidden", 101).forbidden = true
 addPlate("nameplateForbiddenHost", 101).UnitFrame.forbidden = true
-addPlate("nameplateForbiddenBar", 101).UnitFrame.healthBar.forbidden = true
+addPlate("nameplateForbiddenRaid", 101).UnitFrame.RaidTargetFrame.forbidden = true
 addPlate("nameplateSecret", 101)
 plateUnits.nameplateSecret.guid = secretValue
 addPlate("nameplateSecretEnemy", 101)
@@ -1711,33 +1733,31 @@ for _, id in ipairs({ 101, 103, 104, 106, 108, 110 }) do
 end
 for _, id in ipairs({ 102, 107, 109 }) do assert(marker("nameplate" .. id).kind == "loot") end
 for _, unit in ipairs({ "nameplate105", "nameplateRootCredit", "nameplatePlayer", "nameplatePet",
-  "nameplateFriendly", "nameplateForbidden", "nameplateForbiddenHost", "nameplateForbiddenBar", "nameplateSecret",
+  "nameplateFriendly", "nameplateForbidden", "nameplateForbiddenHost", "nameplateForbiddenRaid", "nameplateSecret",
   "nameplateSecretEnemy" }) do assert(not marker(unit), "Unrelated/restricted units must not get markers") end
-assert(marker("nameplate101").relative == plates.nameplate101.UnitFrame.healthBar
-  and marker("nameplate101").level == 4)
-local sizedMarker, sizedBar = marker("nameplate101"), plates.nameplate101.UnitFrame.healthBar
-assert(sizedMarker.width == sizedBar.height and sizedMarker.height == sizedBar.height,
-  "Icons must match the actual bar height rather than a fixed 16-pixel size")
-assert(sizedMarker.points.TOPRIGHT.relative == sizedBar
-  and sizedMarker.points.TOPRIGHT.relativePoint == "TOPLEFT"
-  and sizedMarker.points.BOTTOMRIGHT.relative == sizedBar
-  and sizedMarker.points.BOTTOMRIGHT.relativePoint == "BOTTOMLEFT"
-  and sizedMarker.points.TOPRIGHT.x == -6 and sizedMarker.points.BOTTOMRIGHT.x == -6
-  and sizedMarker.points.TOPRIGHT.y == 0 and sizedMarker.points.BOTTOMRIGHT.y == 0,
-  "Native top/bottom anchors must keep icons centered with a 6-pixel gap as bars resize")
-sizedBar.height = 18
-sizedMarker:SetSize(sizedMarker.width, sizedBar.height)
-assert(sizedMarker.width == 18 and sizedMarker.height == 18,
-  "Native resize notifications must preserve square cursor artwork without polling")
+assert(marker("nameplate101").relative == plates.nameplate101.UnitFrame.RaidTargetFrame
+  and marker("nameplate101").level > plates.nameplate101.UnitFrame.RaidTargetFrame:GetFrameLevel())
+local sizedMarker = marker("nameplate101")
+local raidAnchor = plates.nameplate101.UnitFrame.RaidTargetFrame
+assert(sizedMarker.allPoints == raidAnchor and sizedMarker.Icon.allPoints == sizedMarker
+  and sizedMarker.parent == plates.nameplate101.UnitFrame and sizedMarker.shown and not raidAnchor.shown,
+  "Quest icons must overlay the native raid-marker spot even when Blizzard's raid marker is hidden")
+assert(sizedMarker.Icon.width == 22 and sizedMarker.Icon.height == 22
+  and sizedMarker.points.TOPLEFT.x == -2 and sizedMarker.points.BOTTOMRIGHT.x == -2
+  and sizedMarker.points.TOPLEFT.y == 0 and sizedMarker.points.BOTTOMRIGHT.y == 0,
+  "Kill artwork must retain native raid-marker size while shifting 2 pixels left")
+raidAnchor.width, raidAnchor.height = 30, 26
+sizedMarker:SetSize(raidAnchor.width, raidAnchor.height)
+assert(sizedMarker.Icon.width == 30 and sizedMarker.Icon.height == 26,
+  "Native anchors must follow raid-marker size changes exactly, without scaling or a resize callback")
 beforeReads, beforeDrops = reads, dropReads
 addPlate("nameplateVehicle", 101, "Vehicle")
 module:OnNameplateAdded("NAME_PLATE_UNIT_ADDED", "nameplateVehicle")
 assert(marker("nameplateVehicle").kind == "kill" and reads == beforeReads and dropReads == beforeDrops)
 local switchedMarker = marker("nameplate101")
 assert(switchedMarker.Icon.texture == "Interface\\Cursor\\Attack")
-assert(switchedMarker.Icon.width == sizedBar.height and switchedMarker.Icon.height == sizedBar.height,
-  "Kill artwork must retain its health-bar-matched size")
-assert(switchedMarker.Icon.y == 0, "Kill artwork must retain its centered vertical position")
+assert(switchedMarker.Icon.width == raidAnchor.width and switchedMarker.Icon.height == raidAnchor.height,
+  "Kill artwork must match the native raid-marker size")
 nativeObjectives[120001][1].numFulfilled = 3
 module:OnQuestStateChanged("QUEST_LOG_UPDATE")
 local objectiveJob = module.nameplateJob
@@ -1749,15 +1769,17 @@ assert(marker("nameplate101").kind == "loot" and marker("nameplateVehicle").kind
 assert(marker("nameplate101") == switchedMarker
   and switchedMarker.Icon.texture == "Interface\\GossipFrame\\VendorGossipIcon",
   "An existing kill marker must switch to the native vendor bag when only loot remains")
-assert(switchedMarker.Icon.width == 2 * sizedBar.height and switchedMarker.Icon.height == 2 * sizedBar.height,
-  "Loot artwork must double in both dimensions when an existing marker changes type")
-assert(switchedMarker.Icon.point == "RIGHT" and switchedMarker.Icon.owner == switchedMarker
-  and switchedMarker.Icon.relativePoint == "RIGHT" and switchedMarker.Icon.x == 0 and switchedMarker.Icon.y == 2,
-  "The enlarged bag must sit 2 pixels above center without expanding into the health-bar gap")
-sizedBar.height = 12
-switchedMarker:SetSize(switchedMarker.width, sizedBar.height)
+assert(switchedMarker.Icon.width == raidAnchor.width and switchedMarker.Icon.height == raidAnchor.height
+  and switchedMarker.allPoints == raidAnchor and switchedMarker.Icon.allPoints == switchedMarker
+  and switchedMarker.points.TOPLEFT.relative == raidAnchor
+  and switchedMarker.points.BOTTOMRIGHT.relative == raidAnchor
+  and switchedMarker.points.TOPLEFT.x == 0 and switchedMarker.points.BOTTOMRIGHT.x == 0
+  and switchedMarker.points.TOPLEFT.y == 2 and switchedMarker.points.BOTTOMRIGHT.y == 2,
+  "Switching from kill to loot must raise the bag 2 pixels without changing its native raid-marker size")
+raidAnchor.width, raidAnchor.height = 24, 24
+switchedMarker:SetSize(raidAnchor.width, raidAnchor.height)
 assert(switchedMarker.Icon.width == 24 and switchedMarker.Icon.height == 24,
-  "Loot artwork must retain its doubled size when the native bar resizes")
+  "Loot artwork must follow native raid-marker resizing")
 assert(reads == beforeReads and dropReads == beforeDrops, "Progress updates must reuse definitions/drop sources")
 nativeObjectives[120001][6].finished = true
 module:OnQuestStateChanged("QUEST_LOG_UPDATE"); drain()
@@ -1774,17 +1796,20 @@ assert(not marker("nameplate101") and not marker("nameplate102") and not marker(
 local recycled, allocations = marker("nameplate107"), #markerFrames
 plateUnits.nameplate107.guid = nil
 module:OnNameplateRemoved("NAME_PLATE_UNIT_REMOVED", "nameplate107")
-assert(not recycled.shown and not recycled.parent and not recycled.relative)
+assert(not recycled.shown and not recycled.parent and not recycled.relative and not recycled.Icon.owner)
 addPlate("nameplate107", 106, "Vehicle").UnitFrame.healthBar.height = 14
+plates.nameplate107.UnitFrame.RaidTargetFrame.width = 20
+plates.nameplate107.UnitFrame.RaidTargetFrame.height = 20
 module:OnNameplateAdded("NAME_PLATE_UNIT_ADDED", "nameplate107")
 assert(marker("nameplate107").kind == "kill" and #markerFrames == allocations,
   "Recycled units must reuse detached frames without stale icons or GUID assumptions")
-assert(marker("nameplate107").width == 14 and marker("nameplate107").height == 14,
-  "Recycled icons must match the new unit's health-bar size rather than retaining the old dimensions")
-assert(marker("nameplate107").Icon.width == 14 and marker("nameplate107").Icon.height == 14,
-  "Recycling a loot marker as a kill marker must restore the smaller artwork")
-assert(marker("nameplate107").Icon.y == 0,
-  "Recycling a loot marker as a kill marker must remove the bag's vertical offset")
+assert(marker("nameplate107").Icon.width == 20 and marker("nameplate107").Icon.height == 20,
+  "Recycled artwork must match the new raid marker, independently of health-bar size")
+assert(marker("nameplate107").allPoints == plates.nameplate107.UnitFrame.RaidTargetFrame
+  and marker("nameplate107").Icon.allPoints == marker("nameplate107")
+  and marker("nameplate107").points.TOPLEFT.x == -2 and marker("nameplate107").points.BOTTOMRIGHT.x == -2
+  and marker("nameplate107").points.TOPLEFT.y == 0 and marker("nameplate107").points.BOTTOMRIGHT.y == 0,
+  "Recycled kill artwork must use its left offset without retaining the loot bag's upward offset")
 module:OnQuestStateChanged("QUEST_REMOVED", 120002); drain()
 assert(not marker("nameplate106") and not marker("nameplate107"), "Removed quests must override stale log rows")
 module:OnQuestStateChanged("QUEST_ACCEPTED", 1, 120002); drain()

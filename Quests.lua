@@ -806,16 +806,6 @@ local function objectiveIncomplete(objective)
   end
 end
 
---- Keep marker artwork square, with loot bags twice the native health-bar height.
----@param icon Frame Owned marker.
----@param width number Current width.
----@param height number Current height.
-local function keepNameplateIconSquare(icon, width, height)
-  if height > 0 and width ~= height then icon:SetWidth(height) end
-  local size = height * (icon.kind == "loot" and 2 or 1)
-  icon.Icon:SetSize(size, size)
-end
-
 --- Release an owned marker without relying on a removed unit's GUID.
 ---@param unit string Nameplate unit token.
 local function releaseNameplate(unit)
@@ -824,6 +814,7 @@ local function releaseNameplate(unit)
   nameplateFrames[unit] = nil
   frame:Hide()
   frame:ClearAllPoints()
+  frame.Icon:ClearAllPoints()
   frame:SetParent(nil)
   nameplatePool[#nameplatePool + 1] = frame
 end
@@ -846,29 +837,33 @@ local function updateNameplate(unit)
   if not plate or plate:IsForbidden() then releaseNameplate(unit); return end
   local host = plate.UnitFrame or plate
   if host:IsForbidden() then releaseNameplate(unit); return end
-  local anchor = host.healthBar or host.HealthBar or host
-  if anchor:IsForbidden() then releaseNameplate(unit); return end
+  local raidTarget = host.RaidTargetFrame
+  if not raidTarget or raidTarget:IsForbidden() then releaseNameplate(unit); return end
   local frame = nameplateFrames[unit] or table.remove(nameplatePool)
   if not frame then
     frame = CreateFrame("Frame")
-    frame:SetSize(16, 16)
     frame.Icon = frame:CreateTexture(nil, "OVERLAY")
-    frame.Icon:SetPoint("RIGHT", frame, "RIGHT", 0, 0)
-    frame:SetScript("OnSizeChanged", keepNameplateIconSquare)
   end
   nameplateFrames[unit] = frame
   frame:SetParent(host)
-  frame:SetFrameLevel(anchor:GetFrameLevel() + 1)
+  frame:SetFrameLevel(raidTarget:GetFrameLevel() + 1)
   frame:ClearAllPoints()
-  frame:SetPoint("TOPRIGHT", anchor, "TOPLEFT", -6, 0)
-  frame:SetPoint("BOTTOMRIGHT", anchor, "BOTTOMLEFT", -6, 0)
+  -- Follow native bounds without inheriting the raid marker's hidden state.
+  frame:SetAllPoints(raidTarget)
+  if objective == "loot" then
+    frame:SetPoint("TOPLEFT", raidTarget, "TOPLEFT", 0, 2)
+    frame:SetPoint("BOTTOMRIGHT", raidTarget, "BOTTOMRIGHT", 0, 2)
+  else
+    frame:SetPoint("TOPLEFT", raidTarget, "TOPLEFT", -2, 0)
+    frame:SetPoint("BOTTOMRIGHT", raidTarget, "BOTTOMRIGHT", -2, 0)
+  end
+  frame.Icon:ClearAllPoints()
+  frame.Icon:SetAllPoints(frame)
   if frame.kind ~= objective then
     frame.Icon:SetTexture(objective == "kill" and "Interface\\Cursor\\Attack"
       or "Interface\\GossipFrame\\VendorGossipIcon")
     frame.Icon:SetTexCoord(0, 1, 0, 1)
     frame.kind = objective
-    frame.Icon:SetPoint("RIGHT", frame, "RIGHT", 0, objective == "loot" and 2 or 0)
-    keepNameplateIconSquare(frame, frame:GetSize())
   end
   frame:Show()
 end
