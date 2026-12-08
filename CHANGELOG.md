@@ -3,7 +3,8 @@
 ## v53
 
 ### Quests
-- Fixed blocked-action errors when loading quest pins or updating quest markers.
+- Fixed errors when clicking quest pins to place waypoints or restoring the previous waypoint.
+- Fixed blocked-action errors when loading quest pins or updating quest markers; map-pin and hover-ring rendering now waits until combat ends without pausing nameplate updates.
 - Switched icons for loot/kill
 - Matched quest nameplate icons to the native raid marker's size and draw them underneath it, with 2-pixel adjustments upward for loot bags and left for swords.
 

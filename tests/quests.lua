@@ -6,6 +6,19 @@ function coroutine.resume() error("ADDON_ACTION_BLOCKED: protected function 'res
 local forever, alt, now, scriptMS = true, false, 0, 0
 local shift = false
 local timers, callbacks, notices = {}, {}, {}
+local combat, combatFrames = false, {}
+--- Report native combat lockdown independently of instance state.
+---@return boolean locked
+function InCombatLockdown() return combat end
+--- Dispatch combat transitions to Scheduler's temporary event subscribers.
+---@param active boolean Whether combat is active.
+local function setCombat(active)
+  combat = active
+  local event = active and "PLAYER_REGEN_DISABLED" or "PLAYER_REGEN_ENABLED"
+  for frame in pairs(combatFrames) do
+    if frame.events[event] then frame.scripts.OnEvent(frame, event) end
+  end
+end
 local reads, spawnReads, acquisitions, releases, completionReads = 0, 0, 0, 0, 0
 local ringAcquisitions = 0
 local questReadCost, activeQueryCost = 0.25, 0
@@ -129,6 +142,7 @@ Enum = { UIMapType = { Cosmic = 0, World = 1, Continent = 2, Zone = 3, Dungeon =
 Enum.SuperTrackingType = { Quest = 0, UserWaypoint = 1, Corpse = 2, MapPin = 3, Vignette = 4, Content = 5 }
 local mapTypes = { [10] = 3, [20] = 3, [30] = 2, [40] = 1, [50] = 4 }
 local waypoint, trackedQuest, trackedWaypoint, otherTracking
+local waypointRoundoff = 0
 C_Map = {
   --- Return native map metadata.
   ---@param id number Map ID.
@@ -139,7 +153,16 @@ C_Map = {
   CanSetUserWaypointOnMap = function() return true end,
   --- Return the current user waypoint.
   ---@return table|nil point
-  GetUserWaypoint = function() return waypoint end,
+  GetUserWaypoint = function()
+    if not waypoint then return end
+    local x, y = waypoint.position:GetXY()
+    x, y = x + waypointRoundoff, y + waypointRoundoff
+    return { uiMapID = waypoint.uiMapID, position = {
+      --- Native API vectors expose coordinates, not Lua Vector2DMixin methods.
+      ---@return number, number x, y
+      GetXY = function() return x, y end,
+    } }
+  end,
   --- Replace the user waypoint.
   ---@param value table Point.
   SetUserWaypoint = function(value) waypoint = value end,
@@ -152,6 +175,9 @@ C_Map = {
 ---@return table vector
 function CreateVector2D(x, y)
   local vector = { x = x, y = y }
+  --- Expose the coordinate getter shared by native and Lua-created vectors.
+  ---@return number, number x, y
+  function vector:GetXY() return self.x, self.y end
   --- Compare native positions.
   ---@param other table Vector.
   ---@return boolean equal
@@ -676,7 +702,15 @@ function CreateFrame(kind, name, parent, template)
   if not template then
     assert(kind == "Frame" and not name and not parent)
     scriptMS = scriptMS + 0.15
-    local frame = { points = {}, scripts = {} }
+    local frame = { points = {}, scripts = {}, events = {} }
+    --- Record Scheduler's combat subscriptions.
+    ---@param event string Native event.
+    function frame:RegisterEvent(event)
+      assert(event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED")
+      self.events[event], combatFrames[self] = true, true
+    end
+    --- Release combat subscriptions when the last waiting job finishes or is cancelled.
+    function frame:UnregisterAllEvents() self.events = {}; combatFrames[self] = nil end
     --- Record native widget callbacks without adding timers or game events.
     ---@param event string Widget callback.
     ---@param callback function Handler.
@@ -819,6 +853,7 @@ function map:RemoveDataProvider(value) value:RemoveAllData(); value.owningMap = 
 ---@param group table Group.
 ---@return table pin
 function map:AcquirePin(template, group)
+  assert(not combat, "ADDON_ACTION_BLOCKED: protected Frame:SetPassThroughButtons() during pin acquisition")
   local isRing = template == "SlackHacksQuestSpawnPinTemplate"
   assert(isRing or template == "SlackHacksQuestPinTemplate")
   if isRing then
@@ -1113,6 +1148,27 @@ for index = 1, 128 do
     "Native hover rings must use normalized QuestieDB coordinates")
 end
 assert(densePin.group.spawnCount == 128, "The tooltip count must agree with the actual hover cloud")
+densePin:OnMouseLeave()
+setCombat(true)
+local beforeCombatRings = ringAcquisitions
+densePin:OnMouseEnter()
+drain()
+assert(module.spawnJob and ringAcquisitions == beforeCombatRings and next(combatFrames),
+  "Hovering in combat must wait without acquiring native pins or polling")
+densePin:OnMouseLeave()
+assert(not next(combatFrames), "Leaving a combat-deferred hover must release combat subscriptions")
+setCombat(false); drain()
+assert(not next(spawnRings()) and ringAcquisitions == beforeCombatRings,
+  "A cancelled hover must not draw stale rings after combat")
+densePin:OnMouseEnter()
+assert(tick() and tick() and #spawnRings() > 0 and #spawnRings() < 128)
+local partialRings = #spawnRings()
+setCombat(true); drain()
+assert(module.spawnJob and #spawnRings() == partialRings,
+  "Entering combat between hover slices must pause further native acquisitions")
+setCombat(false); drain()
+assert(#spawnRings() == 128 and not next(combatFrames),
+  "Hover drawing must resume its existing continuation without duplicates or leaked subscriptions")
 local beforeShiftRings = ringAcquisitions
 shift = true
 densePin:OnEvent("MODIFIER_STATE_CHANGED", "LSHIFT")
@@ -1137,6 +1193,34 @@ fixedPin:OnMouseEnter()
 drain()
 assert(not next(spawnRings()), "A single fixed starter does not need a redundant hover ring")
 fixedPin:OnMouseLeave()
+setCombat(true)
+local beforeCombatPins = acquisitions
+map.id = 20
+map.provider:RefreshAllData(); drain()
+assert(module.refreshJob and acquisitions == beforeCombatPins and not next(map.pins),
+  "Changing zones in combat must defer native quest-pin creation")
+map.id = 10
+map.provider:RefreshAllData(); drain()
+setCombat(false); drain()
+assert(visibleIDs()[1] and not visibleIDs()[5] and not next(combatFrames),
+  "Combat exit must render only the latest requested zone")
+for _, cleanup in ipairs({ "map-close", "module-disable" }) do
+  setCombat(true)
+  map.id = 20
+  map.provider:RefreshAllData(); drain()
+  beforeCombatPins = acquisitions
+  assert(module.refreshJob and next(combatFrames))
+  if cleanup == "map-close" then map.shown = false; map.provider:OnHide()
+  else module:SetEnabled(false) end
+  assert(not module.refreshJob and not next(combatFrames),
+    "Map closure or module disable must cancel combat-deferred map work")
+  setCombat(false); drain()
+  assert(acquisitions == beforeCombatPins and not next(map.pins),
+    "Cancelled combat work must not publish stale pins")
+  map.shown, map.id = true, 10
+  if cleanup == "map-close" then map.provider:OnShow() else module:SetEnabled(true) end
+  drain()
+end
 local exploredAreaQuery = C_MapExplorationInfo.GetExploredAreaIDsAtPosition
 --- Reveal only the first half of the dense starter's positions.
 ---@param _ number Map ID.
@@ -1350,8 +1434,18 @@ local oldPoint = UiMapPoint.CreateFromCoordinates(20, 0.2, 0.3)
 waypoint, trackedQuest, trackedWaypoint = oldPoint, 123, false
 pin:OnMouseClickAction("LeftButton")
 assert(waypoint.uiMapID == 10 and trackedWaypoint)
+assert(not C_Map.GetUserWaypoint().position.IsEqualTo,
+  "Native waypoint fixtures must not accidentally provide the Lua-only equality method")
+waypointRoundoff = 3e-8
+pin:OnMouseClickAction("LeftButton")
+assert(waypoint.uiMapID == 10 and trackedWaypoint,
+  "Repeated pin clicks must accept native vectors and tolerate single-precision coordinate rounding")
 module:SetOption("enablePinTracking", false)
-assert(waypoint == oldPoint and trackedQuest == 123 and not trackedWaypoint)
+waypointRoundoff = 0
+local restoredX, restoredY = waypoint.position:GetXY()
+assert(waypoint.uiMapID == oldPoint.uiMapID and restoredX == 0.2 and restoredY == 0.3
+  and trackedQuest == 123 and not trackedWaypoint,
+  "Stopping quest tracking must restore the original native waypoint and tracked quest")
 drain()
 module:SetOption("enablePinTracking", true)
 drain()
@@ -1369,7 +1463,7 @@ for _, kind in ipairs({ Enum.SuperTrackingType.MapPin, Enum.SuperTrackingType.Co
 end
 otherTracking = nil
 pin:OnMouseClickAction("LeftButton")
-local newPoint = UiMapPoint.CreateFromCoordinates(20, 0.8, 0.9)
+local newPoint = UiMapPoint.CreateFromCoordinates(10, 0.8, 0.9)
 waypoint = newPoint
 module:SetEnabled(false)
 drain()
@@ -1867,6 +1961,23 @@ assert(module.nameplateJob == objectiveJob, "Closing the map must not cancel sha
 assert(drain() > 1 and marker("nameplateDense160"), "Dense plate creation must yield and complete after map closure")
 module:SetOption("showAvailable", false)
 assert(marker("nameplate103"), "Changing map preferences must not detach independent nameplate icons")
+drain()
+map.shown, map.id = true, 10
+setCombat(true)
+module:SetOption("showAvailable", true); drain()
+assert(module.refreshJob and not module.nameplateJob,
+  "Combat-deferred map rendering must not hold the shared work queue")
+nativeObjectives[120001][6].finished = true
+module:OnQuestStateChanged("QUEST_LOG_UPDATE"); drain()
+assert(not marker("nameplate103") and module.refreshJob and not module.nameplateJob,
+  "Objective completion must still update nameplates while map rendering waits for combat")
+nativeObjectives[120001][6].finished = false
+module:OnQuestStateChanged("QUEST_LOG_UPDATE"); drain()
+assert(marker("nameplate103") and module.refreshJob and not module.nameplateJob)
+module:SetOption("showAvailable", false)
+assert(not next(combatFrames), "Turning off map pins must release their combat wait")
+setCombat(false)
+map.shown = false
 drain()
 module:SetOption("showNameplateObjectives", false)
 assert(not module.events.NAME_PLATE_UNIT_ADDED and not next(module.events))

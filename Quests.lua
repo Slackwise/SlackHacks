@@ -713,16 +713,34 @@ end
 --- Run explicit continuations in budgeted Scheduler slices and expose errors explicitly.
 ---@param work function Setup action returning nested steps.
 ---@param done function Completion callback.
----@return table job Scheduler handle.
-local function scheduleWork(work, done)
+---@param afterCombat boolean|nil Defer native map-pin acquisition during combat.
+---@return table job Cancellable work handle.
+local function scheduleWork(work, done, afterCombat)
   -- Keep native calls on the timer's normal Lua stack. A coroutine boundary can
   -- turn a blocked operation into an opaque protected 'resume()' error in Forever.
   local stack = { sequenceSteps({ work }) }
+  local job, run = {}, nil
+  --- Cancel whichever queued slice or combat wait currently owns this logical job.
+  function job:Cancel()
+    self.cancelled = true
+    if self.pending then self.pending:Cancel(); self.pending = nil end
+  end
+  --- Resume heavy work through the shared FIFO, never directly from a combat event.
+  local function enqueue()
+    if not job.cancelled then job.pending = queue:Enqueue(run, { initialDelay = 0.01 }) end
+  end
+  --- Wait independently so paused map rendering cannot block objective-nameplate updates.
+  local function waitForCombat()
+    job.pending = queue:After(enqueue, { afterCombat = true })
+  end
   --- Execute one time slice without coroutines or replaying partially finished work.
   ---@return string|nil result Scheduler continuation or completion.
-  local function run()
+  run = function()
     local sliceStart = debugprofilestop()
     repeat
+      if job.cancelled then return end
+      -- MapCanvas acquisition configures protected mouse passthrough, even for hover rings.
+      if afterCombat and InCombatLockdown() then waitForCombat(); return end
       local ok, child = pcall(stack[#stack])
       if not ok then
         module.error = "Quest data could not be processed: " .. tostring(child)
@@ -743,12 +761,14 @@ local function scheduleWork(work, done)
         return "continue"
       end
     until false
+    job.pending = nil
     done()
     module:UpdateLoading()
   end
   -- The module coalesces requests itself. A keyed job would absorb a follow-up
   -- enqueued by done() before the Scheduler has released the finishing job's key.
-  return queue:Enqueue(run, { initialDelay = 0.01 })
+  if afterCombat and InCombatLockdown() then waitForCombat() else enqueue() end
+  return job
 end
 
 --- Detect protected values before inspecting quest or unit information.
@@ -1090,7 +1110,7 @@ function module:ShowSpawnPins(pin)
   end
   --- Start budgeted drawing after a continuous hover, without holding the render FIFO.
   local function begin()
-    module.spawnJob = scheduleWork(work, done)
+    module.spawnJob = scheduleWork(work, done, true)
   end
   self.spawnJob = queue:After(begin, { initialDelay = 0.2 })
 end
@@ -1312,7 +1332,7 @@ function module:RequestRefresh()
     if module.refreshAgain then module:RequestRefresh() end
   end
   self.refreshStarted = GetTime()
-  self.refreshJob = scheduleWork(work, done)
+  self.refreshJob = scheduleWork(work, done, true)
   self:UpdateLoading()
 end
 
@@ -1344,6 +1364,18 @@ function module:ToggleQuestHidden(id, name)
   if db.char.quests.hidden[id] then self:UnhideQuest(id) else self:HideQuest(id, name) end
 end
 
+--- Compare native or Lua-created waypoints without relying on Lua-only vector mixins.
+---@param left table|nil First waypoint.
+---@param right table|nil Second waypoint.
+---@return boolean equal Same map and coordinates.
+local function sameWaypoint(left, right)
+  if not left or not right or left.uiMapID ~= right.uiMapID then return false end
+  local x, y = left.position:GetXY()
+  local otherX, otherY = right.position:GetXY()
+  -- Native vector round trips can round Lua coordinates to single precision.
+  return math.abs(x - otherX) <= 1e-7 and math.abs(y - otherY) <= 1e-7
+end
+
 --- Track a quest starter using Blizzard's user waypoint, remembering what we replace.
 ---@param pin table Clicked pin.
 function module:TrackPin(pin)
@@ -1354,8 +1386,7 @@ function module:TrackPin(pin)
   end
   if self.waypoint then
     local current = C_Map.GetUserWaypoint()
-    if not current or current.uiMapID ~= self.waypoint.uiMapID
-      or not current.position:IsEqualTo(self.waypoint.position) or not C_SuperTrack.IsSuperTrackingUserWaypoint() then
+    if not sameWaypoint(current, self.waypoint) or not C_SuperTrack.IsSuperTrackingUserWaypoint() then
       -- A new user destination becomes the rollback target for a later click.
       self.waypoint, self.previousWaypoint, self.previousTracking = nil, nil, nil
     end
@@ -1386,8 +1417,7 @@ end
 function module:RestoreWaypoint()
   if not self.waypoint then return end
   local current = C_Map.GetUserWaypoint()
-  if current and current.uiMapID == self.waypoint.uiMapID
-    and current.position:IsEqualTo(self.waypoint.position) then
+  if sameWaypoint(current, self.waypoint) then
     local wasTracking = C_SuperTrack.IsSuperTrackingUserWaypoint()
     if self.previousWaypoint then C_Map.SetUserWaypoint(self.previousWaypoint) else C_Map.ClearUserWaypoint() end
     if wasTracking then

@@ -91,6 +91,8 @@ eligibility/category filters. The **Hidden Quests** list has individual **Unhide
 and **Unhide All**. Disabling this module removes its pins, events, pending work, and owned waypoint changes.
 The database index is built in cancellable 2ms slices on first map use. Quest work uses explicit
 Scheduler continuations rather than coroutines to avoid Forever's protected `resume()` boundary.
+Map-pin and hover-ring rendering waits until combat ends to avoid protected mouse-passthrough calls;
+nameplate progress updates continue independently, and closing the map cancels deferred rendering.
 A native loading spinner, left of
 the bottom-right side-panel toggle, shows indexing progress until the initial pins are ready;
 slower zone updates also show the indicator.
