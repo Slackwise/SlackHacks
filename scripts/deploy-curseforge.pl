@@ -7,6 +7,7 @@ use lib $FindBin::Bin;
 use ScriptOutput qw(status_info status_success install_error_styling);
 install_error_styling();
 use ReleaseUtil qw(git_output verify_release read_changelog json_file curl_response file_digest ensure_build);
+use SecretUtil qw(fetch_token);
 use Fcntl qw(O_WRONLY O_CREAT O_EXCL);
 use File::Path qw(make_path);
 use Cwd qw(abs_path);
@@ -20,8 +21,8 @@ use Getopt::Long qw(GetOptions);
 # Deploys the built SlackHacks addon package to CurseForge using the Upload API.
 #
 # Prerequisites:
-# 1. Proton Pass CLI (pass-cli) installed and authenticated.
-# 2. CurseForge API token stored in Proton Pass.
+# 1. 1Password CLI (op) installed and authenticated, or CURSEFORGE_API_TOKEN set.
+# 2. CurseForge API token stored in 1Password.
 # ==============================================================================
 
 my $script_dir = $FindBin::Bin;
@@ -73,12 +74,6 @@ my $curseforge_project_id      = require_config("CURSEFORGE_PROJECT_ID");
 my $release_type               = require_config("RELEASE_TYPE");
 my $changelog_type             = require_config("CHANGELOG_TYPE");
 
-# Proton Pass CLI settings
-my $proton_pass_item      = require_config("PROTON_PASS_ITEM_CURSEFORGE");
-my $proton_pass_vault     = require_config("PROTON_PASS_VAULT");
-my $proton_pass_attribute = require_config("PROTON_PASS_ATTRIBUTE");
-my $proton_pass_cli_bin   = require_config("PROTON_PASS_CLI_BIN");
-
 # Command line options
 my $dry_run       = 0;
 my $rerelease     = 0;
@@ -110,115 +105,12 @@ HELP
 }
 
 # ------------------------------------------------------------------------------
-# Helpers: Browser Launch & Proton Pass Login
-# ------------------------------------------------------------------------------
-sub open_url_in_browser {
-    my ($url) = @_;
-    if ($^O eq 'MSWin32' || $^O eq 'msys' || $^O eq 'cygwin') {
-        if (-x '/usr/bin/start') {
-            system('/usr/bin/start', $url);
-        } elsif (-x '/c/Windows/explorer.exe') {
-            system('/c/Windows/explorer.exe', $url);
-        } else {
-            system('start', $url);
-        }
-    } elsif ($^O eq 'darwin') {
-        system('open', $url);
-    } else {
-        system('xdg-open', $url);
-    }
-}
-
-sub run_pass_cli_login {
-    my ($bin) = @_;
-    print "\nStarting Proton Pass login...\n";
-
-    open my $pipe, "-|", $bin, "login" or do {
-        warn "Failed to execute '$bin login': $!\n";
-        return 0;
-    };
-
-    my $browser_opened = 0;
-    while (my $line = <$pipe>) {
-        print $line;
-        if (!$browser_opened && $line =~ m{(https://account\.proton\.me\S+)}) {
-            my $url = $1;
-            print "\n[Opening your browser automatically to complete authentication...]\n";
-            open_url_in_browser($url);
-            $browser_opened = 1;
-        }
-    }
-    close $pipe;
-    return ($? == 0);
-}
-
-sub clean_stale_proton_pass_session {
-    my $appdata = $ENV{APPDATA} || '';
-    if ($appdata ne '') {
-        my $stale_file = File::Spec->catfile($appdata, "proton-pass-cli", ".session", "session.json");
-        if (-f $stale_file) {
-            unlink $stale_file;
-        }
-    }
-}
-
-# ------------------------------------------------------------------------------
-# Helper: Fetch secret from Proton Pass CLI
-# ------------------------------------------------------------------------------
-sub fetch_secret_from_proton_pass {
-    my ($item, $vault, $attr) = @_;
-
-    if ($ENV{CURSEFORGE_API_TOKEN} && $ENV{CURSEFORGE_API_TOKEN} =~ /\S/) {
-        return $ENV{CURSEFORGE_API_TOKEN};
-    }
-
-    my @cmd = ($proton_pass_cli_bin, "item", "view", "--item-title", $item, "--field", $attr);
-    push @cmd, "--vault-name", $vault if $vault ne "";
-
-    my $run_query = sub {
-        my $cmd_str = join(" ", map { /\s/ ? qq{"$_"} : $_ } @cmd);
-        my $output = `$cmd_str 2>&1`;
-        my $status = $? >> 8;
-        return ($status, $output);
-    };
-
-    my ($status, $output) = $run_query->();
-
-    # Check for stale corrupted session in Windows file lock state
-    if ($status != 0 && $output =~ /Session is some but is not logged in|Error deleting base dir/i) {
-        print "Detected stale Proton Pass session file. Cleaning up...\n";
-        clean_stale_proton_pass_session();
-        ($status, $output) = $run_query->();
-    }
-
-    # If unauthenticated, locked, or no session, trigger browser login
-    if ($status != 0 && $output =~ /no session|requires an authenticated client|lock|not logged in/i) {
-        print "Proton Pass session is unauthenticated or expired.\n";
-        run_pass_cli_login($proton_pass_cli_bin);
-        ($status, $output) = $run_query->();
-    }
-
-    if ($status == 0 && defined $output) {
-        $output =~ s/^\s+|\s+$//g;
-        if ($output =~ /^\Q$attr\E:\s*(.+)$/i) {
-            $output = $1;
-            $output =~ s/^\s+|\s+$//g;
-        }
-        return $output if $output ne "";
-    }
-
-    warn "Error: Could not retrieve secret for item '$item' from Proton Pass.\n";
-    warn "Output: $output\n" if defined $output && $output =~ /\S/;
-    return undef;
-}
-
-# ------------------------------------------------------------------------------
 # Handle --list-versions
 # ------------------------------------------------------------------------------
 if (defined $list_versions) {
     my $filter = $list_versions;
     print "Fetching CurseForge game versions...\n";
-    my $token = fetch_secret_from_proton_pass($proton_pass_item, $proton_pass_vault, $proton_pass_attribute);
+    my $token = fetch_token('CURSEFORGE_API_TOKEN', 'OP_ITEM_CURSEFORGE');
     die "Error: Could not retrieve CurseForge API token.\n" unless defined $token;
 
     # Fetch version types
@@ -430,12 +322,12 @@ if ($curseforge_project_id eq "REPLACE_WITH_CURSEFORGE_PROJECT_ID") {
 # ------------------------------------------------------------------------------
 my $api_token;
 if ($dry_run) {
-    print "[Dry Run] Skipping Proton Pass token retrieval.\n";
+    print "[Dry Run] Skipping 1Password token retrieval.\n";
     $api_token = "DRY_RUN_TOKEN";
 } else {
-    status_info("Fetching CurseForge API Token from Proton Pass...");
-    $api_token = fetch_secret_from_proton_pass($proton_pass_item, $proton_pass_vault, $proton_pass_attribute);
-    die "Error: Failed to retrieve CurseForge API token. Set CURSEFORGE_API_TOKEN or check PROTON_PASS_ITEM_CURSEFORGE in scripts/defaults.env and your Proton Pass item.\n"
+    status_info("Fetching CurseForge API Token...");
+    $api_token = fetch_token('CURSEFORGE_API_TOKEN', 'OP_ITEM_CURSEFORGE');
+    die "Error: Failed to retrieve CurseForge API token. Set CURSEFORGE_API_TOKEN or check your 1Password configuration.\n"
         unless defined $api_token;
     status_success("Successfully retrieved CurseForge API Token.");
 }

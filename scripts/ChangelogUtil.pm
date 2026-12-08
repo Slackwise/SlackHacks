@@ -6,6 +6,7 @@ use Exporter 'import';
 use File::Spec;
 use ScriptOutput qw(status_info status_success);
 use ReleaseUtil qw(read_changelog_file changelog_section find_changelog_section);
+use SecretUtil qw(fetch_token);
 
 # ==============================================================================
 # ChangelogUtil.pm
@@ -50,7 +51,7 @@ sub load_config {
     load_dotenv(File::Spec->catfile($repo_root, ".env"));
     load_dotenv($defaults_file);
 
-    # Copilot/Proton Pass helpers shell out to Windows tools that Git Bash may not have on PATH.
+    # Copilot helpers shell out to Windows tools that Git Bash may not have on PATH.
     if ($^O eq 'MSWin32' || $^O eq 'msys' || $^O eq 'cygwin') {
         for my $extra_path ('/c/Windows/System32', '/c/Windows/System32/WindowsPowerShell/v1.0',
                             'C:\\Windows\\System32', 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0') {
@@ -333,95 +334,6 @@ sub fallback_entries {
     return "$out\n";
 }
 
-# Opens a URL in the default browser.
-# @param $url URL to open.
-sub open_url_in_browser {
-    my ($url) = @_;
-    if ($^O eq 'MSWin32' || $^O eq 'msys' || $^O eq 'cygwin') {
-        if (-x '/usr/bin/start') {
-            system('/usr/bin/start', $url);
-        } elsif (-x '/c/Windows/explorer.exe') {
-            system('/c/Windows/explorer.exe', $url);
-        } else {
-            system('start', $url);
-        }
-    } elsif ($^O eq 'darwin') {
-        system('open', $url);
-    } else {
-        system('xdg-open', $url);
-    }
-}
-
-# Runs Proton Pass CLI login, opening the authentication URL automatically.
-# @param $bin Proton Pass CLI executable.
-# @return True when login succeeded.
-sub run_pass_cli_login {
-    my ($bin) = @_;
-    print "\nStarting Proton Pass login...\n";
-    open my $pipe, "-|", $bin, "login" or do {
-        warn "Failed to execute '$bin login': $!\n";
-        return 0;
-    };
-    my $browser_opened = 0;
-    while (my $line = <$pipe>) {
-        print $line;
-        if (!$browser_opened && $line =~ m{(https://account\.proton\.me\S+)}) {
-            print "\n[Opening your browser automatically to complete authentication...]\n";
-            open_url_in_browser($1);
-            $browser_opened = 1;
-        }
-    }
-    close $pipe;
-    return ($? == 0);
-}
-
-# Removes a stale Proton Pass session file that blocks queries on Windows.
-sub clean_stale_proton_pass_session {
-    my $appdata = $ENV{APPDATA} || '';
-    return if $appdata eq '';
-    my $stale_file = File::Spec->catfile($appdata, "proton-pass-cli", ".session", "session.json");
-    unlink $stale_file if -f $stale_file;
-}
-
-# Returns GITHUB_TOKEN from the environment or Proton Pass.
-# @return Token string, or undef when unavailable.
-sub get_github_token {
-    return $ENV{GITHUB_TOKEN} if ($ENV{GITHUB_TOKEN} && $ENV{GITHUB_TOKEN} =~ /\S/);
-
-    my $pass_cli = require_config("PROTON_PASS_CLI_BIN");
-    my $item     = require_config("PROTON_PASS_ITEM_GITHUB");
-    my $vault    = require_config("PROTON_PASS_VAULT");
-    my $attr     = require_config("PROTON_PASS_ATTRIBUTE");
-
-    my @cmd = ($pass_cli, "item", "view", "--item-title", $item, "--field", $attr);
-    push @cmd, "--vault-name", $vault if ($vault ne "");
-
-    my $run_query = sub {
-        my $cmd_str = join(" ", map { /\s/ ? qq{"$_"} : $_ } @cmd);
-        my $output = `$cmd_str 2>&1`;
-        return ($? >> 8, $output);
-    };
-
-    my ($status, $output) = $run_query->();
-    if ($status != 0 && $output =~ /Session is some but is not logged in|Error deleting base dir/i) {
-        clean_stale_proton_pass_session();
-        ($status, $output) = $run_query->();
-    }
-    if ($status != 0 && $output =~ /no session|requires an authenticated client|lock|not logged in/i) {
-        run_pass_cli_login($pass_cli);
-        ($status, $output) = $run_query->();
-    }
-    if ($status == 0 && defined $output) {
-        $output =~ s/^\s+|\s+$//g;
-        if ($output =~ /^\Q$attr\E:\s*(.+)$/i) {
-            $output = $1;
-            $output =~ s/^\s+|\s+$//g;
-        }
-        return $output if $output ne "";
-    }
-    return undef;
-}
-
 # Returns the first command found on PATH.
 # @param @names Candidate command names.
 # @return Command path, or undef.
@@ -509,7 +421,7 @@ sub copilot_entries {
         return undef;
     }
     if (!defined $ENV{GITHUB_TOKEN} || $ENV{GITHUB_TOKEN} eq "") {
-        my $token = get_github_token();
+        my $token = fetch_token('GITHUB_TOKEN', 'OP_ITEM_GITHUB');
         $ENV{GITHUB_TOKEN} = $token if $token && $token =~ /\S/;
     }
 
