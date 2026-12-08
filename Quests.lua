@@ -859,6 +859,11 @@ local function updateNameplate(unit)
   if host:IsForbidden() then releaseNameplate(unit); return end
   local raidTarget = host.RaidTargetFrame
   if not raidTarget or raidTarget:IsForbidden() then releaseNameplate(unit); return end
+  local classification = UnitClassification(unit)
+  local elite = not restricted(classification)
+    and (classification == "elite" or classification == "rareelite" or classification == "worldboss")
+  local classificationFrame = elite and host.ClassificationFrame
+  if classificationFrame and classificationFrame:IsForbidden() then classificationFrame = nil end
   local frame = nameplateFrames[unit] or table.remove(nameplatePool)
   if not frame then
     frame = CreateFrame("Frame")
@@ -868,14 +873,16 @@ local function updateNameplate(unit)
   frame:SetParent(host)
   frame:SetFrameLevel(math.max(0, raidTarget:GetFrameLevel() - 1))
   frame:ClearAllPoints()
-  -- Follow native bounds without inheriting the raid marker's hidden state.
-  frame:SetAllPoints(raidTarget)
-  if objective == "loot" then
-    frame:SetPoint("TOPLEFT", raidTarget, "TOPLEFT", 0, 2)
-    frame:SetPoint("BOTTOMRIGHT", raidTarget, "BOTTOMRIGHT", 0, 2)
+  local offsetX, offsetY = objective == "loot" and 0 or -2, objective == "loot" and 2 or 0
+  -- Keep the native marker's size, but leave the elite classification artwork unobscured.
+  if classificationFrame then
+    frame:SetSize(raidTarget:GetSize())
+    frame:SetPoint("RIGHT", classificationFrame, "LEFT", offsetX, offsetY)
   else
-    frame:SetPoint("TOPLEFT", raidTarget, "TOPLEFT", -2, 0)
-    frame:SetPoint("BOTTOMRIGHT", raidTarget, "BOTTOMRIGHT", -2, 0)
+    -- Follow native bounds without inheriting the raid marker's hidden state.
+    frame:SetAllPoints(raidTarget)
+    frame:SetPoint("TOPLEFT", raidTarget, "TOPLEFT", offsetX, offsetY)
+    frame:SetPoint("BOTTOMRIGHT", raidTarget, "BOTTOMRIGHT", offsetX, offsetY)
   end
   frame.Icon:ClearAllPoints()
   frame.Icon:SetAllPoints(frame)

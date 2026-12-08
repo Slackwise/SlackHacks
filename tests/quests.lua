@@ -268,6 +268,10 @@ function UnitCanAttack(_, unit) return plateUnits[unit] and plateUnits[unit].att
 ---@param unit string Unit token.
 ---@return boolean enemy
 function UnitIsEnemy(_, unit) return plateUnits[unit] and plateUnits[unit].enemy end
+--- Read native rarity independently of the creature's quest objectives.
+---@param unit string Unit token.
+---@return string|table classification Native classification or restricted test value.
+function UnitClassification(unit) return plateUnits[unit] and plateUnits[unit].classification or "normal" end
 C_NamePlate = {
   --- Return current native plates.
   ---@return table visible
@@ -1756,12 +1760,19 @@ local function addPlate(unit, id, kind)
   local host, bar = {}, { height = 10 }
   plate.UnitFrame, host.healthBar = host, bar
   host.RaidTargetFrame = { shown = false, width = 22, height = 22 }
+  host.ClassificationFrame = { width = 20, height = 20 }
+  --- Report native classification-marker restrictions.
+  ---@return boolean forbidden
+  function host.ClassificationFrame:IsForbidden() return self.forbidden == true end
   --- Report native raid-marker restrictions.
   ---@return boolean forbidden
   function host.RaidTargetFrame:IsForbidden() return self.forbidden == true end
   --- Place raid markers above the health bar's rendering level.
   ---@return number level
   function host.RaidTargetFrame:GetFrameLevel() return 6 end
+  --- Supply the native raid-marker dimensions for elite-marker placement.
+  ---@return number, number width, height
+  function host.RaidTargetFrame:GetSize() return self.width, self.height end
   --- Report native root restrictions.
   ---@return boolean forbidden
   function plate:IsForbidden() return self.forbidden == true end
@@ -1854,6 +1865,37 @@ raidAnchor.width, raidAnchor.height = 30, 26
 sizedMarker:SetSize(raidAnchor.width, raidAnchor.height)
 assert(sizedMarker.Icon.width == 30 and sizedMarker.Icon.height == 26,
   "Native anchors must follow raid-marker size changes exactly, without scaling or a resize callback")
+for _, classification in ipairs({ "elite", "rareelite", "worldboss" }) do
+  for _, unit in ipairs({ "nameplate103", "nameplate102" }) do
+    plateUnits[unit].classification = classification
+    module:OnNameplateAdded("NAME_PLATE_UNIT_ADDED", unit)
+    local icon, host = marker(unit), plates[unit].UnitFrame
+    local loot = icon.kind == "loot"
+    assert(icon.points.RIGHT.relative == host.ClassificationFrame
+      and icon.points.RIGHT.relativePoint == "LEFT"
+      and icon.points.RIGHT.x == (loot and 0 or -2) and icon.points.RIGHT.y == (loot and 2 or 0)
+      and icon.Icon.width == host.RaidTargetFrame.width and icon.Icon.height == host.RaidTargetFrame.height,
+      "Elite, rare-elite, and boss quest icons must sit left of the native classification marker at raid-marker size")
+    assert(icon.parent == host and icon.level < host.RaidTargetFrame:GetFrameLevel(),
+      "Elite quest icons must not inherit the classification marker's visibility or cover raid markers")
+  end
+end
+local eliteHost = plates.nameplate103.UnitFrame
+eliteHost.ClassificationFrame.forbidden = true
+module:OnNameplateAdded("NAME_PLATE_UNIT_ADDED", "nameplate103")
+assert(marker("nameplate103").allPoints == eliteHost.RaidTargetFrame,
+  "An inaccessible classification frame must fall back without inspecting or anchoring to it")
+eliteHost.ClassificationFrame.forbidden = nil
+for _, classification in ipairs({ "normal", "rare", secretValue }) do
+  for _, unit in ipairs({ "nameplate103", "nameplate102" }) do
+    plateUnits[unit].classification = classification
+    module:OnNameplateAdded("NAME_PLATE_UNIT_ADDED", unit)
+    assert(marker(unit).allPoints == plates[unit].UnitFrame.RaidTargetFrame
+      and not marker(unit).points.RIGHT,
+      "Non-elite or restricted classifications must restore raid-marker placement without stale elite anchors")
+  end
+end
+plateUnits.nameplate103.classification, plateUnits.nameplate102.classification = nil, nil
 beforeReads, beforeDrops = reads, dropReads
 addPlate("nameplateVehicle", 101, "Vehicle")
 module:OnNameplateAdded("NAME_PLATE_UNIT_ADDED", "nameplateVehicle")
