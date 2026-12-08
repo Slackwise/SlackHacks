@@ -5,7 +5,7 @@
 ### Quests
 - Fixed blocked-action errors when loading quest pins or updating quest markers.
 - Switched icons for loot/kill
-- Matched quest nameplate icons to the native raid marker's size, with 2-pixel adjustments upward for loot bags and left for swords.
+- Matched quest nameplate icons to the native raid marker's size and draw them underneath it, with 2-pixel adjustments upward for loot bags and left for swords.
 
 ## v52
 

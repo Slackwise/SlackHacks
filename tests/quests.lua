@@ -1736,7 +1736,8 @@ for _, unit in ipairs({ "nameplate105", "nameplateRootCredit", "nameplatePlayer"
   "nameplateFriendly", "nameplateForbidden", "nameplateForbiddenHost", "nameplateForbiddenRaid", "nameplateSecret",
   "nameplateSecretEnemy" }) do assert(not marker(unit), "Unrelated/restricted units must not get markers") end
 assert(marker("nameplate101").relative == plates.nameplate101.UnitFrame.RaidTargetFrame
-  and marker("nameplate101").level > plates.nameplate101.UnitFrame.RaidTargetFrame:GetFrameLevel())
+  and marker("nameplate101").level < plates.nameplate101.UnitFrame.RaidTargetFrame:GetFrameLevel(),
+  "Quest artwork must render below the native raid marker")
 local sizedMarker = marker("nameplate101")
 local raidAnchor = plates.nameplate101.UnitFrame.RaidTargetFrame
 assert(sizedMarker.allPoints == raidAnchor and sizedMarker.Icon.allPoints == sizedMarker
@@ -1776,6 +1777,8 @@ assert(switchedMarker.Icon.width == raidAnchor.width and switchedMarker.Icon.hei
   and switchedMarker.points.TOPLEFT.x == 0 and switchedMarker.points.BOTTOMRIGHT.x == 0
   and switchedMarker.points.TOPLEFT.y == 2 and switchedMarker.points.BOTTOMRIGHT.y == 2,
   "Switching from kill to loot must raise the bag 2 pixels without changing its native raid-marker size")
+assert(switchedMarker.level < raidAnchor:GetFrameLevel(),
+  "Loot artwork must remain below the native raid marker after changing objective type")
 raidAnchor.width, raidAnchor.height = 24, 24
 switchedMarker:SetSize(raidAnchor.width, raidAnchor.height)
 assert(switchedMarker.Icon.width == 24 and switchedMarker.Icon.height == 24,
@@ -1805,6 +1808,8 @@ assert(marker("nameplate107").kind == "kill" and #markerFrames == allocations,
   "Recycled units must reuse detached frames without stale icons or GUID assumptions")
 assert(marker("nameplate107").Icon.width == 20 and marker("nameplate107").Icon.height == 20,
   "Recycled artwork must match the new raid marker, independently of health-bar size")
+assert(marker("nameplate107").level < plates.nameplate107.UnitFrame.RaidTargetFrame:GetFrameLevel(),
+  "Recycled kill artwork must remain below the new native raid marker")
 assert(marker("nameplate107").allPoints == plates.nameplate107.UnitFrame.RaidTargetFrame
   and marker("nameplate107").Icon.allPoints == marker("nameplate107")
   and marker("nameplate107").points.TOPLEFT.x == -2 and marker("nameplate107").points.BOTTOMRIGHT.x == -2

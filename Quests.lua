@@ -846,7 +846,7 @@ local function updateNameplate(unit)
   end
   nameplateFrames[unit] = frame
   frame:SetParent(host)
-  frame:SetFrameLevel(raidTarget:GetFrameLevel() + 1)
+  frame:SetFrameLevel(math.max(0, raidTarget:GetFrameLevel() - 1))
   frame:ClearAllPoints()
   -- Follow native bounds without inheriting the raid marker's hidden state.
   frame:SetAllPoints(raidTarget)
