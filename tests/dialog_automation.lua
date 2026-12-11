@@ -14,9 +14,9 @@ function CreateFrame() return {} end
 Enum = {}
 StaticPopupDialogs = {}
 assert(loadfile("Init.lua"))()
-assert(addon.CONFIG_VERSION == 17 and addon.CONFIG_VERSION_RELEASES[13] == 27
+assert(addon.CONFIG_VERSION == 21 and addon.CONFIG_VERSION_RELEASES[13] == 27
   and addon.CONFIG_VERSION_RELEASES[14] == 28 and addon.CONFIG_VERSION_RELEASES[15] == 30
-  and addon.CONFIG_VERSION_RELEASES[17] == 35)
+  and addon.CONFIG_VERSION_RELEASES[17] == 35 and addon.CONFIG_VERSION_RELEASES[21] == 56)
 
 local legacy = { enabled = true, autoAccept = true, autoComplete = false,
   autoClickFirstOption = true, autoClickFirstOptionMythicOnly = true,
@@ -69,13 +69,20 @@ function wipe(values) for key in pairs(values) do values[key] = nil end end
 --- Fails the test if a supported migration path would reset user settings.
 ---@param reason string Migration failure.
 function addon.resetConfig(reason) error(reason) end
+addon.InventoryLog = {}
+--- Stub unrelated inventory-log migrations.
+function addon.InventoryLog:MigrateProfileSettings() end
+--- Stub unrelated inventory-log migrations.
+function addon.InventoryLog:MigrateCharacterSettings() end
+--- Stub unrelated inventory-log migrations.
+function addon.InventoryLog:MigrateRecordingSources() end
 for version = 0, 14 do
   local profile = {}
   if version >= 13 then profile.dialog = { autoClickFirstOptionVendorOnly = true } end
   addon.db = { global = { configVersion = version }, profile = profile,
     profiles = { Default = profile } }
   addon.migrateConfig()
-  assert(addon.db.global.configVersion == 17)
+  assert(addon.db.global.configVersion == 21)
   assert(type(profile.dialog) == "table" and rawget(profile, "quest") == nil)
   if version >= 13 then
     assert(profile.dialog.autoClickFirstOptionServicesOnly and rawget(profile.dialog, "autoClickFirstOptionVendorOnly") == nil)

@@ -64,8 +64,9 @@ local function checkProfile(profile)
   end
 end
 
-assert(addon.CONFIG_VERSION == 20 and addon.CONFIG_VERSION_RELEASES[18] == 38
-  and addon.CONFIG_VERSION_RELEASES[19] == 39 and addon.CONFIG_VERSION_RELEASES[20] == 45)
+assert(addon.CONFIG_VERSION == 21 and addon.CONFIG_VERSION_RELEASES[18] == 38
+  and addon.CONFIG_VERSION_RELEASES[19] == 39 and addon.CONFIG_VERSION_RELEASES[20] == 45
+  and addon.CONFIG_VERSION_RELEASES[21] == 56)
 for _, version in ipairs({ 0, 15 }) do
   local active, other, detached = makeProfile(), makeProfile(), makeProfile()
   addon.db = {
@@ -75,7 +76,7 @@ for _, version in ipairs({ 0, 15 }) do
     profile = detached,
   }
   addon.migrateConfig()
-  assert(addon.db.global.configVersion == 20)
+  assert(addon.db.global.configVersion == 21)
   assert(detached.inventoryLog.enabled == false and detached.inventoryLog.entriesToKeep == 3000
     and #addon.db.char.inventoryLog.entries == 0)
   checkProfile(active)
@@ -109,7 +110,7 @@ local optedIn = { inventory = { inventoryLogEnabled = true },
 addon.db = { global = { configVersion = 17 }, char = activeCharacter, profile = oldProfile,
   profiles = { Default = oldProfile, Other = optedIn }, sv = { char = { One = activeCharacter, Two = otherCharacter } } }
 addon.migrateConfig()
-assert(addon.db.global.configVersion == 20 and oldProfile.inventoryLog.enabled == false
+assert(addon.db.global.configVersion == 21 and oldProfile.inventoryLog.enabled == false
   and oldProfile.inventory.autoRepair and oldProfile.inventory.autoSellGreyItems and optedIn.inventoryLog.enabled
   and optedIn.inventory.inventoryLogEnabled == nil,
   "The ledger migration must preserve existing inventory preferences and explicit opt-in")

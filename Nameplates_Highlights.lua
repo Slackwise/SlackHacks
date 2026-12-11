@@ -1,10 +1,11 @@
 setfenv(1, _G.SlackHacks)
 
-local module = Self:NewModule("Nameplates", "AceEvent-3.0")
-Self.Nameplates = module
+local module = Self.Nameplates
 
 local active, pool, visible = {}, {}, {}
 local warnedMissingBorder = false
+local warnedUnsupportedHighlights = false
+local highlighting = false
 
 --- Return whether a client value is unavailable to addon code.
 ---@param value any Client value.
@@ -13,11 +14,17 @@ local function isSecret(value)
   return _G.issecretvalue and _G.issecretvalue(value) or false
 end
 
---- Check the client APIs used to classify and display dungeon nameplates.
+--- Check the client APIs shared by nameplate features.
 ---@return boolean supported
 local function isSupported()
   return not not (C_NamePlate and C_NamePlate.GetNamePlates and C_NamePlate.GetNamePlateForUnit
-    and UnitEffectiveLevel and UnitHasPowerType and Enum and Enum.PowerType and Enum.PowerType.Mana)
+    and UnitCanAttack)
+end
+
+--- Check the additional client APIs used to classify dungeon nameplates.
+---@return boolean supported
+local function isHighlightSupported()
+  return not not (UnitEffectiveLevel and UnitHasPowerType and Enum and Enum.PowerType and Enum.PowerType.Mana)
 end
 
 --- Identify attackable dungeon NPCs in the caster or mini-boss categories.
@@ -138,8 +145,11 @@ end
 ---@param unit string Nameplate unit token.
 function module:OnPlateAdded(_, unit)
   if not isSecret(unit) and type(unit) == "string" then
-    visible[unit] = true
-    update(unit)
+    if db.profile.nameplates.raiseCastingNameplates then self:OnCastPlateAdded(unit) end
+    if highlighting then
+      visible[unit] = true
+      update(unit)
+    end
   end
 end
 
@@ -148,6 +158,7 @@ end
 ---@param unit string Nameplate unit token.
 function module:OnPlateRemoved(_, unit)
   if not isSecret(unit) and type(unit) == "string" then
+    self:StopTrackingCast(unit)
     visible[unit] = nil
     release(unit)
   end
@@ -164,11 +175,28 @@ end
 function module:Refresh()
   self:UnregisterAllEvents()
   clear()
-  if not self:IsEnabled() or not db.profile.nameplates.highlightEnemies then return end
+  highlighting = false
+  if not self:IsEnabled() then self:ResetCastLift(); return end
+  local settings = db.profile.nameplates
+  if settings.raiseCastingNameplates then
+    self:RegisterCastEvents()
+    self:RegisterEvent("NAME_PLATE_UNIT_ADDED", "OnPlateAdded")
+  else
+    self:ResetCastLift()
+  end
+  if not settings.highlightEnemies then return end
+  if not isHighlightSupported() then
+    if not warnedUnsupportedHighlights then
+      warnedUnsupportedHighlights = true
+      prn("nameplate highlights are not supported on this client.")
+    end
+    return
+  end
   self:RegisterEvent("PLAYER_ENTERING_WORLD", "Refresh")
   local _, instanceType = IsInInstance()
   if instanceType ~= "party" then return end
-  self:RegisterEvent("NAME_PLATE_UNIT_ADDED", "OnPlateAdded")
+  highlighting = true
+  if not settings.raiseCastingNameplates then self:RegisterEvent("NAME_PLATE_UNIT_ADDED", "OnPlateAdded") end
   self:RegisterEvent("NAME_PLATE_UNIT_REMOVED", "OnPlateRemoved")
   self:RegisterEvent("UNIT_FACTION", "OnFactionChanged")
   for _, plate in ipairs(C_NamePlate.GetNamePlates()) do
@@ -182,21 +210,22 @@ function module:Refresh()
   end
 end
 
---- Apply the active profile without altering the independent casting preference.
+--- Apply the active profile and discard tracking from the previous profile.
 function module:SyncProfile()
+  self:ResetCastLift()
   if db.profile.nameplates.enabled and isSupported() then
     if self:IsEnabled() then self:Refresh() else self:Enable() end
   else
     self:Disable()
-    if db.profile.nameplates.enabled then prn("nameplate highlights are not supported on this client.") end
+    if db.profile.nameplates.enabled then prn("nameplates are not supported on this client.") end
   end
 end
 
---- Persist and apply the highlighting module's master switch.
+--- Persist and apply the nameplate module's master switch.
 ---@param enabled boolean Desired state.
 function module:SetEnabled(enabled)
   if enabled and not isSupported() then
-    prn("nameplate highlights are not supported on this client.")
+    prn("nameplates are not supported on this client.")
     return
   end
   db.profile.nameplates.enabled = enabled
@@ -210,19 +239,21 @@ function module:OnInitialize()
   end
   local enabled = db.profile.nameplates.enabled
   if enabled and not isSupported() then
-    prn("nameplate highlights are not supported on this client.")
+    prn("nameplates are not supported on this client.")
     enabled = false
   end
   self:SetEnabledState(enabled)
 end
 
---- Start observing dungeon nameplates.
+--- Start the enabled nameplate features.
 function module:OnEnable()
   self:Refresh()
 end
 
---- Remove all subscriptions and module-owned overlays.
+--- Remove subscriptions, restore levels, and hide module-owned overlays.
 function module:OnDisable()
   self:UnregisterAllEvents()
+  self:ResetCastLift()
+  highlighting = false
   clear()
 end

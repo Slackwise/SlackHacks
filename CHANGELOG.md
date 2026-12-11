@@ -3,7 +3,8 @@
 ## Unreleased
 
 ### Nameplates
-- Added experimental, configurable caster and mini-boss nameplate glows in five-player dungeons.
+- Added experimental, configurable caster and mini-boss nameplate glows in five-player dungeons, with a color reset.
+- Casting-nameplate raising now belongs to the Nameplates module; existing enabled settings are preserved.
 
 ## v55
 

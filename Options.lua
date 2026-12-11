@@ -399,8 +399,6 @@ WIP_MODULES = {
         Self.db.profile.nameplates.enabled = false
       end
       if Self.Nameplates then Self.Nameplates:Disable() end
-      resetNameplateCastLift()
-      updateNameplateCastEventRegistration()
     end
   },
   {
@@ -3962,14 +3960,14 @@ options = {
         overview = goldModuleOverview("Improve visibility of enemy nameplates."),
         enabled = {
           name = "Enable Nameplates Module",
-          desc = "Enable dungeon nameplate highlights. The existing casting-nameplate feature is independent.",
+          desc = "Enable the selected casting-nameplate and dungeon highlight features.",
           type = "toggle",
           descStyle = "inline",
           width = "full",
-          --- Read the highlighting module's master switch.
+          --- Read the nameplate module's master switch.
           ---@return boolean enabled
           get = function() return db.profile.nameplates.enabled end,
-          --- Toggle the highlighting module without altering cast raising.
+          --- Toggle the nameplate module while preserving feature preferences.
           ---@param _ table AceConfig option info.
           ---@param value boolean Enabled state.
           set = function(_, value) Self.Nameplates:SetEnabled(value) end,
@@ -3981,6 +3979,9 @@ options = {
           type = "toggle",
           descStyle = "inline",
           width = "full",
+          --- Disable cast raising while the module is off.
+          ---@return boolean disabled
+          disabled = function() return not db.profile.nameplates.enabled end,
           --- Read the casting-nameplate preference.
           ---@return boolean enabled
           get = function() return db.profile.nameplates.raiseCastingNameplates end,
@@ -3989,8 +3990,7 @@ options = {
           ---@param value boolean Enabled state.
           set = function(_, value)
             db.profile.nameplates.raiseCastingNameplates = value
-            updateNameplateCastEventRegistration()
-            resetNameplateCastLift()
+            Self.Nameplates:Refresh()
           end,
           order = 1
         },
@@ -4017,6 +4017,23 @@ options = {
         },
         casterColor = nameplateColorOption("caster", "Spell Casters", 3),
         minibossColor = nameplateColorOption("miniboss", "Mini-Bosses", 4),
+        resetColors = {
+          name = "Reset Colors",
+          desc = "Restore both highlight colors to their defaults.",
+          type = "execute",
+          order = 5,
+          --- Disable color resets while dungeon highlights are inactive.
+          ---@return boolean disabled
+          disabled = function() return not db.profile.nameplates.enabled or not db.profile.nameplates.highlightEnemies end,
+          --- Restore the default colors and repaint visible highlights.
+          func = function()
+            for _, key in ipairs({ "caster", "miniboss" }) do
+              local color, default = db.profile.nameplates.colors[key], dbDefaults.profile.nameplates.colors[key]
+              color.r, color.g, color.b = default.r, default.g, default.b
+            end
+            if Self.Nameplates:IsEnabled() then Self.Nameplates:Refresh() end
+          end,
+        },
       }
     },
     minimap = {

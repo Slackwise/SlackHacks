@@ -1,17 +1,23 @@
 setfenv(1, _G.SlackHacks)
 
---- Initial lift above the current nameplate level used for the first active caster.
-nameplateCastLiftBase = 30
---- Current first-caster lift; resetNameplateCastLift() restores it from nameplateCastLiftBase.
-nameplateCastLift = 30
---- Highest level assigned to a caster in the current tracking period.
-lastNameplateLevel = 0
+local module = Self:NewModule("Nameplates", "AceEvent-3.0")
+Self.Nameplates = module
 
--- Unit token -> desired frame level. Blizzard re-sorts nameplate levels every frame, so these levels
--- must be reapplied while a unit is casting rather than treated as a one-time adjustment.
+local nameplateCastLift = 30
+local lastNameplateLevel = 0
+
+-- Blizzard re-sorts nameplate levels, so desired levels are reapplied while casting.
 local activeCasters = {}
 local castLiftTicker = nil
 local castLiftTickerInterval = 0.2
+local castStartEvents = {
+	"UNIT_SPELLCAST_START", "UNIT_SPELLCAST_CHANNEL_START",
+	"UNIT_SPELLCAST_EMPOWER_START", "UNIT_SPELLCAST_INTERRUPTIBLE",
+}
+local castStopEvents = {
+	"UNIT_SPELLCAST_STOP", "UNIT_SPELLCAST_FAILED", "UNIT_SPELLCAST_INTERRUPTED",
+	"UNIT_SPELLCAST_CHANNEL_STOP", "UNIT_SPELLCAST_EMPOWER_STOP",
+}
 
 --- Cancel the level-reapplication ticker if one is running.
 ---@return nil
@@ -66,6 +72,20 @@ local function getSafeNameplateFrame(nameplate)
 	return nil
 end
 
+--- Restore a tracked frame only if it still has the level assigned by this module.
+---@param unit string Nameplate unit token.
+---@param caster table Tracked caster state.
+local function restoreCasterLevel(unit, caster)
+	local plate = C_NamePlate.GetNamePlateForUnit(unit)
+	local frame = getSafeNameplateFrame(plate)
+	if plate ~= caster.plate or frame ~= caster.frame or not caster.lastApplied then return end
+	if frame:GetFrameLevel() ~= caster.lastApplied then return end
+	local success, errorMessage = pcall(frame.SetFrameLevel, frame, caster.originalLevel)
+	if not success then
+		log("unit=" .. tostring(unit) .. " failed to restore frame level: " .. tostring(errorMessage))
+	end
+end
+
 --- Keep tracked casters above every non-casting nameplate and discard missing plates.
 --- The game continually re-sorts nameplate levels; shifting all tracked levels together when a
 --- non-caster catches up preserves their relative order and keeps the newest caster on top.
@@ -78,13 +98,13 @@ local function reconcileCasterLevels()
 
 	local casterFrames = {}
 	local lowestCasterLevel
-	for unitTarget, level in pairs(activeCasters) do
+	for unitTarget, caster in pairs(activeCasters) do
 		local nameplate = C_NamePlate.GetNamePlateForUnit(unitTarget)
 		local targetFrame = getSafeNameplateFrame(nameplate)
-		if targetFrame then
+		if targetFrame and targetFrame == caster.frame and nameplate == caster.plate then
 			casterFrames[targetFrame] = true
-			if not lowestCasterLevel or level < lowestCasterLevel then
-				lowestCasterLevel = level
+			if not lowestCasterLevel or caster.level < lowestCasterLevel then
+				lowestCasterLevel = caster.level
 			end
 		else
 			activeCasters[unitTarget] = nil
@@ -109,8 +129,12 @@ local function reconcileCasterLevels()
 
 	if highestOtherLevel and highestOtherLevel >= lowestCasterLevel then
 		local levelIncrease = highestOtherLevel - lowestCasterLevel + 1
-		for unitTarget, level in pairs(activeCasters) do
-			activeCasters[unitTarget] = level + levelIncrease
+		local adjusted = {}
+		for _, caster in pairs(activeCasters) do
+			if not adjusted[caster] then
+				caster.level = caster.level + levelIncrease
+				adjusted[caster] = true
+			end
 		end
 		lastNameplateLevel = lastNameplateLevel + levelIncrease
 	end
@@ -123,14 +147,18 @@ end
 local function applyCasterLevels()
 	reconcileCasterLevels()
 
-	for unitTarget, level in pairs(activeCasters) do
+	for unitTarget, caster in pairs(activeCasters) do
 		local nameplate = C_NamePlate.GetNamePlateForUnit(unitTarget)
 		local targetFrame = getSafeNameplateFrame(nameplate)
-		if targetFrame then
+		if targetFrame and targetFrame == caster.frame and nameplate == caster.plate then
+			local currentLevel = targetFrame:GetFrameLevel()
+			if currentLevel ~= caster.lastApplied then caster.originalLevel = currentLevel end
 			local success, errorMessage = pcall(function()
-				targetFrame:SetFrameLevel(level)
+				targetFrame:SetFrameLevel(caster.level)
 			end)
-			if not success then
+			if success then
+				caster.lastApplied = caster.level
+			else
 				log("unit=" .. tostring(unitTarget) .. " failed to set frame level: " .. tostring(errorMessage))
 			end
 		else
@@ -155,14 +183,19 @@ local function startCastLiftTicker()
 	end
 end
 
---- Clear casting state and restore the baseline for the next tracking period.
---- Called when the feature is disabled and after combat, so stale event state cannot leak forward.
----@return nil
-function resetNameplateCastLift()
-	nameplateCastLift = nameplateCastLiftBase
+--- Restore tracked levels and clear all cast-lift state.
+function module:ResetCastLift()
+	for unit, caster in pairs(activeCasters) do restoreCasterLevel(unit, caster) end
 	lastNameplateLevel = 0
 	activeCasters = {}
 	stopCastLiftTicker()
+end
+
+--- Subscribe to the cast events owned by the enabled module.
+function module:RegisterCastEvents()
+	for _, event in ipairs(castStartEvents) do self:RegisterEvent(event, "OnCastStart") end
+	for _, event in ipairs(castStopEvents) do self:RegisterEvent(event, "OnCastStop") end
+	self:RegisterEvent("PLAYER_REGEN_ENABLED", "ResetCastLift")
 end
 
 --- Assign a high frame level to an enemy's nameplate while it is casting.
@@ -170,7 +203,7 @@ end
 --- making the most recently observed caster the topmost one without unnecessarily lifting all plates.
 ---@param unitTarget string - Unit token for the casting unit.
 ---@return nil
-function raiseCastingNameplate(unitTarget)
+local function raiseCastingNameplate(unitTarget)
 	if not isEnemyUnit(unitTarget) then
 		return
 	end
@@ -179,6 +212,21 @@ function raiseCastingNameplate(unitTarget)
 	local targetFrame = getSafeNameplateFrame(nameplate)
 	if targetFrame then
 		local currentLevel = targetFrame:GetFrameLevel()
+		local caster = activeCasters[unitTarget]
+		if caster and (caster.plate ~= nameplate or caster.frame ~= targetFrame) then caster = nil end
+		-- Cast events can identify the same plate by multiple unit tokens.
+		if not caster then
+			for _, tracked in pairs(activeCasters) do
+				if tracked.plate == nameplate and tracked.frame == targetFrame then
+					caster = tracked
+					break
+				end
+			end
+		end
+		if not caster then
+			caster = { plate = nameplate, frame = targetFrame, originalLevel = currentLevel }
+		end
+		activeCasters[unitTarget] = caster
 		if lastNameplateLevel == 0 then
 			-- Starting off, we want to bump the first caster by a big amount so they're at the top:
 			lastNameplateLevel = currentLevel + nameplateCastLift
@@ -187,8 +235,8 @@ function raiseCastingNameplate(unitTarget)
 			lastNameplateLevel = lastNameplateLevel + 1
 		end
 
-		log("unit=" .. tostring(unitTarget) .. " level=" .. tostring(lastNameplateLevel) .. " base=" .. tostring(nameplateCastLiftBase))
-		activeCasters[unitTarget] = lastNameplateLevel
+		log("unit=" .. tostring(unitTarget) .. " level=" .. tostring(lastNameplateLevel) .. " base=" .. tostring(nameplateCastLift))
+		caster.level = lastNameplateLevel
 		startCastLiftTicker()
 		applyCasterLevels()
 	else
@@ -203,23 +251,31 @@ end
 --- Stop tracking a caster after its cast ends, fails, or is interrupted.
 ---@param unitTarget string - Unit token for the unit whose cast ended.
 ---@return nil
-function stopTrackingCastingNameplate(unitTarget)
-	if activeCasters[unitTarget] then
+function module:StopTrackingCast(unitTarget)
+	local caster = activeCasters[unitTarget]
+	if caster then
 		activeCasters[unitTarget] = nil
+		local stillTracked = false
+		for unit, other in pairs(activeCasters) do
+			if other == caster then
+				if C_NamePlate.GetNamePlateForUnit(unit) == caster.plate then
+					stillTracked = true
+				else
+					activeCasters[unit] = nil
+				end
+			end
+		end
+		if not stillTracked then restoreCasterLevel(unitTarget, caster) end
 		if next(activeCasters) == nil then
 			stopCastLiftTicker()
 		end
 	end
 end
 
---- Handle a nameplate becoming available while one or more casters are being tracked.
---- Cast events can arrive before a unit's plate exists; this event lets the next level application
---- include it without starting another ticker or changing state when the feature is disabled.
----@param addonSelf table - Addon instance supplied by AceEvent.
----@param eventName string - Name of the nameplate event.
+--- Reconcile tracked caster levels when another nameplate becomes available.
 ---@param unitTarget string - Unit token whose nameplate was added.
 ---@return nil
-function handleNameplateAdded(addonSelf, eventName, unitTarget)
+function module:OnCastPlateAdded(unitTarget)
 	if not db.profile.nameplates.raiseCastingNameplates or next(activeCasters) == nil then
 		return
 	end
@@ -236,12 +292,11 @@ end
 --- Handle a cast-start/update event and raise the enemy caster's nameplate.
 --- The shared event handler filters non-enemies because the registered spellcast events include
 --- friendly units as well as hostile ones.
----@param addonSelf table - Addon instance supplied by AceEvent.
 ---@param eventName string - Spellcast event name.
 ---@param unitTarget string - Unit token that started or updated a cast.
 ---@return nil
-function handleCasts(addonSelf, eventName, unitTarget)
-	if not db.profile.nameplates.raiseCastingNameplates then
+function module:OnCastStart(eventName, unitTarget)
+	if not self:IsEnabled() or not db.profile.nameplates.raiseCastingNameplates then
 		return
 	end
 
@@ -253,10 +308,9 @@ function handleCasts(addonSelf, eventName, unitTarget)
 end
 
 --- Handle cast-stop events by removing the unit from the active caster set.
----@param addonSelf table - Addon instance supplied by AceEvent.
 ---@param eventName string - Spellcast stop/failure/interruption event name.
 ---@param unitTarget string - Unit token whose cast stopped.
 ---@return nil
-function handleCastStops(addonSelf, eventName, unitTarget)
-	stopTrackingCastingNameplate(unitTarget)
+function module:OnCastStop(eventName, unitTarget)
+	self:StopTrackingCast(unitTarget)
 end

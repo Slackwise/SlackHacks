@@ -6,7 +6,7 @@ local secret = {}
 local profile = {
   enabled = false,
   highlightEnemies = true,
-  raiseCastingNameplates = true,
+  raiseCastingNameplates = false,
   colors = {
     enemy = { r = 1, g = 0, b = 0 },
     caster = { r = 2, g = 0, b = 0 },
@@ -50,6 +50,22 @@ function module:UnregisterAllEvents() self.events = {} end
 --- Record support errors.
 ---@param message string Error message.
 function SlackHacks.prn(message) notices[#notices + 1] = message end
+--- Ignore debug logging in the test.
+---@param message string Debug message.
+function SlackHacks.log(message) end
+local ticker
+C_Timer = {
+  --- Capture the cast-lift ticker for lifecycle tests.
+  ---@param interval number Tick interval.
+  ---@param callback function Tick callback.
+  ---@return table ticker
+  NewTicker = function(interval, callback)
+    ticker = { interval = interval, callback = callback }
+    --- Record ticker cancellation.
+    function ticker:Cancel() self.cancelled = true end
+    return ticker
+  end,
+}
 --- Identify a simulated restricted value.
 ---@param value any Client value.
 ---@return boolean secret
@@ -107,6 +123,12 @@ local object = {}
 --- Report an accessible mock frame.
 ---@return boolean forbidden
 function object:IsForbidden() return false end
+--- Read the mock frame level.
+---@return number level
+function object:GetFrameLevel() return self.level or 5 end
+--- Set the mock frame level.
+---@param level number Frame level.
+function object:SetFrameLevel(level) self.level = level end
 --- Record frame parenting.
 ---@param parent table Parent.
 function object:SetParent(parent) self.parent = parent end
@@ -178,6 +200,7 @@ local function overlay(token, sublevel)
   end
 end
 
+assert(loadfile("Nameplates.lua"))()
 assert(loadfile("Nameplates_Highlights.lua"))()
 module:OnInitialize()
 assert(not module:IsEnabled() and next(module.events) == nil)
@@ -260,12 +283,86 @@ plates.nameplate5 = nil
 profile.highlightEnemies = false
 module:Refresh()
 assert(next(module.events) == nil and not removed.shown and not removedGlow.shown)
-assert(profile.raiseCastingNameplates)
+assert(not profile.raiseCastingNameplates)
 profile.highlightEnemies = true
 module:Refresh()
 profile.enabled = false
 callbacks.OnProfileChanged()
 assert(not module:IsEnabled() and next(module.events) == nil and not removed.shown and not removedGlow.shown)
+assert(not profile.raiseCastingNameplates)
+
+-- Cast raising shares plate events with highlights, but is gated by the module.
+profile.raiseCastingNameplates, profile.highlightEnemies = true, false
+module:Refresh()
+assert(next(module.events) == nil)
+module:OnCastStart("UNIT_SPELLCAST_START", "nameplate1")
+assert(not ticker)
+profile.enabled = true
+callbacks.OnProfileChanged()
+assert(module:IsEnabled() and module.events.UNIT_SPELLCAST_START == "OnCastStart"
+  and module.events.NAME_PLATE_UNIT_ADDED == "OnPlateAdded" and not module.events.UNIT_FACTION)
+local frame = plates.nameplate1.UnitFrame
+module:OnCastStart("UNIT_SPELLCAST_START", "nameplate1")
+assert(frame:GetFrameLevel() > 5 and ticker.interval == 0.2)
+local firstTicker = ticker
+profile.highlightEnemies = true
+module:Refresh()
+assert(module.events.UNIT_SPELLCAST_START and module.events.UNIT_FACTION)
+assert(not firstTicker.cancelled and frame:GetFrameLevel() > 5)
+module:OnCastStop("UNIT_SPELLCAST_STOP", "nameplate1")
+assert(firstTicker.cancelled and frame:GetFrameLevel() == 5)
+
+module:OnCastStart("UNIT_SPELLCAST_START", "nameplate1")
+local secondTicker = ticker
+frame:SetFrameLevel(12)
+secondTicker.callback()
+assert(frame:GetFrameLevel() > 12)
+profile.raiseCastingNameplates = false
+module:Refresh()
+assert(secondTicker.cancelled and frame:GetFrameLevel() == 12)
+assert(not module.events.UNIT_SPELLCAST_START and module.events.UNIT_FACTION)
+
+profile.raiseCastingNameplates = true
+module:Refresh()
+module:OnCastStart("UNIT_SPELLCAST_START", "nameplate1")
+local thirdTicker = ticker
+module:SetEnabled(false)
+assert(thirdTicker.cancelled and frame:GetFrameLevel() == 12 and next(module.events) == nil)
 assert(profile.raiseCastingNameplates)
+module:SetEnabled(true)
+assert(module.events.UNIT_SPELLCAST_START)
+module:OnCastStart("UNIT_SPELLCAST_START", "nameplate1")
+local fourthTicker = ticker
+frame:SetFrameLevel(19)
+module:SetEnabled(false)
+assert(fourthTicker.cancelled and frame:GetFrameLevel() == 19)
+
+module:SetEnabled(true)
+module:OnCastStart("UNIT_SPELLCAST_START", "nameplate1")
+local profileTicker = ticker
+callbacks.OnProfileChanged()
+assert(profileTicker.cancelled and frame:GetFrameLevel() == 19 and module.events.UNIT_SPELLCAST_START)
+
+-- A single plate can arrive under both a target token and a nameplate token.
+units.target, plates.target = units.nameplate1, plates.nameplate1
+module:OnCastStart("UNIT_SPELLCAST_START", "nameplate1")
+module:OnCastStart("UNIT_SPELLCAST_START", "target")
+local aliasTicker = ticker
+module:OnCastStop("UNIT_SPELLCAST_STOP", "nameplate1")
+assert(not aliasTicker.cancelled and frame:GetFrameLevel() > 19)
+module:OnCastStop("UNIT_SPELLCAST_STOP", "target")
+assert(aliasTicker.cancelled and frame:GetFrameLevel() == 19)
+units.target, plates.target = nil, nil
+
+-- Missing highlight APIs must not disable the independent casting feature.
+local hasPower = UnitHasPowerType
+UnitHasPowerType = nil
+module:Refresh()
+assert(module:IsEnabled() and module.events.UNIT_SPELLCAST_START and not module.events.UNIT_FACTION)
+module:OnCastStart("UNIT_SPELLCAST_START", "nameplate1")
+assert(frame:GetFrameLevel() > 19)
+module:SetEnabled(false)
+assert(frame:GetFrameLevel() == 19)
+UnitHasPowerType = hasPower
 
 print("Nameplate highlight tests passed")
