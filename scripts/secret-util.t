@@ -106,13 +106,15 @@ my $copilot_token = File::Spec->catfile($dir, 'copilot-token');
 open my $copilot_fh, '>', $copilot or die "Cannot write mock Copilot CLI: $!";
 print {$copilot_fh} <<'MOCK';
 #!/usr/bin/env bash
-printf '%s' "$GITHUB_TOKEN" > "$MOCK_COPILOT_TOKEN"
+printf '%s|%s|%s' "${GITHUB_TOKEN-unset}" "${COPILOT_GITHUB_TOKEN-unset}" "${GH_TOKEN-unset}" > "$MOCK_COPILOT_TOKEN"
 printf '### General\n- Test entry\n'
+exit "${MOCK_COPILOT_STATUS:-0}"
 MOCK
 close $copilot_fh;
 chmod 0755, $copilot or die "Cannot make mock Copilot CLI executable: $!";
-$ENV{MOCK_OP_OUTPUT} = "test-secret\n";
 $ENV{MOCK_COPILOT_TOKEN} = $copilot_token;
+$ENV{GITHUB_TOKEN} = 'release-token';
+delete @ENV{qw(COPILOT_GITHUB_TOKEN GH_TOKEN)};
 my ($entries, $captured);
 {
     no warnings 'redefine';
@@ -125,6 +127,42 @@ is($entries, "### General\n- Test entry\n", 'changelog receives Copilot output')
 open my $token_fh, '<', $copilot_token or die "Cannot read mock Copilot token: $!";
 my $token = do { local $/; <$token_fh> };
 close $token_fh;
-is($token, 'test-secret', 'changelog passes the 1Password token to Copilot');
+is($token, 'unset|unset|unset', 'release token does not override Copilot login');
+is($ENV{GITHUB_TOKEN}, 'release-token', 'release token remains available to the caller');
+
+@warnings = ();
+{
+    no warnings 'redefine';
+    local *ChangelogUtil::ensure_copilot_ready = sub { return $copilot };
+    local $ENV{GITHUB_TOKEN};
+    delete $ENV{GITHUB_TOKEN};
+    local $ENV{OP_CLI_BIN} = 'missing-cli';
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    local *STDOUT;
+    open STDOUT, '>', \$captured or die "Cannot capture output: $!";
+    $entries = ChangelogUtil::copilot_entries('Addon', '1', ['General: test'], undef);
+}
+is($entries, "### General\n- Test entry\n", 'Copilot login does not require a 1Password token');
+is_deeply(\@warnings, [], 'Copilot login does not attempt 1Password');
+is($ENV{GITHUB_TOKEN}, 'release-token', 'missing-token invocation restores caller environment');
+
+$ENV{COPILOT_GITHUB_TOKEN} = 'copilot-token';
+$ENV{GH_TOKEN} = 'gh-token';
+$ENV{MOCK_COPILOT_STATUS} = 1;
+@warnings = ();
+{
+    no warnings 'redefine';
+    local *ChangelogUtil::ensure_copilot_ready = sub { return $copilot };
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    local *STDOUT;
+    open STDOUT, '>', \$captured or die "Cannot capture output: $!";
+    $entries = ChangelogUtil::copilot_entries('Addon', '1', ['General: test'], undef);
+}
+ok(!defined $entries, 'failed Copilot output is rejected');
+like(join('', @warnings), qr/Copilot CLI failed/, 'Copilot failure is reported');
+open $token_fh, '<', $copilot_token or die "Cannot read mock Copilot token: $!";
+$token = do { local $/; <$token_fh> };
+close $token_fh;
+is($token, 'unset|copilot-token|gh-token', 'explicit Copilot authentication remains available');
 
 done_testing();

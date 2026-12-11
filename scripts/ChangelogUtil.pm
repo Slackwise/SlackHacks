@@ -6,7 +6,6 @@ use Exporter 'import';
 use File::Spec;
 use ScriptOutput qw(status_info status_success);
 use ReleaseUtil qw(read_changelog_file changelog_section find_changelog_section);
-use SecretUtil qw(fetch_token);
 
 # ==============================================================================
 # ChangelogUtil.pm
@@ -420,11 +419,6 @@ sub copilot_entries {
         warn "Note: GitHub Copilot CLI could not be located or installed.\n";
         return undef;
     }
-    if (!defined $ENV{GITHUB_TOKEN} || $ENV{GITHUB_TOKEN} eq "") {
-        my $token = fetch_token('GITHUB_TOKEN', 'OP_ITEM_GITHUB');
-        $ENV{GITHUB_TOKEN} = $token if $token && $token =~ /\S/;
-    }
-
     my $commits_str = join("\n", map { "- $_" } @$commits);
     my $prompt = <<"PROMPT";
 Write release changelog entries in Markdown for $addon version $version.
@@ -448,12 +442,18 @@ PROMPT
     $prompt .= "\nCommits:\n$commits_str\n";
 
     print "Invoking GitHub Copilot CLI to draft changelog...\n";
+    # The release token may lack Copilot permissions and would override CLI login.
+    local $ENV{GITHUB_TOKEN};
+    delete $ENV{GITHUB_TOKEN};
     open my $pipe, "-|", $copilot_cmd, "-s", "-p", $prompt or do {
         warn "Failed to execute copilot CLI: $!\n";
         return undef;
     };
     my $output = do { local $/; <$pipe> };
-    close $pipe;
+    unless (close $pipe) {
+        warn "Copilot CLI failed (status $?). Check its authentication or Copilot token permissions.\n";
+        return undef;
+    }
     if (!defined $output || $output !~ /\S/) {
         warn "Copilot CLI produced no output.\n";
         return undef;

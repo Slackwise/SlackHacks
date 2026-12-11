@@ -113,8 +113,8 @@ ignored `.env` in the repository root by copying
 developer's own deployment tokens. For example, run `cp .env.example .env` from
 the repository root in Bash.
 
-Do not commit `.env` or put API tokens in `scripts/defaults.env`. Deployment and
-changelog scripts can also use the authenticated 1Password CLI (`op`). They
+Do not commit `.env` or put API tokens in `scripts/defaults.env`. Deployment
+scripts can also use the authenticated 1Password CLI (`op`). They
 read the configured `OP_FIELD` from each `OP_ITEM_*` in `OP_VAULT`; override
 those settings or `OP_CLI_BIN` in `.env` if necessary. For a field in a section,
 set `OP_FIELD` to `section/field`. Sign in to the CLI or enable its desktop app
@@ -222,6 +222,11 @@ and then whether to use the GitHub Copilot CLI (yes/no; otherwise entries are
 built from `Area: description` commit subjects). Pass `--[no-]changelog` /
 `--[no-]copilot` to skip the questions, or `--blank` for an empty section to
 fill in by hand (it must be filled in before releasing).
+
+For Copilot summaries, sign in with `copilot` and `/login`. The release
+`GITHUB_TOKEN` is not passed to Copilot; for token-based authentication, set
+`COPILOT_GITHUB_TOKEN` or `GH_TOKEN` to a supported token with Copilot access.
+If Copilot fails, the scripts warn and fall back to commit subjects.
 
 `perl scripts/changelog.pl` creates or extends the section for the current TOC
 version without bumping. An existing section is appended to: commits made since
