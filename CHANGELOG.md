@@ -1,5 +1,10 @@
 # SlackHacks Changelog
 
+## Unreleased
+
+### Nameplates
+- Added experimental, configurable caster and mini-boss nameplate glows in five-player dungeons.
+
 ## v55
 
 ### Quests

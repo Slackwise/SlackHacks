@@ -19,6 +19,7 @@ Core.lua
 StaticData.lua
 SelfVendor.lua
 Nameplates.lua
+Nameplates_Highlights.lua
 ChargeTracking.lua
 Combat.lua
 Bindings.lua
