@@ -223,10 +223,12 @@ built from `Area: description` commit subjects). Pass `--[no-]changelog` /
 `--[no-]copilot` to skip the questions, or `--blank` for an empty section to
 fill in by hand (it must be filled in before releasing).
 
-For Copilot summaries, sign in with `copilot` and `/login`. The release
-`GITHUB_TOKEN` is not passed to Copilot; for token-based authentication, set
-`COPILOT_GITHUB_TOKEN` or `GH_TOKEN` to a supported token with Copilot access.
-If Copilot fails, the scripts warn and fall back to commit subjects.
+For Copilot summaries, the scripts start `copilot login` if authentication fails
+in an interactive terminal, then retry once. The release `GITHUB_TOKEN` is not
+passed to Copilot; for token-based authentication, set `COPILOT_GITHUB_TOKEN`
+or `GH_TOKEN` to a supported token with Copilot access. If an environment token
+fails, correct or remove it; CLI login cannot override it. If Copilot still fails,
+the scripts warn and fall back to commit subjects.
 
 `perl scripts/changelog.pl` creates or extends the section for the current TOC
 version without bumping. An existing section is appended to: commits made since

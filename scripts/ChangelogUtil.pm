@@ -4,6 +4,8 @@ use warnings;
 use utf8;
 use Exporter 'import';
 use File::Spec;
+use File::Temp;
+use IPC::Open3 qw(open3);
 use ScriptOutput qw(status_info status_success);
 use ReleaseUtil qw(read_changelog_file changelog_section find_changelog_section);
 
@@ -406,6 +408,31 @@ sub ensure_copilot_ready {
     return $works->($cmd) ? $cmd : undef;
 }
 
+# Runs Copilot while preserving its diagnostics for authentication detection.
+# @param $cmd Copilot executable.
+# @param $prompt Changelog prompt.
+# @return ($output, $diagnostics, $status), with a nonzero status on failure.
+sub run_copilot_prompt {
+    my ($cmd, $prompt) = @_;
+    my $errors = File::Temp->new();
+    my $pid = open3(my $input, my $pipe, '>&' . fileno($errors), $cmd, '-s', '-p', $prompt);
+    close $input;
+    my $output = do { local $/; <$pipe> };
+    close $pipe;
+    waitpid($pid, 0) == $pid or die "Error: Cannot wait for Copilot CLI: $!\n";
+    my $status = $?;
+    seek $errors, 0, 0 or die "Error: Cannot read Copilot diagnostics: $!\n";
+    my $diagnostics = do { local $/; <$errors> } // '';
+    print STDERR $diagnostics if length $diagnostics;
+    return ($output, $diagnostics, $status);
+}
+
+# Reports whether the script can interact with the user for CLI login.
+# @return True when standard input is a terminal.
+sub copilot_login_available {
+    return -t STDIN;
+}
+
 # Drafts changelog sections with the Copilot CLI.
 # @param $addon Addon name.
 # @param $version Version being documented.
@@ -445,13 +472,26 @@ PROMPT
     # The release token may lack Copilot permissions and would override CLI login.
     local $ENV{GITHUB_TOKEN};
     delete $ENV{GITHUB_TOKEN};
-    open my $pipe, "-|", $copilot_cmd, "-s", "-p", $prompt or do {
-        warn "Failed to execute copilot CLI: $!\n";
-        return undef;
-    };
-    my $output = do { local $/; <$pipe> };
-    unless (close $pipe) {
-        warn "Copilot CLI failed (status $?). Check its authentication or Copilot token permissions.\n";
+    my ($output, $diagnostics, $status) = run_copilot_prompt($copilot_cmd, $prompt);
+    if ($status && ($diagnostics . ($output // '')) =~
+        /authentication (?:is )?(?:failed|required)|not (?:authenticated|(?:logged|signed) in)|(?:no|missing) (?:github |copilot )?(?:authentication|credentials)|(?:log|sign) in (?:to|with)/i) {
+        if (grep { defined $ENV{$_} && $ENV{$_} =~ /\S/ } qw(COPILOT_GITHUB_TOKEN GH_TOKEN)) {
+            warn "Copilot authentication failed with an environment token; check or remove the token before signing in.\n";
+        } elsif (!copilot_login_available()) {
+            warn "Copilot authentication requires an interactive terminal. Run 'copilot login' and retry.\n";
+        } else {
+            print "Copilot authentication is required. Starting login...\n";
+            my $login_status = system($copilot_cmd, 'login');
+            if ($login_status == 0) {
+                print "Retrying Copilot changelog generation...\n";
+                ($output, $diagnostics, $status) = run_copilot_prompt($copilot_cmd, $prompt);
+            } else {
+                warn "Copilot login failed (status $login_status).\n";
+            }
+        }
+    }
+    if ($status) {
+        warn "Copilot CLI failed (status $status). Check its authentication or Copilot token permissions.\n";
         return undef;
     }
     if (!defined $output || $output !~ /\S/) {
@@ -500,8 +540,10 @@ sub update_changelog {
         my $entries;
         if ($opt{use_copilot} && @commits) {
             $entries = eval { copilot_entries($opt{addon}, $opt{version}, \@commits, $existing) };
+            my $error = $@;
+            warn "Copilot generation failed: $error" if $error;
             warn "Copilot generation skipped or failed. Falling back to git log parser.\n"
-                if $@ || !defined $entries;
+                if $error || !defined $entries;
         }
         $entries //= fallback_entries(@commits);
         @body = $append ? merge_into_section([split /\n/, $existing], $entries) : split(/\n/, $entries);

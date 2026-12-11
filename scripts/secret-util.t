@@ -115,12 +115,10 @@ chmod 0755, $copilot or die "Cannot make mock Copilot CLI executable: $!";
 $ENV{MOCK_COPILOT_TOKEN} = $copilot_token;
 $ENV{GITHUB_TOKEN} = 'release-token';
 delete @ENV{qw(COPILOT_GITHUB_TOKEN GH_TOKEN)};
-my ($entries, $captured);
+my $entries;
 {
     no warnings 'redefine';
     local *ChangelogUtil::ensure_copilot_ready = sub { return $copilot };
-    local *STDOUT;
-    open STDOUT, '>', \$captured or die "Cannot capture output: $!";
     $entries = ChangelogUtil::copilot_entries('Addon', '1', ['General: test'], undef);
 }
 is($entries, "### General\n- Test entry\n", 'changelog receives Copilot output');
@@ -138,8 +136,6 @@ is($ENV{GITHUB_TOKEN}, 'release-token', 'release token remains available to the 
     delete $ENV{GITHUB_TOKEN};
     local $ENV{OP_CLI_BIN} = 'missing-cli';
     local $SIG{__WARN__} = sub { push @warnings, @_ };
-    local *STDOUT;
-    open STDOUT, '>', \$captured or die "Cannot capture output: $!";
     $entries = ChangelogUtil::copilot_entries('Addon', '1', ['General: test'], undef);
 }
 is($entries, "### General\n- Test entry\n", 'Copilot login does not require a 1Password token');
@@ -154,8 +150,6 @@ $ENV{MOCK_COPILOT_STATUS} = 1;
     no warnings 'redefine';
     local *ChangelogUtil::ensure_copilot_ready = sub { return $copilot };
     local $SIG{__WARN__} = sub { push @warnings, @_ };
-    local *STDOUT;
-    open STDOUT, '>', \$captured or die "Cannot capture output: $!";
     $entries = ChangelogUtil::copilot_entries('Addon', '1', ['General: test'], undef);
 }
 ok(!defined $entries, 'failed Copilot output is rejected');
@@ -164,5 +158,90 @@ open $token_fh, '<', $copilot_token or die "Cannot read mock Copilot token: $!";
 $token = do { local $/; <$token_fh> };
 close $token_fh;
 is($token, 'unset|copilot-token|gh-token', 'explicit Copilot authentication remains available');
+
+my $login_mock = File::Spec->catfile($dir, 'mock-copilot-login');
+open my $login_fh, '>', $login_mock or die "Cannot write mock Copilot CLI: $!";
+print {$login_fh} <<'MOCK';
+#!/usr/bin/env bash
+if [ "$1" = login ]; then
+    printf 'login\n' >> "$MOCK_LOGIN_LOG"
+    if [ "$MOCK_LOGIN_STATUS" = 0 ]; then
+        printf 'signed-in' > "$MOCK_LOGIN_MARKER"
+    fi
+    exit "$MOCK_LOGIN_STATUS"
+fi
+printf 'prompt\n' >> "$MOCK_LOGIN_LOG"
+if [ "$MOCK_LOGIN_MODE" = auth ] && [ ! -f "$MOCK_LOGIN_MARKER" ]; then
+    printf 'Error: Authentication failed\n' >&2
+    exit 1
+fi
+if [ "$MOCK_LOGIN_MODE" = auth-retry ]; then
+    printf 'Error: Not authenticated\n' >&2
+    exit 1
+fi
+if [ "$MOCK_LOGIN_MODE" = network ]; then
+    printf 'Error: Network unavailable\n' >&2
+    exit 1
+fi
+printf '### General\n- Test entry\n'
+MOCK
+close $login_fh;
+chmod 0755, $login_mock or die "Cannot make mock Copilot CLI executable: $!";
+
+# Exercises Copilot authentication with isolated mock state.
+# @param $mode Mock prompt behavior.
+# @param $interactive Whether login is available.
+# @param $login_status Mock login exit status.
+# @param $env_token Optional explicit Copilot token.
+# @return Generated entries, warnings, and the invoked command sequence.
+my $case_number = 0;
+sub run_login_case {
+    my ($mode, $interactive, $login_status, $env_token) = @_;
+    my $base = File::Spec->catfile($dir, 'login-' . ++$case_number);
+    local %ENV = (%ENV,
+        MOCK_LOGIN_MODE => $mode, MOCK_LOGIN_STATUS => $login_status,
+        MOCK_LOGIN_LOG => "$base.log", MOCK_LOGIN_MARKER => "$base.marker",
+    );
+    delete @ENV{qw(COPILOT_GITHUB_TOKEN GH_TOKEN)};
+    $ENV{COPILOT_GITHUB_TOKEN} = $env_token if defined $env_token;
+    my $result;
+    my @case_warnings;
+    {
+        no warnings 'redefine';
+        local *ChangelogUtil::ensure_copilot_ready = sub { return $login_mock };
+        local *ChangelogUtil::copilot_login_available = sub { return $interactive };
+        local $SIG{__WARN__} = sub { push @case_warnings, @_ };
+        $result = ChangelogUtil::copilot_entries('Addon', '1', ['General: test'], undef);
+    }
+    open my $log_fh, '<', "$base.log" or die "Cannot read mock Copilot log: $!";
+    my @commands = <$log_fh>;
+    close $log_fh;
+    return ($result, join('', @case_warnings), join('', @commands));
+}
+
+my ($result, $warning, $commands) = run_login_case('auth', 1, 0, undef);
+is($result, "### General\n- Test entry\n", 'login succeeds and changelog generation is retried');
+is($commands, "prompt\nlogin\nprompt\n", 'authentication failure triggers one login and retry');
+
+($result, $warning, $commands) = run_login_case('auth', 1, 1, undef);
+ok(!defined $result, 'failed login does not produce a changelog');
+is($commands, "prompt\nlogin\n", 'failed login is not retried');
+like($warning, qr/Copilot login failed/, 'login failure is reported');
+
+($result, $warning, $commands) = run_login_case('auth-retry', 1, 0, undef);
+ok(!defined $result, 'repeated authentication failure does not produce a changelog');
+is($commands, "prompt\nlogin\nprompt\n", 'repeated authentication failure is retried only once');
+like($warning, qr/Copilot CLI failed/, 'repeated authentication failure is reported');
+
+($result, $warning, $commands) = run_login_case('auth', 0, 0, undef);
+is($commands, "prompt\n", 'non-interactive authentication failure does not start login');
+like($warning, qr/interactive terminal/, 'non-interactive login requirement is reported');
+
+($result, $warning, $commands) = run_login_case('auth', 1, 0, 'invalid-token');
+is($commands, "prompt\n", 'invalid environment token does not trigger ineffective login');
+like($warning, qr/environment token/, 'environment token failure is reported');
+
+($result, $warning, $commands) = run_login_case('network', 1, 0, undef);
+is($commands, "prompt\n", 'unrelated CLI errors do not trigger login');
 
 done_testing();
