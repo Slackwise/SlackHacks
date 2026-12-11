@@ -1,10 +1,11 @@
 # SlackHacks Changelog
 
-## Unreleased
+## v56
 
 ### Nameplates
-- Added experimental, configurable caster and mini-boss nameplate glows in five-player dungeons, with a color reset.
-- Casting-nameplate raising now belongs to the Nameplates module; existing enabled settings are preserved.
+- Added new module
+- Moved "Raise Casting Nameplates" here
+- Added glowing outline nameplate highlights for Caster and "Mini-Boss" mobs.
 
 ## v55
 
