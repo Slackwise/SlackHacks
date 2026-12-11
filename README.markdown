@@ -113,9 +113,16 @@ ignored `.env` in the repository root by copying
 developer's own deployment tokens. For example, run `cp .env.example .env` from
 the repository root in Bash.
 
-Do not commit `.env` or put API tokens in `scripts/defaults.env`. The deployment
-scripts also support Proton Pass; set the appropriate `PROTON_PASS_ITEM_*`
-values in `.env` if your item names differ from the defaults. Environment
+Do not commit `.env` or put API tokens in `scripts/defaults.env`. Deployment and
+changelog scripts can also use the authenticated 1Password CLI (`op`). They
+read the configured `OP_FIELD` from each `OP_ITEM_*` in `OP_VAULT`; override
+those settings or `OP_CLI_BIN` in `.env` if necessary. For a field in a section,
+set `OP_FIELD` to `section/field`. Sign in to the CLI or enable its desktop app
+integration first. If you have multiple accounts, set `OP_ACCOUNT_EMAIL` in
+`.env` to the email of exactly one locally configured 1Password account. The
+scripts resolve its user ID at runtime; `OP_ACCOUNT`, if set, takes precedence.
+If using 1Password, remove the placeholder token assignments from `.env` so they
+do not override the vault values. Environment
 variables already set by the shell or CI/CD environment take precedence over
 both files, so CI can inject its own configuration and secrets.
 

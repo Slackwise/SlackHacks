@@ -22,55 +22,6 @@ setfenv(1, _G.SlackHacks)
      - GetItemIDForItemInfo(): https://warcraft.wiki.gg/wiki/API_C_Item.GetItemIDForItemInfo
 ]]--
 
---Event Handlers
-local nameplateCastEventsRegistered = false
-local nameplateCastStartEvents = {
-  "UNIT_SPELLCAST_START",
-  "UNIT_SPELLCAST_CHANNEL_START",
-  "UNIT_SPELLCAST_EMPOWER_START",
-  "UNIT_SPELLCAST_INTERRUPTIBLE",
-}
-local nameplateCastStopEvents = {
-  "UNIT_SPELLCAST_STOP",
-  "UNIT_SPELLCAST_FAILED",
-  "UNIT_SPELLCAST_INTERRUPTED",
-  "UNIT_SPELLCAST_CHANNEL_STOP",
-  "UNIT_SPELLCAST_EMPOWER_STOP",
-}
-
-local function setNameplateCastEventRegistration(shouldRegister)
-  if shouldRegister == nameplateCastEventsRegistered then return end
-
-  for _, eventName in ipairs(nameplateCastStartEvents) do
-    if shouldRegister then
-      Self:RegisterEvent(eventName, "handleCasts")
-    else
-      Self:UnregisterEvent(eventName)
-    end
-  end
-  for _, eventName in ipairs(nameplateCastStopEvents) do
-    if shouldRegister then
-      Self:RegisterEvent(eventName, "handleCastStops")
-    else
-      Self:UnregisterEvent(eventName)
-    end
-  end
-  if shouldRegister then
-    Self:RegisterEvent("NAME_PLATE_UNIT_ADDED", "handleNameplateAdded")
-  else
-    Self:UnregisterEvent("NAME_PLATE_UNIT_ADDED")
-  end
-
-  nameplateCastEventsRegistered = shouldRegister
-end
-
---- Register cast events only while the Nameplates feature is enabled.
----@return nil
-function updateNameplateCastEventRegistration()
-  local shouldRegister = db and db.profile and db.profile.nameplates and db.profile.nameplates.raiseCastingNameplates
-  setNameplateCastEventRegistration(shouldRegister and true or false)
-end
-
 local merchantVisit = 0
 
 function Self:OnEnable()
@@ -84,7 +35,6 @@ function Self:OnEnable()
   self:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED")
   self:RegisterEvent("UPDATE_BINDINGS")
   bindBestUseItems()
-  updateNameplateCastEventRegistration()
   initBagsFrameHiding()
   -- self:RegisterEvent("VIGNETTE_MINIMAP_UPDATED")
 end
@@ -92,8 +42,6 @@ end
 function Self:OnDisable()
   merchantVisit = merchantVisit + 1
   stopBestItemBagUpdates()
-  setNameplateCastEventRegistration(false)
-  resetNameplateCastLift()
 end
 
 function Self:BAG_UPDATE_DELAYED() -- Fires after all BAG_UPDATE's are done
@@ -143,7 +91,6 @@ end
 function Self:PLAYER_REGEN_ENABLED(eventName) -- Out of combat
   handleDragonriding()
   runAfterCombatActions()
-  resetNameplateCastLift()
 end
 
 function Self:PLAYER_MOUNT_DISPLAY_CHANGED(eventName)

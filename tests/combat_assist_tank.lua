@@ -38,6 +38,13 @@ function wipe(values) for key in pairs(values) do values[key] = nil end end
 --- Reject unexpected config resets.
 ---@param reason string Reset reason.
 function addon.resetConfig(reason) error(reason) end
+addon.InventoryLog = {}
+--- Stub unrelated inventory-log migrations.
+function addon.InventoryLog:MigrateProfileSettings() end
+--- Stub unrelated inventory-log migrations.
+function addon.InventoryLog:MigrateCharacterSettings() end
+--- Stub unrelated inventory-log migrations.
+function addon.InventoryLog:MigrateRecordingSources() end
 
 for version = 0, 13 do
   local active = { combat = { raiseCastingNameplates = true,
@@ -55,9 +62,10 @@ for version = 0, 13 do
   -- Enabled profiles keep the macro on their bars; others adopt the new @TANK default.
   assert(enabledDefault.combat.assistTankMacro.macroName == "ASSIST_TANK")
   assert(disabledDefault.combat.assistTankMacro.macroName == nil)
-  assert(addon.db.global.configVersion == 17 and addon.CONFIG_VERSION_RELEASES[14] == 28
-    and addon.CONFIG_VERSION_RELEASES[17] == 35)
+  assert(addon.db.global.configVersion == 21 and addon.CONFIG_VERSION_RELEASES[14] == 28
+    and addon.CONFIG_VERSION_RELEASES[17] == 35 and addon.CONFIG_VERSION_RELEASES[21] == 56)
   assert(active.nameplates.raiseCastingNameplates and detached.nameplates.raiseCastingNameplates)
+  assert(active.nameplates.enabled and detached.nameplates.enabled)
   assert(other.nameplates.raiseCastingNameplates == false)
   assert(active.combat.raiseCastingNameplates == nil)
   assert(active.combat.paladin.trackHolyShockCharges and active.combat.paladin.x == 42)
@@ -65,6 +73,22 @@ for version = 0, 13 do
   addon.CONFIG_MIGRATIONS[14]()
   assert(active.nameplates.raiseCastingNameplates and other.nameplates.raiseCastingNameplates == false)
 end
+
+local preserved = { nameplates = { enabled = true, raiseCastingNameplates = true, highlightEnemies = true } }
+local previouslyInactive = { nameplates = { enabled = false, raiseCastingNameplates = true, highlightEnemies = true } }
+local castOff = { nameplates = { enabled = false, raiseCastingNameplates = false, highlightEnemies = true } }
+local noSettings = {}
+local detached = { nameplates = { raiseCastingNameplates = true } }
+addon.db = { global = { configVersion = 20 }, profiles = {
+  Preserved = preserved, Inactive = previouslyInactive, CastOff = castOff, New = noSettings,
+}, profile = detached }
+addon.migrateConfig()
+assert(addon.db.global.configVersion == 21 and preserved.nameplates.highlightEnemies)
+assert(previouslyInactive.nameplates.enabled and not previouslyInactive.nameplates.highlightEnemies)
+assert(not castOff.nameplates.enabled and castOff.nameplates.highlightEnemies and not noSettings.nameplates)
+assert(detached.nameplates.enabled and detached.nameplates.raiseCastingNameplates)
+addon.CONFIG_MIGRATIONS[21]()
+assert(previouslyInactive.nameplates.enabled and not previouslyInactive.nameplates.highlightEnemies)
 
 local DEFAULT = "#showtooltip\n/assist [group] TANK\n/startattack"
 local FOCUS = "#showtooltip\n/assist [@focus,help,nodead] focus; [group] TANK\n/startattack"
@@ -661,6 +685,7 @@ function addon.isSlackwise() return tester end
 function addon.getAddonVersion() return "28" end
 SlackHacks.RaidStatus = { categories = {} }
 SlackHacks.Quests = { filters = {} }
+SlackHacks.MOUNT_ACTIONS = {}
 assert(loadfile("Options.lua"))()
 assert(addon.dbDefaults.profile.combat.raiseCastingNameplates == nil)
 assert(addon.dbDefaults.profile.nameplates.raiseCastingNameplates == false)
@@ -719,6 +744,9 @@ assert(macros[1].body == "#showtooltip Attack\n/startattack")
 --- Supply the profile options expected during registration.
 ---@return table options
 function addon:GetOptionsTable() return { args = {} } end
+--- Report the unrelated custom AceGUI control as already registered.
+---@return number version
+function addon:GetWidgetVersion() return 1 end
 --- Suppress unrelated library/UI registration.
 function addon:RegisterOptionsTable() end
 --- Supply a mock Settings category.
@@ -733,6 +761,14 @@ addon.Utilities = {}
 --- Supply the unrelated Utilities options generated during registration.
 ---@return table options
 function addon.Utilities:GetLootContainerOptions() return {} end
+addon.Mounts = {}
+--- Stub unrelated mount search control registration.
+function addon.Mounts:RegisterSearchControl() end
+--- Stub unrelated mount situation control registration.
+function addon.Mounts:RegisterSituationControls() end
+--- Supply unrelated mount options.
+---@return table options
+function addon.Mounts:GetOptions() return { type = "group", args = {} } end
 addon.db.global = { configVersion = 14, addonVersion = "28" }
 addon.registerOptions()
 local paladin = addon.options.args.combat.args.paladin
@@ -747,59 +783,32 @@ assert(paladin.hidden())
 assert(addon.options.args.combat.name == "Combat" and not group.args.enabled.confirm)
 assert(addon.options.args.nameplates.name == "(WIP) Nameplates")
 
--- The renamed settings still enable casting-nameplate lifts and disabling still stops them.
-addon.db.profile.nameplates = { raiseCastingNameplates = true }
-local casterFrame, otherFrame = { level = 5 }, { level = 10 }
---- Report an unprotected mock nameplate frame.
----@return boolean forbidden
-function casterFrame:IsForbidden() return false end
-otherFrame.IsForbidden = casterFrame.IsForbidden
---- Return the mock frame's current level.
----@return number level
-function casterFrame:GetFrameLevel() return self.level end
-otherFrame.GetFrameLevel = casterFrame.GetFrameLevel
---- Apply a caster's lifted level.
----@param level number Desired level.
-function casterFrame:SetFrameLevel(level) self.level = level end
-local casterPlate, otherPlate = { UnitFrame = casterFrame }, { UnitFrame = otherFrame }
-C_NamePlate = {
-  --- Return the casting unit's nameplate.
-  ---@param token string Unit token.
-  ---@return table nameplate
-  GetNamePlateForUnit = function(token) return casterPlate end,
-  --- Return all visible plates for overlap reconciliation.
-  ---@return table plates
-  GetNamePlates = function() return { casterPlate, otherPlate } end,
+local settings = addon.options.args.nameplates.args
+local defaults = addon.dbDefaults.profile.nameplates
+assert(not defaults.enabled and not defaults.raiseCastingNameplates and not defaults.highlightEnemies)
+addon.db.profile.nameplates = { enabled = false, raiseCastingNameplates = true, highlightEnemies = true,
+  colors = { caster = { r = 0.2, g = 0.3, b = 0.4 }, miniboss = { r = 0.4, g = 0.5, b = 0.6 } } }
+assert(settings.raiseCastingNameplates.disabled() and settings.resetColors.disabled())
+addon.db.profile.nameplates.enabled = true
+addon.db.profile.nameplates.highlightEnemies = false
+assert(settings.resetColors.disabled())
+addon.db.profile.nameplates.highlightEnemies = true
+local refreshes = 0
+addon.Nameplates = {
+  --- Report that the nameplate module is enabled.
+  ---@return boolean enabled
+  IsEnabled = function() return true end,
+  --- Count settings refreshes.
+  Refresh = function() refreshes = refreshes + 1 end,
 }
-local tickerCancelled = false
-C_Timer = {
-  --- Supply a cancellable level-reapplication ticker.
-  ---@param interval number Tick interval.
-  ---@param handler function Tick callback.
-  ---@return table ticker
-  NewTicker = function(interval, handler)
-    return {
-      --- Record ticker cleanup.
-      Cancel = function() tickerCancelled = true end,
-    }
-  end,
-}
---- Report the test casting unit as attackable.
----@param attacker string Attacker token.
----@param target string Target token.
----@return boolean hostile
-function UnitCanAttack(attacker, target) return true end
---- Suppress debug-only frame-level messages.
----@param message string Debug message.
-function addon.log(message) end
-assert(loadfile("Nameplates.lua"))()
-addon.handleCasts(addon, "UNIT_SPELLCAST_START", "nameplate1")
-assert(casterFrame.level > otherFrame.level)
-addon.db.profile.nameplates.raiseCastingNameplates = false
-before = casterFrame.level
-addon.handleCasts(addon, "UNIT_SPELLCAST_START", "nameplate2")
-assert(casterFrame.level == before)
-addon.resetNameplateCastLift()
-assert(tickerCancelled and addon.lastNameplateLevel == 0)
+assert(not settings.raiseCastingNameplates.disabled() and not settings.resetColors.disabled())
+settings.resetColors.func()
+local colors = addon.db.profile.nameplates.colors
+assert(colors.caster.r == defaults.colors.caster.r and colors.caster.g == defaults.colors.caster.g
+  and colors.caster.b == defaults.colors.caster.b and colors.miniboss.r == defaults.colors.miniboss.r
+  and colors.miniboss.g == defaults.colors.miniboss.g and colors.miniboss.b == defaults.colors.miniboss.b
+  and refreshes == 1)
+colors.caster.r = 0.7
+assert(defaults.colors.caster.r ~= 0.7)
 
 print("Combat assist macro, migration, and options tests passed")

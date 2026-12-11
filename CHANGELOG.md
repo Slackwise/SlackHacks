@@ -1,5 +1,12 @@
 # SlackHacks Changelog
 
+## v56
+
+### Nameplates
+- Added new module
+- Moved "Raise Casting Nameplates" here
+- Added glowing outline nameplate highlights for Caster and "Mini-Boss" mobs.
+
 ## v55
 
 ### Quests

@@ -171,7 +171,7 @@ sub prepare_scripts {
     git($repo, 'tag', '-d', 'v1');
     make_path("$repo/scripts");
     for my $file (qw(release.pl deploy.sh load-env.sh deploy-github.pl deploy-curseforge.pl
-                     ReleaseUtil.pm ScriptOutput.pm output-style.sh defaults.env)) {
+                     ReleaseUtil.pm SecretUtil.pm ScriptOutput.pm output-style.sh defaults.env)) {
         my $content = slurp("$scripts/$file");
         if ($base_url) {
             $content =~ s{https://(?:api|uploads)\.github\.com}{$base_url}g;
@@ -699,6 +699,26 @@ test 'deployers reconcile GitHub releases and guard completed or uncertain Curse
     $deploy->($repo, $_, ['--dry-run']) for qw(deploy-github.pl deploy-curseforge.pl);
     ok(!-e "$repo/dist", 'dry runs must not build');
     is($state->()->{creates} + $state->()->{cfUploads}, 0);
+
+    my $mock_op = "$capture/mock-op";
+    my $op_log = "$capture/mock-op-args";
+    spew($mock_op, "#!/usr/bin/env bash\nprintf '%s\\n' \"\$@\" >> \"\$MOCK_OP_LOG\"\nprintf 'test-token\\n'\n");
+    chmod 0755, $mock_op or die "Cannot make mock 1Password CLI executable: $!";
+    my %op_env = (GITHUB_TOKEN => '', CURSEFORGE_API_TOKEN => '', OP_CLI_BIN => $mock_op, MOCK_OP_LOG => $op_log);
+    # Config defaults are loaded after the environment is cleared by run_cmd.
+    my $op_deploy = sub {
+        my ($file, $args) = @_;
+        return run_cmd(cmd => [$^X, "scripts/$file", @{ $args || [] }], cwd => $repo,
+            unset => [grep { $_ ne 'OP_CLI_BIN' } @defaults], env => { %git_env, %op_env });
+    };
+    for my $call (['deploy-github.pl', []], ['deploy-curseforge.pl', []],
+                  ['deploy-curseforge.pl', ['--list-versions']]) {
+        my $result = $op_deploy->(@$call);
+        is($result->{status}, 0, "1Password lookup for $call->[0]") or diag "$result->{stderr}$result->{stdout}";
+    }
+    is(slurp($op_log), join('', map { "read\nop://Private/$_/credential\n" }
+        'SlackHacks GitHub API Token', ('SlackHacks CurseForge API Token') x 2),
+        'deployment and version listing use the expected 1Password items');
     $deploy->($repo, 'deploy-github.pl');
     $deploy->($repo, 'deploy-github.pl');
     is($state->()->{creates}, 1);
@@ -794,7 +814,7 @@ sub changelog_fixture {
     my $repo = fixture();
     make_path("$repo/scripts");
     spew("$repo/scripts/$_", slurp("$scripts/$_"))
-        for qw(bump.pl changelog.pl ChangelogUtil.pm ReleaseUtil.pm ScriptOutput.pm defaults.env);
+        for qw(bump.pl changelog.pl ChangelogUtil.pm ReleaseUtil.pm SecretUtil.pm ScriptOutput.pm defaults.env);
     spew("$repo/SlackHacks.toc", "## Interface: 120000\n## Version: 1\n");
     git($repo, 'add', '.');
     git($repo, 'commit', '-m', 'scripts');

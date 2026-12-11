@@ -179,7 +179,13 @@ dbDefaults = {
       }
     },
     nameplates = {
-      raiseCastingNameplates = false
+      raiseCastingNameplates = false,
+      enabled = false,
+      highlightEnemies = false,
+      colors = {
+        caster = { r = 0, g = 1, b = 1 },
+        miniboss = { r = 1, g = 0.1, b = 1 },
+      }
     },
     windows = {
       enabled = false, -- overall switch for the whole Windows module
@@ -385,14 +391,14 @@ WIP_MODULES = {
   {
     key = "nameplates",
     name = "Nameplates",
-    enableOptions = { { "raiseCastingNameplates" } },
+    enableOptions = { { "raiseCastingNameplates" }, { "enabled" }, { "highlightEnemies" } },
     --- Disable casting-nameplate changes and clear active tracking.
     disable = function()
       if Self.db and Self.db.profile and Self.db.profile.nameplates then
         Self.db.profile.nameplates.raiseCastingNameplates = false
+        Self.db.profile.nameplates.enabled = false
       end
-      resetNameplateCastLift()
-      updateNameplateCastEventRegistration()
+      if Self.Nameplates then Self.Nameplates:Disable() end
     end
   },
   {
@@ -521,12 +527,15 @@ local function applyEllesmereUIConfirmations()
   ---@param info table AceConfig option info.
   ---@param value boolean Requested enabled state.
   ---@return string|nil Applicable warnings, or nil when disabling.
-  options.args.nameplates.args.raiseCastingNameplates.confirm = function(info, value)
+  local function confirmWIPAndEllesmere(info, value)
     local wipWarning = confirmWIPEnable(info, value)
     local compatibilityWarning = confirmEllesmereUIEnable(info, value)
     if compatibilityWarning then return wipWarning .. "\n\n" .. compatibilityWarning end
     return wipWarning
   end
+  options.args.nameplates.args.raiseCastingNameplates.confirm = confirmWIPAndEllesmere
+  options.args.nameplates.args.enabled.confirm = confirmWIPAndEllesmere
+  options.args.nameplates.args.highlightEnemies.confirm = confirmWIPAndEllesmere
   -- The parent switch can reactivate these modules without touching their own checkboxes.
   --- Warn when enabling Info Display would also activate a potentially conflicting child.
   ---@param info table AceConfig option info.
@@ -2342,6 +2351,38 @@ keybindingOptions.spacebar = {
   order = 302
 }
 
+--- Build a color option for one dungeon nameplate category.
+---@param key string Saved color key.
+---@param name string Display name.
+---@param order number Option order.
+---@return table option AceConfig color option.
+local function nameplateColorOption(key, name, order)
+  return {
+    name = name,
+    type = "color",
+    order = order,
+    --- Disable colors while dungeon highlights are inactive.
+    ---@return boolean disabled
+    disabled = function() return not db.profile.nameplates.enabled or not db.profile.nameplates.highlightEnemies end,
+    --- Read this category's saved color.
+    ---@return number r, number g, number b
+    get = function()
+      local c = db.profile.nameplates.colors[key]
+      return c.r, c.g, c.b
+    end,
+    --- Save the color and repaint visible plates.
+    ---@param _ table AceConfig option info.
+    ---@param r number Red component.
+    ---@param g number Green component.
+    ---@param b number Blue component.
+    set = function(_, r, g, b)
+      local c = db.profile.nameplates.colors[key]
+      c.r, c.g, c.b = r, g, b
+      if Self.Nameplates:IsEnabled() then Self.Nameplates:Refresh() end
+    end,
+  }
+end
+
 options = {
   type = "group",
   name = ADDON_DISPLAY_NAME,
@@ -3916,13 +3957,31 @@ options = {
       desc = "Nameplate features.",
       order = 11.5,
       args = {
-        overview = goldModuleOverview("Improve visibility of casting enemy nameplates."),
+        overview = goldModuleOverview("Improve visibility of enemy nameplates."),
+        enabled = {
+          name = "Enable Nameplates Module",
+          desc = "Enable the selected casting-nameplate and dungeon highlight features.",
+          type = "toggle",
+          descStyle = "inline",
+          width = "full",
+          --- Read the nameplate module's master switch.
+          ---@return boolean enabled
+          get = function() return db.profile.nameplates.enabled end,
+          --- Toggle the nameplate module while preserving feature preferences.
+          ---@param _ table AceConfig option info.
+          ---@param value boolean Enabled state.
+          set = function(_, value) Self.Nameplates:SetEnabled(value) end,
+          order = 0.1
+        },
         raiseCastingNameplates = {
           name = "Raise Casting Nameplates",
           desc = "Raise enemy nameplates while they are casting.",
           type = "toggle",
           descStyle = "inline",
           width = "full",
+          --- Disable cast raising while the module is off.
+          ---@return boolean disabled
+          disabled = function() return not db.profile.nameplates.enabled end,
           --- Read the casting-nameplate preference.
           ---@return boolean enabled
           get = function() return db.profile.nameplates.raiseCastingNameplates end,
@@ -3931,11 +3990,50 @@ options = {
           ---@param value boolean Enabled state.
           set = function(_, value)
             db.profile.nameplates.raiseCastingNameplates = value
-            updateNameplateCastEventRegistration()
-            resetNameplateCastLift()
+            Self.Nameplates:Refresh()
           end,
           order = 1
-        }
+        },
+        highlightEnemies = {
+          name = "Highlight Dungeon Casters and Mini-Bosses",
+          desc = "Show colored outlines on caster and mini-boss nameplates in five-player dungeons.",
+          type = "toggle",
+          descStyle = "inline",
+          width = "full",
+          --- Disable highlighting preferences while the module is off.
+          ---@return boolean disabled
+          disabled = function() return not db.profile.nameplates.enabled end,
+          --- Read the dungeon highlighting preference.
+          ---@return boolean enabled
+          get = function() return db.profile.nameplates.highlightEnemies end,
+          --- Save and apply the highlighting preference.
+          ---@param _ table AceConfig option info.
+          ---@param value boolean Enabled state.
+          set = function(_, value)
+            db.profile.nameplates.highlightEnemies = value
+            Self.Nameplates:Refresh()
+          end,
+          order = 2
+        },
+        casterColor = nameplateColorOption("caster", "Spell Casters", 3),
+        minibossColor = nameplateColorOption("miniboss", "Mini-Bosses", 4),
+        resetColors = {
+          name = "Reset Colors",
+          desc = "Restore both highlight colors to their defaults.",
+          type = "execute",
+          order = 5,
+          --- Disable color resets while dungeon highlights are inactive.
+          ---@return boolean disabled
+          disabled = function() return not db.profile.nameplates.enabled or not db.profile.nameplates.highlightEnemies end,
+          --- Restore the default colors and repaint visible highlights.
+          func = function()
+            for _, key in ipairs({ "caster", "miniboss" }) do
+              local color, default = db.profile.nameplates.colors[key], dbDefaults.profile.nameplates.colors[key]
+              color.r, color.g, color.b = default.r, default.g, default.b
+            end
+            if Self.Nameplates:IsEnabled() then Self.Nameplates:Refresh() end
+          end,
+        },
       }
     },
     minimap = {

@@ -20,7 +20,7 @@ addonName, addonTable = ...
 
 SLACKHACKS_ICON = "Interface\\AddOns\\SlackHacks\\Assets\\SlackHacks.png"
 
-CONFIG_VERSION = 20
+CONFIG_VERSION = 21
 
 -- The addon release (`## Version` in SlackHacks.toc) that first ships each config version, so any addon at or
 -- above that release requires the matching CONFIG_MIGRATIONS entry. Development bookkeeping only; nothing reads
@@ -46,6 +46,7 @@ CONFIG_VERSION_RELEASES = {
   [18] = 38,
   [19] = 39,
   [20] = 45,
+  [21] = 56,
 }
 
 function getAddonVersion()
@@ -918,6 +919,26 @@ CONFIG_MIGRATIONS = {
       prn("Listview Bag flags and mail queues were cleared for per-character storage. "
         .. "Reflag items, including protected items, before using automatic selling.")
     end
+  end,
+  -- Config v21, ships in addon v56.
+  --- Keep previously active cast raising enabled without activating disabled highlights.
+  [21] = function()
+    --- Migrate one profile's formerly independent cast-raising setting.
+    ---@param profile table|nil Saved profile.
+    local function migrateProfile(profile)
+      local nameplates = type(profile) == "table" and rawget(profile, "nameplates")
+      if type(nameplates) ~= "table" then return end
+      if rawget(nameplates, "raiseCastingNameplates") == true and rawget(nameplates, "enabled") ~= true then
+        nameplates.enabled = true
+        if rawget(nameplates, "highlightEnemies") == true then nameplates.highlightEnemies = false end
+      end
+    end
+    local migrated = {}
+    for _, profile in pairs(Self.db.profiles or {}) do
+      migrateProfile(profile)
+      migrated[profile] = true
+    end
+    if Self.db.profile and not migrated[Self.db.profile] then migrateProfile(Self.db.profile) end
   end,
 }
 
