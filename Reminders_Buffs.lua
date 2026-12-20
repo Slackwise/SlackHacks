@@ -2,10 +2,9 @@ setfenv(1, _G.SlackHacks)
 
 --[[
   Reminds the player to keep up raid/dungeon consumables (food, flask, oil, augment rune) by showing
-  clickable icons, similar in spirit to the "ClickableRaidBuffs" addon -- but event-driven instead of
-  polling aura events constantly. Auras/bags are only rescanned on: PLAYER_ENTERING_WORLD (login/zoning
-  into an instance), CHALLENGE_MODE_START (key start), entering/leaving combat, joining/leaving a
-  group, and bag changes (using an item).
+  clickable icons out of combat. Aura events only invalidate the cache; a 0.5-second check coalesces
+  scans and updates duration/expiration warnings without repeatedly rebuilding secure buttons.
+  Combat hides every reminder and stops tracking; leaving combat starts a fresh out-of-combat check.
 
   A sub-module of Reminders (Reminders.lua): it only shows while both its own setting and the Reminders master
   switch are on.
@@ -23,6 +22,8 @@ local MYTHIC_DUNGEON_THRESHOLD_SECONDS = 40 * 60
 local RAID_THRESHOLD_SECONDS = 15 * 60
 local runeBuffIDSet = {}
 local foodBuffIDSet = { [1284617] = true }
+local flaskBuffIDSet = { [1235057] = true, [1235111] = true, [1235110] = true, [1235108] = true }
+local foodBuffName = C_Spell and C_Spell.GetSpellName(104280)
 
 -- Buff categories, in display order. `itemNames` key into StaticData's ITEM_NAMES table.
 local BUFF_CATEGORIES = {
@@ -33,7 +34,7 @@ local BUFF_CATEGORIES = {
     itemNames = FOOD_ITEM_NAMES,
     itemIDs = FOOD_ITEM_IDS,
     matchAura = function(auraName, spellID)
-      if foodBuffIDSet[spellID] then return true end
+      if foodBuffIDSet[spellID] or (foodBuffName and auraName == foodBuffName) then return true end
       return type(auraName) == "string" and auraName:find("Well Fed", 1, true) ~= nil
     end,
   },
@@ -43,7 +44,9 @@ local BUFF_CATEGORIES = {
     icon = 132380,
     itemNames = FLASK_ITEM_NAMES,
     itemIDs = FLASK_ITEM_IDS,
-    matchAura = function(auraName, _, itemNameSet) return itemNameSet[auraName] == true end,
+    matchAura = function(auraName, spellID, itemNameSet)
+      return flaskBuffIDSet[spellID] == true or itemNameSet[auraName] == true
+    end,
   },
   {
     dbKey = "oil",
@@ -87,7 +90,17 @@ local auraEventRegistered = false
 local trackedAuras = {}
 local cachedAuraExpirations = {}
 local auraCacheInitialized = false
-local durationUpdateTimer
+local auraCheckTimer
+local auraDirty = true
+local displayedCategories
+local auraScanRestricted = false
+
+--- Returns whether a value is restricted by the client.
+---@param value any Value to inspect.
+---@return boolean secret Whether the value cannot be inspected.
+local function isSecret(value)
+  return issecretvalue and issecretvalue(value) or false
+end
 
 local function closeContextMenu()
   if InCombatLockdown() then return end
@@ -137,7 +150,13 @@ local QUALITY_ATLAS_BY_ITEM_ID = {
   [243734] = "Professions-Icon-Quality-12-Tier2-Inv",
 }
 
+--- Updates Blizzard's proc glow only when its requested state changes.
+---@param button table Reminder button.
+---@param enabled boolean Whether to show the glow.
 local function setNativeOverlayGlow(button, enabled)
+  enabled = not not enabled
+  if button.reminderGlowEnabled == enabled then return end
+  button.reminderGlowEnabled = enabled
   if ActionButtonSpellAlertManager then
     if enabled then
       ActionButtonSpellAlertManager:ShowAlert(button)
@@ -188,13 +207,22 @@ end
 
 --- Returns false if a secret aura (e.g. right as a Mythic+ key or encounter starts) aborted the scan
 --- partway through, so the caller knows not to trust it as a complete picture of the player's auras.
+---@param callback function Receives each aura and reports whether its fields are readable.
+---@return boolean complete Whether the entire scan completed.
+---@return string|nil reason API error details, when available.
 local function forEachPlayerBuff(callback)
-  for i = 1, 40 do
+  if InCombatLockdown() then return false end
+  local i = 1
+  while true do
     -- A secret aura throws instead of returning nil while tainted; stop rather than keep hitting it.
     local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, "player", i, "HELPFUL")
-    if not ok then return false end
+    if not ok then
+      return false, not isSecret(aura) and type(aura) == "string" and aura or nil
+    end
+    if isSecret(aura) or (issecrettable and aura and issecrettable(aura)) then return false end
     if not aura then break end
-    callback(aura)
+    if not callback(aura) then return false end
+    i = i + 1
   end
   return true
 end
@@ -211,90 +239,47 @@ local function recalculateAuraExpirations()
   end
 end
 
+--- Records one readable consumable aura during a complete out-of-combat scan.
+---@param aura table Aura data.
+---@return boolean readable Whether classification was possible.
 local function trackAura(aura)
-  local auraInstanceID = aura and aura.auraInstanceID
-  if not auraInstanceID then return end
+  local auraInstanceID = aura.auraInstanceID
+  if isSecret(auraInstanceID) or isSecret(aura.name) or isSecret(aura.spellId) then return false end
+  if not auraInstanceID then return true end
 
-  local previous = trackedAuras[auraInstanceID]
-  trackedAuras[auraInstanceID] = nil
   for _, category in ipairs(BUFF_CATEGORIES) do
     if category.dbKey ~= "oil" and category.matchAura(aura.name, aura.spellId, category.itemNameSet) then
+      if isSecret(aura.expirationTime) then return false end
       trackedAuras[auraInstanceID] = {
         categoryKey = category.dbKey,
         expiration = aura.expirationTime or 0,
       }
-      local current = trackedAuras[auraInstanceID]
-      return not previous
-        or previous.categoryKey ~= current.categoryKey
-        or previous.expiration ~= current.expiration
-    end
-  end
-  return previous ~= nil
-end
-
-local function auraCachesDiffer(previous, current)
-  for auraInstanceID, aura in pairs(current) do
-    local previousAura = previous[auraInstanceID]
-    if not previousAura
-      or previousAura.categoryKey ~= aura.categoryKey
-      or previousAura.expiration ~= aura.expiration then
       return true
     end
   end
-  for auraInstanceID in pairs(previous) do
-    if not current[auraInstanceID] then return true end
-  end
-  return false
+  return true
 end
 
+--- Atomically rebuilds the aura cache, preserving the previous state when data is restricted.
+---@return boolean complete Whether all aura data could be inspected.
 local function rebuildAuraCache()
   local previousTrackedAuras = trackedAuras
   trackedAuras = {}
-  if forEachPlayerBuff(trackAura) then
+  local complete, reason = forEachPlayerBuff(trackAura)
+  if complete then
     recalculateAuraExpirations()
     auraCacheInitialized = true
-    return auraCachesDiffer(previousTrackedAuras, trackedAuras)
+    auraScanRestricted = false
+    return true
   else
     -- Auras are secret for now; keep the last known-good state instead of showing every buff as missing.
     trackedAuras = previousTrackedAuras
+    if not auraScanRestricted then
+      log("Buffs: aura scan unavailable; retaining the previous cache" .. (reason and ": " .. reason or ""))
+    end
+    auraScanRestricted = true
     return false
   end
-end
-
-local function updateAuraCache(updateInfo)
-  if not auraCacheInitialized or not updateInfo then
-    return rebuildAuraCache()
-  end
-
-  -- In restricted contexts (combat/instances), aura update fields can be "secret" values/tables that
-  -- our tainted code isn't allowed to boolean-test or use as table keys; fall back to a full (safe)
-  -- rebuild whenever that's the case, since a full rebuild never depends on reading those fields.
-  local isSecretUpdate = (issecretvalue and issecretvalue(updateInfo.isFullUpdate))
-    or (issecrettable and (issecrettable(updateInfo.removedAuraInstanceIDs)
-      or issecrettable(updateInfo.updatedAuraInstanceIDs)
-      or issecrettable(updateInfo.addedAuras)))
-  if isSecretUpdate or updateInfo.isFullUpdate then
-    return rebuildAuraCache()
-  end
-
-  local changed = false
-  for _, auraInstanceID in ipairs(updateInfo.removedAuraInstanceIDs or {}) do
-    if trackedAuras[auraInstanceID] then
-      trackedAuras[auraInstanceID] = nil
-      changed = true
-    end
-  end
-  for _, aura in ipairs(updateInfo.addedAuras or {}) do
-    changed = trackAura(aura) or changed
-  end
-  for _, auraInstanceID in ipairs(updateInfo.updatedAuraInstanceIDs or {}) do
-    local ok, aura = pcall(C_UnitAuras.GetAuraDataByAuraInstanceID, "player", auraInstanceID)
-    if ok then
-      changed = trackAura(aura) or changed
-    end
-  end
-  if changed then recalculateAuraExpirations() end
-  return changed
 end
 
 local function oilBuffExpiration()
@@ -319,6 +304,13 @@ local function categoryBuffExpiration(category)
     return oilBuffExpiration()
   end
   return cachedAuraExpirations[category.dbKey]
+end
+
+--- Treats an elapsed cached expiration as missing even before an aura removal event arrives.
+---@param expiration number|nil Buff expiration, with zero meaning permanent.
+---@return boolean missing Whether the buff is absent or expired.
+local function buffIsMissing(expiration)
+  return not expiration or expiration > 0 and expiration <= GetTime()
 end
 
 --- Which items in the player's bags can currently fulfill this category, with their bag/slot/count.
@@ -361,11 +353,21 @@ end
 --- Returns whether buff reminders may run: its own setting and the Reminders module's master switch are both on.
 ---@return boolean active
 local function isActive()
-  return db.profile.reminders.enabled and db.profile.reminders.buffs.enabled
+  return module:IsEnabled() and db.profile.reminders.enabled and db.profile.reminders.buffs.enabled
 end
 
+--- Returns whether any enabled reminder needs player aura data rather than a weapon-enchant check.
+---@return boolean needed Whether food, flask, or rune tracking is enabled.
+local function hasAuraCategories()
+  local categories = db.profile.reminders.buffs.categories
+  return categories.food or categories.flask or categories.rune or false
+end
+
+--- Checks enabled categories and content before running any periodic reminder work.
+---@return boolean track Whether out-of-combat tracking is needed in this content.
 local function shouldTrackAuras()
   if not isActive() then return false end
+  if not (hasAuraCategories() or db.profile.reminders.buffs.categories.oil) then return false end
   local inInstance = IsInInstance()
   if not inInstance then return false end
   local debugging = isDebugging()
@@ -400,10 +402,13 @@ end
 
 --- Whether a category should currently be shown: always if the buff is entirely missing, otherwise
 --- only once its remaining duration drops to/under the content's threshold.
+---@param category table Buff category.
+---@param context string|nil Current enabled content type.
+---@return boolean show Whether a reminder is needed.
 local function categoryShouldShow(category, context)
   if not db.profile.reminders.buffs.categories[category.dbKey] then return false end
   local expiration = categoryBuffExpiration(category)
-  if not expiration then return true end -- buff missing entirely
+  if buffIsMissing(expiration) then return true end
   if expiration == 0 then return false end -- permanent buff present, nothing to remind about
   if not db.profile.reminders.buffs.showIfExpiring then return false end
   local threshold = thresholdSecondsForContext(context)
@@ -426,24 +431,37 @@ local function activeCategories()
   return active
 end
 
-local function updateAuraEventRegistration()
-  local shouldRegister = not InCombatLockdown() and shouldTrackAuras()
-  if shouldRegister and not auraEventRegistered then
-    rebuildAuraCache()
-    module:RegisterEvent("UNIT_AURA")
-    auraEventRegistered = true
-    log("Buffs: registered UNIT_AURA")
-  elseif not shouldRegister and auraEventRegistered then
+--- Stops every aura check and listener, requiring a fresh cache when tracking resumes.
+local function stopAuraChecks()
+  if auraEventRegistered then
     module:UnregisterEvent("UNIT_AURA")
     auraEventRegistered = false
-    auraCacheInitialized = false
+  end
+  if auraCheckTimer then auraCheckTimer:Cancel(); auraCheckTimer = nil end
+  auraCacheInitialized = false
+end
+
+--- Maintains one bounded aura/duration check only in enabled content outside combat and Edit Mode.
+local function updateAuraEventRegistration()
+  local shouldRegister = not InCombatLockdown() and not isEditing and shouldTrackAuras()
+  if shouldRegister and not auraEventRegistered then
+    auraDirty = true
+    module:RegisterEvent("UNIT_AURA")
+    auraEventRegistered = true
+    auraCheckTimer = C_Timer.NewTicker(0.5, function() module:CheckBuffs() end)
+    log("Buffs: registered UNIT_AURA")
+  elseif not shouldRegister and auraEventRegistered then
+    stopAuraChecks()
     log("Buffs: deregistered UNIT_AURA")
   end
 end
 
-function module:UNIT_AURA(_, unit, updateInfo)
-  if unit ~= "player" or InCombatLockdown() then return end
-  if updateAuraCache(updateInfo) then self:Refresh() end
+--- Marks player aura data dirty without inspecting event payloads or scanning synchronously.
+---@param event string Event name.
+---@param unit string Unit whose auras changed.
+function module:UNIT_AURA(event, unit)
+  if InCombatLockdown() or isSecret(unit) or unit ~= "player" then return end
+  auraDirty = true
 end
 
 local function hideBuffs()
@@ -483,37 +501,6 @@ local function updateDuration(button)
   button.duration:Show()
 end
 
-local function cancelDurationUpdates()
-  if durationUpdateTimer then
-    durationUpdateTimer:Cancel()
-    durationUpdateTimer = nil
-  end
-end
-
-local function scheduleDurationUpdates()
-  cancelDurationUpdates()
-  if InCombatLockdown() or not container or not container:IsShown() or isEditing then return end
-  if GetCVarBool and not GetCVarBool("buffDurations") then return end
-
-  local hasDuration = false
-  for _, button in pairs(iconButtons) do
-    if button:IsShown() and button.expirationTime and button.expirationTime > GetTime() then
-      hasDuration = true
-      break
-    end
-  end
-  if not hasDuration then return end
-
-  local delay = math.max(0.05, math.ceil(GetTime()) - GetTime())
-  durationUpdateTimer = C_Timer.NewTimer(delay, function()
-    durationUpdateTimer = nil
-    for _, button in pairs(iconButtons) do
-      if button:IsShown() then updateDuration(button) end
-    end
-    scheduleDurationUpdates()
-  end)
-end
-
 local function updatePosition()
   if not container then return end
   container:ClearAllPoints()
@@ -525,6 +512,7 @@ local function updatePosition()
   container:SetPoint(point, UIParent, relativePoint, x, y)
 end
 
+--- Creates the native secure parent, which hides every reminder during combat.
 local function createContainer()
   if container then return end
   container = CreateFrame("Frame", "SlackHacksBuffReminders", UIParent, "SecureHandlerStateTemplate")
@@ -535,24 +523,7 @@ local function createContainer()
   container:SetScale(scale)
   container:SetSize(AURA_BUTTON_WIDTH, AURA_BUTTON_WIDTH)
   updatePosition()
-  container:SetAttribute("_onstate-combat", [[
-    local food = self:GetFrameRef("food")
-    local flask = self:GetFrameRef("flask")
-    local oil = self:GetFrameRef("oil")
-    local rune = self:GetFrameRef("rune")
-    if newstate == "combat" then
-      if food then food:Hide() end
-      if flask then flask:Hide() end
-      if oil then
-        if oil:GetAttribute("showInCombat") then oil:Show() else oil:Hide() end
-      end
-      if rune then
-        if rune:GetAttribute("showInCombat") then rune:Show() else rune:Hide() end
-      end
-    end
-  ]])
-  RegisterStateDriver(container, "combat", "[combat] combat; nocombat")
-  container:Show()
+  RegisterStateDriver(container, "visibility", "[combat] hide; show")
 end
 
 local function setButtonAction(button, category, item, onlyLeftClick)
@@ -581,19 +552,26 @@ local function setButtonAction(button, category, item, onlyLeftClick)
   end
 end
 
+--- Prepares the selected out-of-combat item action.
+---@param button table Reminder button.
+---@param category table Buff category.
+---@param itemID number|nil Selected item.
 local function configureDefaultItem(button, category, itemID)
   button.defaultItemID = itemID
   setButtonAction(button, category, itemID and { itemID = itemID } or nil, true)
-  button:SetAttribute("showInCombat", (category.dbKey == "oil" or category.dbKey == "rune") and itemID ~= nil)
 end
 
+--- Saves the default item without assuming its buff has been applied.
+---@param button table Reminder icon.
+---@param category table Buff category.
+---@param item table Selected bag item.
 local function rememberDefaultItem(button, category, item)
   if not button or not category or not item then return end
   lastUsedItems()[category.dbKey] = item.itemID
   configureDefaultItem(button, category, item.itemID)
   button.icon:SetTexture(item.icon or categoryIcon(category))
   button.hasDefaultItem = true
-  setNativeOverlayGlow(button, db.profile.reminders.buffs.showGlow and button.expirationTime == nil)
+  setNativeOverlayGlow(button, db.profile.reminders.buffs.showGlow and buffIsMissing(button.expirationTime))
 end
 
 local function createMenuRow(index)
@@ -652,7 +630,6 @@ local function createMenuRow(index)
       rememberDefaultItem(anchor, category, self.item)
     end
     closeContextMenu()
-    C_Timer.After(0.2, function() module:Refresh() end)
   end)
 
   return row
@@ -663,10 +640,15 @@ local function getMenuRow(index)
   return menuRows[index]
 end
 
+--- Creates the selection menu with secure combat hiding for its item-action children.
 local function createContextMenu()
   if menuFrame then return end
 
-  menuFrame = CreateFrame("Frame", "SlackHacksBuffContextMenu", UIParent, "BackdropTemplate")
+  menuFrame = CreateFrame("Frame", "SlackHacksBuffContextMenu", UIParent, "BackdropTemplate, SecureHandlerStateTemplate")
+  menuFrame:SetAttribute("_onstate-combat", [[
+    if newstate == "combat" then self:Hide() end
+  ]])
+  RegisterStateDriver(menuFrame, "combat", "[combat] combat; nocombat")
   menuFrame:SetFrameStrata("DIALOG")
   menuFrame:SetClampedToScreen(true)
   menuFrame:EnableMouse(true)
@@ -761,7 +743,7 @@ local function setDurationPosition(duration)
 end
 
 --- Builds one reminder icon button for a category, once. Uses AuraButtonTemplate (for the standard
---- aura look) combined with SecureActionButtonTemplate (so left-click can use an item even in combat).
+--- aura look) combined with SecureActionButtonTemplate for out-of-combat item use.
 local function createIconButton(category)
   local button = CreateFrame("Button", "SlackHacksBuffReminder" .. category.dbKey, container, "AuraButtonTemplate, SecureActionButtonTemplate")
   button:SetSize(AURA_BUTTON_WIDTH, AURA_BUTTON_WIDTH)
@@ -777,13 +759,6 @@ local function createIconButton(category)
   duration:Hide()
   button.duration = duration
   button.category = category
-  button:SetAttribute("showInCombat", false)
-  container:SetFrameRef(category.dbKey, button)
-  container:WrapScript(button, "PostClick", [[
-    if button == "LeftButton" then return nil, "hide" end
-  ]], [[
-    if message == "hide" then self:Hide() end
-  ]])
 
   button:SetScript("OnHide", function(self)
     setNativeOverlayGlow(self, false)
@@ -836,16 +811,14 @@ local function iconButton(category)
 end
 
 --- Rebuilds the container's size/position and every icon button's texture/attributes/anchor from a list
---- of active categories (from `activeCategories()`, or all of BUFF_CATEGORIES while edit-mode
---- previewing). Never runs in combat unless `allowCombatDisplay` (edit mode can't start in combat
---- anyway) -- see file header for why layout changes are unsafe mid-combat.
-local function layoutIcons(active, allowCombatDisplay)
-  if InCombatLockdown() and not allowCombatDisplay then return end
+--- of active categories, or all categories during Edit Mode. Never changes protected frames in combat.
+---@param active table Categories to display in order.
+local function layoutIcons(active)
+  if InCombatLockdown() then return end
 
   local count = #active
   if count == 0 and not isEditing then
     closeContextMenu()
-    cancelDurationUpdates()
     for _, button in pairs(iconButtons) do
       button:Hide()
     end
@@ -875,7 +848,7 @@ local function layoutIcons(active, allowCombatDisplay)
     button:Show()
     button.hasDefaultItem = defaultItemID ~= nil
 
-    setNativeOverlayGlow(button, (not isEditing) and db.profile.reminders.buffs.showGlow and button.expirationTime == nil)
+    setNativeOverlayGlow(button, (not isEditing) and db.profile.reminders.buffs.showGlow and buffIsMissing(button.expirationTime))
 
     button:ClearAllPoints()
     local offsetX = (index - 1) * (AURA_BUTTON_WIDTH + db.profile.reminders.buffs.iconGap)
@@ -889,7 +862,38 @@ local function layoutIcons(active, allowCombatDisplay)
   end
 
   container:Show()
-  scheduleDurationUpdates()
+end
+
+--- Coalesces dirty aura scans to at most two per second and updates only changed reminder layouts.
+--- Oil and expiration thresholds are checked without bag scans or additional timers.
+function module:CheckBuffs()
+  if InCombatLockdown() then return end
+  if not shouldTrackAuras() or isEditing then
+    self:Refresh()
+    return
+  end
+  local hasAuraCategory = hasAuraCategories()
+  -- Oil is a weapon enchant, not an aura; an oil-only setup never needs aura enumeration.
+  if hasAuraCategory and (auraDirty or not auraCacheInitialized) then
+    auraDirty = not rebuildAuraCache()
+  end
+  if hasAuraCategory and not auraCacheInitialized then return end
+  local active = activeCategories()
+  local keys = {}
+  for _, category in ipairs(active) do keys[#keys + 1] = category.dbKey end
+  local signature = table.concat(keys, ",")
+  if displayedCategories ~= signature then
+    displayedCategories = signature
+    layoutIcons(active)
+  else
+    for _, button in pairs(iconButtons) do
+      if button:IsShown() then
+        button.expirationTime = categoryBuffExpiration(button.category)
+        updateDuration(button)
+        setNativeOverlayGlow(button, db.profile.reminders.buffs.showGlow and buffIsMissing(button.expirationTime))
+      end
+    end
+  end
 end
 
 --- Begins dragging the (unlocked, edit-mode) container. Blocked in combat since moving a secure frame
@@ -987,7 +991,7 @@ local function createEditModeDialog()
       setFunc(isChecked)
       updateDependents(isChecked)
       if isEditing then
-        layoutIcons(BUFF_CATEGORIES, true)
+        layoutIcons(BUFF_CATEGORIES)
       else
         module:Refresh()
       end
@@ -1045,7 +1049,7 @@ local function createEditModeDialog()
       updateValue(val)
       setFunc(val)
       if isEditing then
-        layoutIcons(BUFF_CATEGORIES, true)
+        layoutIcons(BUFF_CATEGORIES)
       else
         module:Refresh()
       end
@@ -1080,7 +1084,7 @@ local function createEditModeDialog()
       UIDropDownMenu_SetSelectedValue(dropdown, value)
       UIDropDownMenu_SetText(dropdown, options[value])
       if isEditing then
-        layoutIcons(BUFF_CATEGORIES, true)
+        layoutIcons(BUFF_CATEGORIES)
       else
         module:Refresh()
       end
@@ -1288,21 +1292,23 @@ local function exitEditMode()
   if not isEditing then return end
   isEditing = false
   showEditModeDialog(false)
-  if selection then
+  if selection and not InCombatLockdown() then
     selection:Hide()
   end
   module:Refresh()
 end
 
---- Main entry point: re-syncs aura tracking registration, then re-lays-out icons for whatever's
---- currently active (or the edit-mode preview set, if editing and enabled). Safe to call as often as needed --
---- everything it touches is itself idempotent/cheap. Bails out of the layout step in combat (aura
---- tracking still gets updated) since secure layout changes aren't allowed then; see file header.
+--- Reconfigures reminders for explicit settings/content changes; aura checks handle routine updates.
+--- Waits for the first complete aura snapshot before displaying real reminders after tracking resumes.
 function module:Refresh()
+  displayedCategories = nil
+  auraDirty = true
+  updateAuraEventRegistration()
+  if InCombatLockdown() then return end
   if isEditing then
     if isActive() then
       createContainer()
-      layoutIcons(BUFF_CATEGORIES, true)
+      layoutIcons(BUFF_CATEGORIES)
       local wasVisible = selection and selection:IsShown()
       local sel = createSelection()
       sel:Show()
@@ -1311,14 +1317,11 @@ function module:Refresh()
       showEditModeDialog(false)
       if selection then selection:Hide() end
       hideBuffs()
-      updateAuraEventRegistration()
     end
     return
   end
-  updateAuraEventRegistration()
-  if InCombatLockdown() then return end
   createContainer()
-  layoutIcons(activeCategories())
+  layoutIcons(auraEventRegistered and hasAuraCategories() and not auraCacheInitialized and {} or activeCategories())
 end
 
 --- AceDB "OnDatabaseReset" callback (profile reset/wiped): clears all in-memory aura-tracking state
@@ -1331,20 +1334,12 @@ function module:OnDatabaseReset()
   self:Refresh()
 end
 
---- Fires on (re)spawn (e.g. after a release/res). Only matters out of combat: a Refresh() here mainly
---- exists to catch the rune category, which the combat-safe visual sync never accounts for (rune has no
---- "in combat, still show it" behavior -- see the combat state driver in createContainer()).
+--- Invalidates the next out-of-combat snapshot after login or resurrection.
 function module:PLAYER_ALIVE()
-  if not shouldTrackAuras() then return end
-  if not InCombatLockdown() then
-    -- Out of combat, a normal refresh covers every category (including rune).
-    self:Refresh()
-    return
-  end
+  auraDirty = true
 end
 
---- AceAddon lifecycle: creates the container/icon buttons up front (so `container:SetFrameRef` calls in
---- createIconButton always have a valid target) and wires up Blizzard's Edit Mode system so this module
+--- AceAddon lifecycle: creates the icons up front and wires up Blizzard's Edit Mode system so this module
 --- participates in the native Edit Mode UI like a first-party HUD element.
 function module:OnInitialize()
   createContainer()
@@ -1397,20 +1392,21 @@ function module:OnEnable()
   end
 end
 
---- Entering combat: force-exits Edit Mode (it can't be used in combat) and re-syncs aura-tracking
---- registration. Deliberately does NOT touch icon layout -- see file header point 2/3 for why that has
---- to be left entirely to the secure combat state driver from this point until combat ends.
+--- Stops tracking and hides reminders on combat entry; no reminder behavior runs during combat.
 function module:PLAYER_REGEN_DISABLED()
+  stopAuraChecks()
+  cancelMenuClose()
   if isEditing then
-    exitEditMode()
+    isEditing = false
+    showEditModeDialog(false)
   end
-  cancelDurationUpdates()
-  updateAuraEventRegistration()
+  hideBuffs()
 end
 
 --- Leaving combat: a full Refresh() re-establishes real (non-stale) icon layout/attributes now that
 --- secure-frame changes are allowed again.
 function module:PLAYER_REGEN_ENABLED()
+  if selection then selection:Hide() end
   self:Refresh()
 end
 
@@ -1419,11 +1415,15 @@ end
 function module:OnDisable()
   self:UnregisterAllEvents()
   auraEventRegistered = false
-  cancelDurationUpdates()
+  stopAuraChecks()
+  cancelMenuClose()
   closeContextMenu()
   if isEditing then
     exitEditMode()
-  elseif container then
-    container:Hide()
+  end
+  hideBuffs()
+  if InCombatLockdown() then
+    -- The secure parent is hidden now; finish hiding its children before it returns out of combat.
+    self:RegisterEvent("PLAYER_REGEN_ENABLED", "OnDisable")
   end
 end

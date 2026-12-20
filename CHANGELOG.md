@@ -2,6 +2,9 @@
 
 ## v56
 
+### Reminders
+- Reduced consumable aura scanning and improved buff application/expiration detection. Reminders and their checks now stop entirely during combat.
+
 ### Nameplates
 - Added new module
 - Moved "Raise Casting Nameplates" here

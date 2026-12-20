@@ -98,6 +98,7 @@ Available on Retail with a master switch and per-feature settings.
 
 #### Consumable Buff Reminders
 - Show clickable icons for missing food, flasks, weapon oils, and augment runes.
+- Coalesce aura checks out of combat and follow actual buff applications; hide reminders and stop checks entirely during combat.
 - Warn before relevant buffs expire during Mythic+ keys or raid encounters.
 - Restrict reminders to Mythic content, position them in Edit Mode, and scale them in-place.
 
