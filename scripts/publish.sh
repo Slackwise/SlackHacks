@@ -9,10 +9,4 @@ cd "$REPO_ROOT"
 . "$SCRIPT_DIR/output-style.sh"
 load_project_env "$REPO_ROOT"
 
-status_info "=== Deploying to GitHub ==="
-perl "$SCRIPT_DIR/deploy-github.pl" "$@"
-
-status_info "=== Deploying to CurseForge ==="
-perl "$SCRIPT_DIR/deploy-curseforge.pl" "$@"
-
-status_success "=== Deployment Complete ==="
+exec perl "$SCRIPT_DIR/publish.pl" "$@"

@@ -110,10 +110,10 @@ Shared, non-secret build and release defaults live in
 without any local configuration. For local overrides and credentials, create an
 ignored `.env` in the repository root by copying
 [`.env.example`](./.env.example) and replacing the placeholder values with each
-developer's own deployment tokens. For example, run `cp .env.example .env` from
+developer's own publishing tokens. For example, run `cp .env.example .env` from
 the repository root in Bash.
 
-Do not commit `.env` or put API tokens in `scripts/defaults.env`. Deployment
+Do not commit `.env` or put API tokens in `scripts/defaults.env`. Publishing
 scripts can also use the authenticated 1Password CLI (`op`). They
 read the configured `OP_FIELD` from each `OP_ITEM_*` in `OP_VAULT`; override
 those settings or `OP_CLI_BIN` in `.env` if necessary. For a field in a section,
@@ -125,6 +125,10 @@ If using 1Password, remove the placeholder token assignments from `.env` so they
 do not override the vault values. Environment
 variables already set by the shell or CI/CD environment take precedence over
 both files, so CI can inject its own configuration and secrets.
+Publishing fetches both missing tokens in one 1Password invocation before
+changing release branches or publishing. A separate helper passes them through
+memory rather than writing them to disk. The number of authentication prompts
+depends on the 1Password account and desktop integration settings.
 
 ### Updating icon names
 
@@ -141,9 +145,9 @@ Run `perl scripts/release.pl` from a clean development branch after committing
 the version bump and a non-empty `## v<VERSION>` section in `CHANGELOG.md`.
 The script merges into `prod`, preferring the source branch on conflicts while
 retaining non-conflicting `prod` changes. It creates an immutable version tag, atomically
-pushes `prod` and the tag, and deploys that production checkout before restoring
-your original branch (also on deployment failure). `--no-push` prepares only
-the local release and never deploys. `--force` no longer bypasses dirty-worktree
+pushes `prod` and the tag, and publishes that production checkout before restoring
+your original branch (also on publishing failure). `--no-push` prepares only
+the local release and never publishes. `--force` no longer bypasses dirty-worktree
 checks or overwrites tags.
 
 Rerun the same release command after a partial failure: an existing tag is
@@ -161,26 +165,26 @@ force-push `prod`, permit dirty worktrees, or allow releasing an older version
 when a newer tag exists. `--dry-run` previews and `--no-push` prepares locally;
 retry either with `--rerelease` to finish publishing the revised release.
 
-The flag is forwarded to both deployers. GitHub's existing release notes are
+The flag is forwarded to both publishers. GitHub's existing release notes are
 updated and a mismatched ZIP is deleted and uploaded again (there is a window
 without the ZIP if upload fails; rerun the same command to finish).
 CurseForge receives a **new file** for the revised commit; the API cannot replace
 the old file in place. Archive/delete the old file manually on CurseForge.
 Confirmed uploads of the same commit are still skipped, and uncertain attempts
 remain blocked, even with `--rerelease`. Receipts for each revision are retained.
-For standalone deployment of the already-pushed revision, use
-`bash scripts/deploy.sh --rerelease`.
+For standalone publishing of the already-pushed revision, use
+`bash scripts/publish.sh --rerelease`.
 
-For standalone deployment, check out the release tag or matching `prod` commit
-and run `bash scripts/deploy.sh` (or either individual deployment script).
-Both deployers verify a clean checkout, the exact pushed `origin/prod` tip, and
+For standalone publishing, check out the release tag or matching `prod` commit
+and run `bash scripts/publish.sh` (or either individual publishing script).
+Both publishers verify a clean checkout, the exact pushed `origin/prod` tip, and
 the pushed version tag **before building or uploading**. Dry runs perform these
 read-only remote checks too, but do not build, retrieve secrets, or upload.
 The CurseForge `--list-versions` command remains available without a release.
 
 To retry only CurseForge after development has moved on, use a separate worktree
-at the release tag and run `perl scripts/deploy-curseforge.pl` there. The tagged
-commit must still match the pushed production tip; the deployer will not rerun
+at the release tag and run `perl scripts/publish-curseforge.pl` there. The tagged
+commit must still match the pushed production tip; the publisher will not rerun
 GitHub or publish uncommitted development changes.
 
 Release notes are read from the `## v<VERSION>` section of `CHANGELOG.md` (or

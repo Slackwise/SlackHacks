@@ -30,21 +30,21 @@
 			"problemMatcher": []
 		},
 		{
-			"label": "Deploy",
+			"label": "Publish",
 			"type": "shell",
-			"command": "bash scripts/deploy.sh",
+			"command": "bash scripts/publish.sh",
 			"problemMatcher": []
 		},
 		{
-			"label": "Deploy to GitHub",
+			"label": "Publish to GitHub",
 			"type": "shell",
-			"command": "perl scripts/deploy-github.pl",
+			"command": "perl scripts/publish-github.pl",
 			"problemMatcher": []
 		},
 		{
-			"label": "Deploy to CurseForge",
+			"label": "Publish to CurseForge",
 			"type": "shell",
-			"command": "perl scripts/deploy-curseforge.pl",
+			"command": "perl scripts/publish-curseforge.pl",
 			"problemMatcher": []
 		},
 		{

@@ -16,9 +16,9 @@ use JSON::PP;
 use Getopt::Long qw(GetOptions);
 
 # ==============================================================================
-# deploy-curseforge.pl
+# publish-curseforge.pl
 # 
-# Deploys the built SlackHacks addon package to CurseForge using the Upload API.
+# Publishes the built SlackHacks addon package to CurseForge using the Upload API.
 #
 # Prerequisites:
 # 1. 1Password CLI (op) installed and authenticated, or CURSEFORGE_API_TOKEN set.
@@ -90,10 +90,10 @@ die "Error: Unexpected arguments: @ARGV\n" if @ARGV;
 
 if ($help) {
     print <<"HELP";
-Usage: perl deploy-curseforge.pl [OPTIONS]
+Usage: perl publish-curseforge.pl [OPTIONS]
 
 Options:
-  -n, --dry-run                 Simulate deployment and preview metadata without uploading
+  -n, --dry-run                 Simulate publishing and preview metadata without uploading
       --rerelease               Allow a new file for a revised commit of an existing version.
                                 Old CurseForge files must be managed manually.
   -l, --list-versions [filter]  Fetch available game version names and IDs from CurseForge API
@@ -306,10 +306,6 @@ unless ($dry_run) {
     $state_file = File::Spec->catfile($state_dir, "$state_key-$commit.json");
 }
 
-ensure_build($script_dir, $zip_path, $commit) unless $dry_run;
-
-die "Error: Build output '$zip_path' not found.\n" unless $dry_run || -f $zip_path;
-
 # ------------------------------------------------------------------------------
 # Step 2: Validate CurseForge Project ID
 # ------------------------------------------------------------------------------
@@ -332,6 +328,9 @@ if ($dry_run) {
     status_success("Successfully retrieved CurseForge API Token.");
 }
 
+ensure_build($script_dir, $zip_path, $commit) unless $dry_run;
+die "Error: Build output '$zip_path' not found.\n" unless $dry_run || -f $zip_path;
+
 # ------------------------------------------------------------------------------
 # Step 4: Resolve Game Versions Dynamically from SlackHacks.toc & CurseForge API
 # ------------------------------------------------------------------------------
@@ -346,7 +345,7 @@ if ($dry_run) {
         my $flavor = ($major >= 10) ? "Retail" : "Forever / Classic Era";
         print "  - Interface $raw ($semver) -> Targeting $flavor\n";
     }
-    print "[Dry Run] In live deployment, CurseForge API will be queried to look up the latest version IDs.\n";
+    print "[Dry Run] When publishing, CurseForge API will be queried to look up the latest version IDs.\n";
 } else {
     status_info("Resolving game version IDs dynamically from SlackHacks.toc via CurseForge API...");
     my $resolved = resolve_game_versions_from_toc($api_token, @toc_interfaces);
@@ -377,7 +376,7 @@ my $json_encoder = JSON::PP->new->utf8->canonical;
 
 my $upload_url = "https://wow.curseforge.com/api/projects/$curseforge_project_id/upload-file";
 
-print "=== CurseForge Deployment Summary ===\n";
+print "=== CurseForge Publishing Summary ===\n";
 print "Project ID:       $curseforge_project_id\n";
 print "Display Name:     $display_name\n";
 print "Release Type:     $release_type\n";
@@ -389,7 +388,7 @@ print "Game Version IDs: " . $json_encoder->encode(\@game_version_ids) . "\n";
 print "=====================================\n";
 
 if ($dry_run) {
-    print "[Dry Run] Deployment simulation complete. No files were uploaded.\n";
+    print "[Dry Run] Publishing simulation complete. No files were uploaded.\n";
     if ($changelog_text =~ /\S/) {
         print "\n[Dry Run] Changelog Preview:\n";
         print "----------------------------------------\n";
@@ -434,8 +433,8 @@ if ($http_status >= 200 && $http_status < 300) {
     close $completed_fh or die "Error: Cannot close upload result: $!\n";
     # A separate completion file avoids losing the pending claim on interrupted writes.
     rename $completed_file, "$state_file.complete" or die "Error: Cannot finalize upload receipt: $!\n";
-    status_success("Deployment to CurseForge succeeded (HTTP $http_status)!");
+    status_success("Publishing to CurseForge succeeded (HTTP $http_status)!");
     print "Response: $response\n";
 } else {
-    die "Error: CurseForge deployment failed with HTTP status $http_status.\nResponse: $response\n";
+    die "Error: CurseForge publishing failed with HTTP status $http_status.\nResponse: $response\n";
 }

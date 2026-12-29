@@ -6,7 +6,7 @@ use FindBin;
 use lib $FindBin::Bin;
 use File::Spec;
 use File::Temp qw(tempdir);
-use SecretUtil qw(fetch_token);
+use SecretUtil qw(fetch_token fetch_deploy_tokens);
 use ChangelogUtil ();
 
 my $dir = tempdir('slackhacks-secret-XXXXXX', TMPDIR => 1, CLEANUP => 1);
@@ -19,6 +19,15 @@ printf '%s\n' "$@" >> "$MOCK_OP_LOG"
 if [ "$1" = account ]; then
     printf '%s' "$MOCK_OP_ACCOUNTS"
     exit "${MOCK_ACCOUNT_STATUS:-0}"
+fi
+if [ "$1" = run ]; then
+    printf '%s\n%s\n' "${GITHUB_TOKEN-unset}" "${CURSEFORGE_API_TOKEN-unset}" >> "$MOCK_OP_LOG"
+    if [ -n "${MOCK_ACCOUNT_LOG:-}" ]; then printf '%s' "$OP_ACCOUNT" > "$MOCK_ACCOUNT_LOG"; fi
+    [ "${MOCK_OP_STATUS:-0}" = 0 ] || exit "$MOCK_OP_STATUS"
+    case "${GITHUB_TOKEN-unset}" in op://*) export GITHUB_TOKEN="$MOCK_GITHUB_OUTPUT";; esac
+    case "${CURSEFORGE_API_TOKEN-unset}" in op://*) export CURSEFORGE_API_TOKEN="$MOCK_CURSEFORGE_OUTPUT";; esac
+    shift 3
+    exec "$@"
 fi
 if [ -n "$MOCK_ACCOUNT_LOG" ]; then
     printf '%s' "$OP_ACCOUNT" > "$MOCK_ACCOUNT_LOG"
@@ -100,6 +109,60 @@ for my $case (
 $ENV{OP_ACCOUNT} = 'explicit-user';
 is(fetch_token('GITHUB_TOKEN', 'OP_ITEM_GITHUB'), 'test-secret', 'explicit account bypasses email resolution');
 delete @ENV{qw(OP_ACCOUNT OP_ACCOUNT_EMAIL)};
+
+unlink $log;
+$ENV{MOCK_GITHUB_OUTPUT} = "github \"secret\"\n";
+$ENV{MOCK_CURSEFORGE_OUTPUT} = "curse\\secret\n";
+ok(fetch_deploy_tokens(), 'retrieves both tokens together');
+is($ENV{GITHUB_TOKEN}, 'github "secret"', 'GitHub token survives JSON encoding');
+is($ENV{CURSEFORGE_API_TOKEN}, 'curse\\secret', 'CurseForge token survives JSON encoding');
+open $args, '<', $log or die "Cannot read mock CLI arguments: $!";
+@args = <$args>;
+close $args;
+is_deeply([@args[0..4]], [
+    "run\n", "--no-masking\n", "--\n", "$^X\n", "-MJSON::PP\n",
+], 'uses one op run process for both references');
+is(scalar(grep { $_ eq "run\n" } @args), 1, 'one invocation retrieves both tokens');
+
+unlink $log;
+delete $ENV{CURSEFORGE_API_TOKEN};
+$ENV{GITHUB_TOKEN} = 'override';
+ok(fetch_deploy_tokens(), 'retrieves only the missing token');
+is($ENV{GITHUB_TOKEN}, 'override', 'preserves existing override');
+is($ENV{CURSEFORGE_API_TOKEN}, 'curse\\secret', 'retrieves missing token');
+unlink $log;
+ok(fetch_deploy_tokens(), 'both overrides need no CLI');
+ok(!-e $log, 'does not invoke CLI when tokens are present');
+
+delete @ENV{qw(GITHUB_TOKEN CURSEFORGE_API_TOKEN)};
+$ENV{MOCK_OP_STATUS} = 1;
+@warnings = ();
+{
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    ok(!fetch_deploy_tokens(), 'failed combined retrieval is rejected');
+}
+like(join('', @warnings), qr/Could not retrieve deployment tokens/, 'combined retrieval failure is reported');
+ok(!defined $ENV{GITHUB_TOKEN} && !defined $ENV{CURSEFORGE_API_TOKEN}, 'failure installs neither token');
+$ENV{MOCK_OP_STATUS} = 0;
+$ENV{MOCK_CURSEFORGE_OUTPUT} = " \n";
+@warnings = ();
+{
+    local $SIG{__WARN__} = sub { push @warnings, @_ };
+    ok(!fetch_deploy_tokens(), 'empty combined field is rejected');
+}
+like(join('', @warnings), qr/empty field for CURSEFORGE_API_TOKEN/, 'empty combined field is identified');
+ok(!defined $ENV{GITHUB_TOKEN} && !defined $ENV{CURSEFORGE_API_TOKEN}, 'invalid result installs neither token');
+delete @ENV{qw(GITHUB_TOKEN CURSEFORGE_API_TOKEN)};
+$ENV{MOCK_CURSEFORGE_OUTPUT} = 'curse-secret';
+$ENV{OP_ACCOUNT_EMAIL} = 'user@example.invalid';
+$ENV{MOCK_OP_ACCOUNTS} = '[{"email":"user@example.invalid","user_uuid":"selected-user"}]';
+ok(fetch_deploy_tokens(), 'combined retrieval resolves the configured account');
+open $account_fh, '<', $ENV{MOCK_ACCOUNT_LOG} or die "Cannot read account log: $!";
+$account = do { local $/; <$account_fh> };
+close $account_fh;
+is($account, 'selected-user', 'combined retrieval passes the selected account to op run');
+ok(!defined $ENV{OP_ACCOUNT}, 'combined retrieval does not alter the caller account');
+delete @ENV{qw(GITHUB_TOKEN CURSEFORGE_API_TOKEN OP_ACCOUNT_EMAIL)};
 
 my $copilot = File::Spec->catfile($dir, 'mock-copilot');
 my $copilot_token = File::Spec->catfile($dir, 'copilot-token');

@@ -26,7 +26,11 @@ load_project_env() {
   if (( ! caller_allexport )); then
     set +a
   fi
-  eval "$caller_env"
+  # `declare` inside a function creates locals, so restore exports with `export`.
+  local entry
+  while IFS= read -r entry; do
+    eval "export ${entry#declare -x }"
+  done <<< "$caller_env"
 }
 
 require_project_config() {

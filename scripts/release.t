@@ -96,7 +96,8 @@ sub spew {
 sub run {
     my ($cmd, $cwd, $ok) = @_;
     return run_cmd(cmd => $cmd, cwd => $cwd, ok => $ok // 1,
-        env => { %git_env, GIT_CONFIG_NOSYSTEM => '1', GIT_TERMINAL_PROMPT => '0' });
+        env => { %git_env, GIT_CONFIG_NOSYSTEM => '1', GIT_TERMINAL_PROMPT => '0',
+                 GITHUB_TOKEN => 'test-token', CURSEFORGE_API_TOKEN => 'test-token' });
 }
 
 # Runs git and returns trimmed stdout.
@@ -170,7 +171,7 @@ sub prepare_scripts {
     my ($repo, $base_url) = @_;
     git($repo, 'tag', '-d', 'v1');
     make_path("$repo/scripts");
-    for my $file (qw(release.pl deploy.sh load-env.sh deploy-github.pl deploy-curseforge.pl
+    for my $file (qw(release.pl publish.sh publish.pl fetch-deploy-tokens.pl load-env.sh publish-github.pl publish-curseforge.pl
                      ReleaseUtil.pm SecretUtil.pm ScriptOutput.pm output-style.sh defaults.env)) {
         my $content = slurp("$scripts/$file");
         if ($base_url) {
@@ -345,11 +346,11 @@ sub update_state {
 # ==============================================================================
 
 test 'Perl and Bash entry points pass syntax checks' => sub {
-    for my $file (qw(ReleaseUtil.pm ChangelogUtil.pm release.pl deploy-github.pl
-                     deploy-curseforge.pl bump.pl changelog.pl)) {
+    for my $file (qw(ReleaseUtil.pm SecretUtil.pm ChangelogUtil.pm release.pl publish.pl fetch-deploy-tokens.pl publish-github.pl
+                     publish-curseforge.pl bump.pl changelog.pl)) {
         is(run([$^X, '-I', $scripts, '-c', "$scripts/$file"], $root, 0)->{status}, 0, $file);
     }
-    for my $file (qw(deploy.sh build.sh)) {
+    for my $file (qw(publish.sh build.sh)) {
         is(run(['bash', '-n', "$scripts/$file"], $root, 0)->{status}, 0, $file);
     }
 };
@@ -517,7 +518,7 @@ test 'deployment failure returns to dev rather than the caller branch' => sub {
     my $repo = fixture();
     prepare_scripts($repo);
     git($repo, 'checkout', '-b', 'release-work');
-    spew("$repo/scripts/deploy.sh", "#!/usr/bin/env bash\nexit 97\n");
+    spew("$repo/scripts/publish.sh", "#!/usr/bin/env bash\nexit 97\n");
     git($repo, 'add', '.');
     git($repo, 'commit', '-m', 'failing deployment');
     my $result = script($repo, 'release.pl', [], 0);
@@ -578,7 +579,7 @@ for my $signal (qw(SIGINT SIGTERM SIGHUP)) {
 test 'local-only releases resume without retagging, deploying, or hiding new changes' => sub {
     my $repo = fixture();
     prepare_scripts($repo);
-    spew("$repo/scripts/deploy.sh", "#!/usr/bin/env bash\nexit 97\n");
+    spew("$repo/scripts/publish.sh", "#!/usr/bin/env bash\nexit 97\n");
     git($repo, 'add', '.');
     git($repo, 'commit', '-m', 'deployment must not run');
     git($repo, 'checkout', 'prod');
@@ -608,7 +609,7 @@ test 'local-only releases resume without retagging, deploying, or hiding new cha
 test 'release deploys pushed prod, restores dev on failure, and retries the same tag' => sub {
     my $repo = fixture();
     prepare_scripts($repo);
-    spew("$repo/scripts/deploy.sh", "#!/usr/bin/env bash\nset -eu\n" .
+    spew("$repo/scripts/publish.sh", "#!/usr/bin/env bash\nset -eu\n" .
         "test \"\$(git branch --show-current)\" = prod\n" .
         "test \"\$(git rev-parse HEAD)\" = \"\$(git ls-remote origin refs/heads/prod | cut -f1)\"\n" .
         "git ls-remote --exit-code --tags origin refs/tags/v1\nexit 97\n");
@@ -629,10 +630,87 @@ test 'release deploys pushed prod, restores dev on failure, and retries the same
     is(branch($repo), 'dev');
 };
 
+test 'release fetches both credentials before changing or publishing anything' => sub {
+    my $repo = fixture();
+    prepare_scripts($repo);
+    my $mock = "$capture/release-mock-op";
+    my $log = "$capture/release-mock-op-log";
+    spew($mock, "#!/usr/bin/env bash\nset -eu\n" .
+        "printf '%s\\n' \"\$1\" >> \"\$MOCK_OP_LOG\"\n" .
+        "test \"\$(git branch --show-current)\" = dev\n" .
+        "test -z \"\$(git ls-remote --tags origin refs/tags/v1)\"\n" .
+        "[ \"\${MOCK_FAIL:-0}\" = 0 ] || exit 1\n" .
+        "export GITHUB_TOKEN=github-secret CURSEFORGE_API_TOKEN=curse-secret\n" .
+        "shift 3\nexec \"\$@\"\n");
+    chmod 0755, $mock or die "Cannot make mock CLI executable: $!";
+    spew("$repo/scripts/publish.sh", "#!/usr/bin/env bash\nset -eu\n" .
+        "test \"\$GITHUB_TOKEN\" = github-secret\n" .
+        "test \"\$CURSEFORGE_API_TOKEN\" = curse-secret\n");
+    git($repo, 'add', '.');
+    git($repo, 'commit', '-m', 'test credential preflight');
+    my %env = (%git_env, GITHUB_TOKEN => '', CURSEFORGE_API_TOKEN => '',
+        OP_CLI_BIN => $mock, MOCK_OP_LOG => $log);
+    my $release = sub {
+        my ($args, $extra) = @_;
+        return run_cmd(cmd => [$^X, 'scripts/release.pl', @$args], cwd => $repo,
+            env => { %env, %{ $extra || {} } });
+    };
+    my $dry = $release->(['--dry-run']);
+    is($dry->{status}, 0, 'dry run does not fetch tokens');
+    ok(!-e $log, 'dry run does not invoke 1Password');
+    my $failed = $release->([], { MOCK_FAIL => 1 });
+    isnt($failed->{status}, 0, 'credential failure aborts release');
+    like($failed->{stderr}, qr/Failed to retrieve deployment tokens/, 'credential failure is reported');
+    is(git($repo, 'ls-remote', '--tags', 'origin', 'v1'), '', 'failure leaves remote tag untouched');
+    is(git($repo, 'tag', '--list', 'v1'), '', 'failure leaves local tag untouched');
+    is(branch($repo), 'dev', 'failure leaves development branch checked out');
+    unlink $log;
+    my $success = $release->([]);
+    is($success->{status}, 0, 'release passes fetched tokens to deployment')
+        or diag "$success->{stderr}$success->{stdout}";
+    is(slurp($log), "run\n", 'release performs one 1Password invocation');
+    unlike($success->{stdout} . $success->{stderr}, qr/github-secret|curse-secret/, 'tokens are not printed');
+};
+
+test 'standalone deployment retrieves credentials before either deployer' => sub {
+    my $repo = fixture();
+    prepare_scripts($repo);
+    my $mock = "$capture/standalone-mock-op";
+    my $log = "$capture/standalone-mock-op-log";
+    spew($mock, "#!/usr/bin/env bash\nset -eu\n" .
+        "printf '%s\\n' \"\$1\" >> \"\$MOCK_OP_LOG\"\n" .
+        "export GITHUB_TOKEN=github-secret CURSEFORGE_API_TOKEN=curse-secret\n" .
+        "shift 3\nexec \"\$@\"\n");
+    chmod 0755, $mock or die "Cannot make mock CLI executable: $!";
+    for my $file (qw(publish-github.pl publish-curseforge.pl)) {
+        spew("$repo/scripts/$file", <<'DEPLOYER');
+use strict;
+use warnings;
+exit 0 if grep { $_ eq '--dry-run' } @ARGV;
+die "missing credentials\n" unless $ENV{GITHUB_TOKEN} eq 'github-secret'
+    && $ENV{CURSEFORGE_API_TOKEN} eq 'curse-secret';
+DEPLOYER
+    }
+    my %env = (%git_env, GITHUB_TOKEN => '', CURSEFORGE_API_TOKEN => '',
+        OP_CLI_BIN => $mock, MOCK_OP_LOG => $log);
+    my $run_deploy = sub {
+        return run_cmd(cmd => ['bash', 'scripts/publish.sh', @_], cwd => $repo, env => \%env);
+    };
+    is($run_deploy->('--dry-run')->{status}, 0, 'standalone dry run succeeds');
+    ok(!-e $log, 'standalone dry run skips 1Password');
+    isnt($run_deploy->('--invalid')->{status}, 0, 'invalid options are rejected');
+    ok(!-e $log, 'invalid options are rejected before authentication');
+    my $result = $run_deploy->();
+    is($result->{status}, 0, 'both deployers receive the fetched credentials')
+        or diag "$result->{stderr}$result->{stdout}";
+    is(slurp($log), "run\n", 'standalone deployment uses one 1Password invocation');
+    unlike($result->{stdout} . $result->{stderr}, qr/github-secret|curse-secret/, 'tokens are not printed');
+};
+
 test 're-release refuses older versions, dirty trees, and concurrent remote tag changes' => sub {
     my $repo = fixture();
     prepare_scripts($repo);
-    spew("$repo/scripts/deploy.sh", "#!/usr/bin/env bash\nexit 0\n");
+    spew("$repo/scripts/publish.sh", "#!/usr/bin/env bash\nexit 0\n");
     git($repo, 'add', '.');
     git($repo, 'commit', '-m', 'test deployment');
     script($repo, 'release.pl', ['--rerelease']);
@@ -691,53 +769,59 @@ test 'deployers reconcile GitHub releases and guard completed or uncertain Curse
     my $repo = fixture();
     prepare_scripts($repo, $url);
     git($repo, 'tag', '-a', 'v1', '-m', 'release');
-    for my $file (qw(deploy-github.pl deploy-curseforge.pl)) {
+    for my $file (qw(publish-github.pl publish-curseforge.pl)) {
         isnt($deployer->($repo, $file, ['--dry-run'])->{status}, 0, "unpushed tag blocks $file");
     }
     ok(!-e "$repo/dist", 'no build before verification');
     git($repo, 'push', 'origin', 'v1');
-    $deploy->($repo, $_, ['--dry-run']) for qw(deploy-github.pl deploy-curseforge.pl);
+    $deploy->($repo, $_, ['--dry-run']) for qw(publish-github.pl publish-curseforge.pl);
     ok(!-e "$repo/dist", 'dry runs must not build');
     is($state->()->{creates} + $state->()->{cfUploads}, 0);
 
     my $mock_op = "$capture/mock-op";
     my $op_log = "$capture/mock-op-args";
-    spew($mock_op, "#!/usr/bin/env bash\nprintf '%s\\n' \"\$@\" >> \"\$MOCK_OP_LOG\"\nprintf 'test-token\\n'\n");
+    spew($mock_op, "#!/usr/bin/env bash\nprintf '%s\\n' \"\$@\" >> \"\$MOCK_OP_LOG\"\n" .
+        "[ \"\${MOCK_OP_FAIL:-0}\" = 0 ] || exit 1\nprintf 'test-token\\n'\n");
     chmod 0755, $mock_op or die "Cannot make mock 1Password CLI executable: $!";
     my %op_env = (GITHUB_TOKEN => '', CURSEFORGE_API_TOKEN => '', OP_CLI_BIN => $mock_op, MOCK_OP_LOG => $op_log);
     # Config defaults are loaded after the environment is cleared by run_cmd.
     my $op_deploy = sub {
-        my ($file, $args) = @_;
+        my ($file, $args, $extra) = @_;
         return run_cmd(cmd => [$^X, "scripts/$file", @{ $args || [] }], cwd => $repo,
-            unset => [grep { $_ ne 'OP_CLI_BIN' } @defaults], env => { %git_env, %op_env });
+            unset => [grep { $_ ne 'OP_CLI_BIN' } @defaults], env => { %git_env, %op_env, %{ $extra || {} } });
     };
-    for my $call (['deploy-github.pl', []], ['deploy-curseforge.pl', []],
-                  ['deploy-curseforge.pl', ['--list-versions']]) {
+    for my $file (qw(publish-github.pl publish-curseforge.pl)) {
+        isnt($op_deploy->($file, [], { MOCK_OP_FAIL => 1 })->{status}, 0, "$file rejects a failed token lookup");
+        ok(!-e "$repo/dist", "$file fetches its token before building");
+    }
+    unlink $op_log;
+    for my $call (['publish-github.pl', []], ['publish-curseforge.pl', []],
+                  ['publish-curseforge.pl', ['--list-versions']]) {
         my $result = $op_deploy->(@$call);
         is($result->{status}, 0, "1Password lookup for $call->[0]") or diag "$result->{stderr}$result->{stdout}";
     }
     is(slurp($op_log), join('', map { "read\nop://Private/$_/credential\n" }
         'SlackHacks GitHub API Token', ('SlackHacks CurseForge API Token') x 2),
         'deployment and version listing use the expected 1Password items');
-    $deploy->($repo, 'deploy-github.pl');
-    $deploy->($repo, 'deploy-github.pl');
+    $deploy->($repo, 'publish-github.pl');
+    $deploy->($repo, 'publish-github.pl');
     is($state->()->{creates}, 1);
     is($state->()->{uploads}, 1);
     my $release = $state->()->{release};
     ok(JSON::PP::is_bool($release->{generate_release_notes}) && !$release->{generate_release_notes});
     is($release->{body}, V1_NOTES, 'release notes are the v1 section body');
     update_state($state_file, sub { $_[0]{release}{body} = 'old notes' });
-    $deploy->($repo, 'deploy-github.pl');
+    $deploy->($repo, 'publish-github.pl');
     is($state->()->{patches}, 1);
     is($state->()->{uploads}, 1);
     update_state($state_file, sub { $_[0]{assets}[0]{digest} = 'sha256:different' });
-    my $conflict = $deployer->($repo, 'deploy-github.pl');
+    my $conflict = $deployer->($repo, 'publish-github.pl');
     isnt($conflict->{status}, 0);
     like($conflict->{stderr}, qr/Refusing to replace/);
     is($state->()->{uploads}, 1);
 
-    $deploy->($repo, 'deploy-curseforge.pl');
-    $deploy->($repo, 'deploy-curseforge.pl');
+    $deploy->($repo, 'publish-curseforge.pl');
+    $deploy->($repo, 'publish-curseforge.pl');
     is($state->()->{cfUploads}, 1);
     is(slurp("$repo/dist/build-count"), "build\n");
     update_state($state_file, sub { $_[0]{assets}[0]{digest} = 'sha256:' . sha256_hex('archive') });
@@ -776,16 +860,16 @@ test 'deployers reconcile GitHub releases and guard completed or uncertain Curse
 
     git($repo, 'checkout', 'prod');
     update_state($state_file, sub { $_[0]{assets}[0]{digest} = 'sha256:old'; $_[0]{deleteFail} = 1 });
-    my $delete_failure = $deployer->($repo, 'deploy-github.pl', ['--rerelease']);
+    my $delete_failure = $deployer->($repo, 'publish-github.pl', ['--rerelease']);
     isnt($delete_failure->{status}, 0);
     like($delete_failure->{stderr}, qr/Cannot remove existing asset/);
     is($state->()->{uploads}, 2);
     update_state($state_file, sub { $_[0]{deleteFail} = 0; $_[0]{uploadFail} = 1 });
-    isnt($deployer->($repo, 'deploy-github.pl', ['--rerelease'])->{status}, 0);
+    isnt($deployer->($repo, 'publish-github.pl', ['--rerelease'])->{status}, 0);
     is(scalar @{ $state->()->{assets} }, 0);
     update_state($state_file, sub { $_[0]{uploadFail} = 0 });
-    $deploy->($repo, 'deploy-github.pl', ['--rerelease']);
-    $deploy->($repo, 'deploy-github.pl', ['--rerelease']);
+    $deploy->($repo, 'publish-github.pl', ['--rerelease']);
+    $deploy->($repo, 'publish-github.pl', ['--rerelease']);
     is($state->()->{uploads}, 3, 'retry after deletion must recover missing asset once');
 
     my $other = fixture();
@@ -793,11 +877,11 @@ test 'deployers reconcile GitHub releases and guard completed or uncertain Curse
     git($other, 'tag', '-a', 'v1', '-m', 'release');
     git($other, 'push', 'origin', 'v1');
     update_state($state_file, sub { $_[0]{cfFail} = 1 });
-    isnt($deployer->($other, 'deploy-curseforge.pl')->{status}, 0);
-    my $pending = $deployer->($other, 'deploy-curseforge.pl');
+    isnt($deployer->($other, 'publish-curseforge.pl')->{status}, 0);
+    my $pending = $deployer->($other, 'publish-curseforge.pl');
     isnt($pending->{status}, 0);
     like($pending->{stderr}, qr/pending or uncertain/);
-    my $forced = $deployer->($other, 'deploy-curseforge.pl', ['--rerelease']);
+    my $forced = $deployer->($other, 'publish-curseforge.pl', ['--rerelease']);
     isnt($forced->{status}, 0);
     like($forced->{stderr}, qr/pending or uncertain/);
     is($state->()->{cfUploads}, 3, 'uncertain upload must not be repeated');

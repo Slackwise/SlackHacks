@@ -6,6 +6,7 @@ use FindBin;
 use lib $FindBin::Bin;
 use ScriptOutput qw(status_info status_success install_error_styling);
 use ReleaseUtil qw(git_output read_changelog_file changelog_section);
+use SecretUtil qw(fetch_deploy_tokens);
 use Cwd qw(abs_path);
 use File::Spec;
 use Getopt::Long qw(GetOptions);
@@ -16,7 +17,7 @@ install_error_styling();
 # release.pl
 #
 # Merges the current working branch (e.g. 'dev') into 'prod', tags the release,
-# and deploys it.
+# and publishes it.
 # ==============================================================================
 
 my $script_dir = $FindBin::Bin;
@@ -327,6 +328,12 @@ if (!$tag_exists && defined $prospective_commit) {
     }
 }
 
+if ($push && !$dry_run) {
+    status_info("Fetching deployment tokens...");
+    fetch_deploy_tokens() or die "Error: Failed to retrieve deployment tokens.\n";
+    status_success("Deployment tokens ready.");
+}
+
 print "=== Release Summary ===\n";
 print "Version:       $version\n";
 print "Tag Name:      $tag_name\n";
@@ -453,12 +460,12 @@ eval {
             "refs/heads/$target_branch:refs/heads/$target_branch",
             "refs/tags/$tag_name:refs/tags/$tag_name");
         unless ($dry_run) {
-            status_info("\nDeploying the pushed production release...");
-            run_cmd("bash", File::Spec->catfile($script_dir, "deploy.sh"),
+            status_info("\nPublishing the pushed production release...");
+            run_cmd("bash", File::Spec->catfile($script_dir, "publish.sh"),
                 $rerelease ? ('--rerelease') : ());
         }
     } else {
-        print "Local release only; deployment skipped until branch and tag are pushed.\n";
+        print "Local release only; publishing skipped until branch and tag are pushed.\n";
     }
     1;
 } or $release_error = $@ || "Error: Release operation failed.\n";
@@ -472,12 +479,12 @@ status_success("\nRelease complete! Successfully merged '$source_branch' into '$
 if ($push) {
     status_success("Pushed '$source_branch', '$target_branch', and '$tag_name' to origin successfully.");
 } elsif ($rerelease) {
-    print "Tip: Rerun release.pl --rerelease --push to publish this revised release and deploy.\n";
+    print "Tip: Rerun release.pl --rerelease --push to publish this revised release.\n";
 } else {
     print "Tip: Run 'git push origin $source_branch && git push origin $target_branch $tag_name' when you're ready to publish upstream.\n";
 }
 
 if ($dry_run) {
-    print "[Dry Run] Skipping deployment.\n";
+    print "[Dry Run] Skipping publishing.\n";
     exit 0;
 }
