@@ -12,6 +12,9 @@ SlackHacks = setmetatable({
 --- Return the mocked Buffs module.
 ---@return table
 function SlackHacks.Self:NewModule() return module end
+--- Report that the module remains enabled for Edit Mode hooks.
+---@return boolean
+function module:IsEnabled() return true end
 --- Accept registration of the database reset callback.
 function SlackHacks.db:RegisterCallback() end
 --- Report that the player is not in combat.
@@ -87,7 +90,7 @@ assert(highlights == 1, "refresh must not reset an existing selection")
 dialogVisible = true
 reminders.buffs.enabled = false
 module:Refresh()
-assert(not visible and not selection.shown and not dialogVisible and auraUpdates == 1)
+assert(not visible and not selection.shown and not dialogVisible and auraUpdates == 3)
 hooks.SelectSystem()
 hooks.OnShow()
 assert(not selection.shown, "native selection hooks must not resurrect the disabled preview")
@@ -97,7 +100,7 @@ module:Refresh()
 assert(visible and selection.shown and highlights == 2)
 reminders.enabled = false
 module:Refresh()
-assert(not visible and not selection.shown and auraUpdates == 2)
+assert(not visible and not selection.shown and auraUpdates == 5)
 reminders.enabled = true
 module:Refresh()
 assert(visible and selection.shown)

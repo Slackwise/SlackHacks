@@ -1,6 +1,14 @@
 # SlackHacks Changelog
 
+## v57
+
+### Minimap
+- Fixed addon icons not dragging smoothly around the square minimap border.
+
 ## v56
+
+### Reminders
+- Reduced consumable aura scanning and improved buff application/expiration detection. Reminders and their checks now stop entirely during combat.
 
 ### Nameplates
 - Added new module

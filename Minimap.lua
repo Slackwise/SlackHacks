@@ -2086,6 +2086,22 @@ local function onAddonButtonDragUpdate(self)
   positionAddonButtonOnBorder(self)
 end
 
+-- The per-frame cursor tracking lives on our own frame: LibDBIcon (and similar addons) call
+-- SetScript("OnUpdate") on the button when a drag starts and stops, which discards hooks on it.
+local dragDriver
+
+--- Ends square-border dragging while leaving the addon's own update cleanup intact.
+---@param self Frame - Dragged addon button.
+local function onAddonButtonDragStop(self)
+  if not self.isDraggingOnSquareBorder then return end
+  -- The addon's updater may have saved a round-map angle last, so take the border angle once more.
+  onAddonButtonDragUpdate(self)
+  self.isDraggingOnSquareBorder = nil
+  dragDriver:SetScript("OnUpdate", nil)
+  positionAddonButtonOnBorder(self)
+  if self.UnlockHighlight then self:UnlockHighlight() end
+end
+
 --- Begins square-border dragging without replacing the button's click behavior.
 ---@param self Frame - Dragged addon button.
 local function onAddonButtonDragStart(self)
@@ -2095,15 +2111,20 @@ local function onAddonButtonDragStart(self)
   if self.LockHighlight then self:LockHighlight() end
   positionAddonButtonOnBorder(self)
   if GameTooltip then GameTooltip:Hide() end
-end
 
---- Ends square-border dragging while leaving the addon's own update cleanup intact.
----@param self Frame - Dragged addon button.
-local function onAddonButtonDragStop(self)
-  if not self.isDraggingOnSquareBorder then return end
-  self.isDraggingOnSquareBorder = nil
-  positionAddonButtonOnBorder(self)
-  if self.UnlockHighlight then self:UnlockHighlight() end
+  dragDriver = dragDriver or CreateFrame("Frame")
+  --- Follows the cursor until the drag ends, is cancelled, or the button is hidden.
+  ---@param driver Frame - Frame owning the temporary update script.
+  dragDriver:SetScript("OnUpdate", function(driver)
+    if not self.isDraggingOnSquareBorder then
+      driver:SetScript("OnUpdate", nil)
+    elseif not self:IsVisible() then
+      -- Hidden frames might never receive OnDragStop.
+      onAddonButtonDragStop(self)
+    else
+      onAddonButtonDragUpdate(self)
+    end
+  end)
 end
 
 --- Adds drag hooks to an addon button once.
@@ -2114,8 +2135,6 @@ local function enableAddonButtonDragging(button)
     button:RegisterForDrag("LeftButton")
     button:HookScript("OnDragStart", onAddonButtonDragStart)
     button:HookScript("OnDragStop", onAddonButtonDragStop)
-    -- Run after the addon's own drag updater so its saved position and cleanup remain intact.
-    button:HookScript("OnUpdate", onAddonButtonDragUpdate)
   end
 end
 
