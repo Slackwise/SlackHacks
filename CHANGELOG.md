@@ -1,5 +1,10 @@
 # SlackHacks Changelog
 
+## v57
+
+### Minimap
+- Fixed addon icons not dragging smoothly around the square minimap border.
+
 ## v56
 
 ### Reminders

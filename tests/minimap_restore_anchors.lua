@@ -145,7 +145,13 @@ local function frame(name)
   --- Set an original addon script.
   ---@param event string
   ---@param script function|nil
-  function result:SetScript(event, script) self.scripts[event] = script end
+  function result:SetScript(event, script)
+    self.scripts[event] = script
+    self.hooks[event] = nil -- The client discards earlier HookScript hooks here.
+  end
+  --- Return the frame's effective visibility.
+  ---@return boolean
+  function result:IsVisible() return self.shown end
   --- Accept native drag registration.
   function result:RegisterForDrag() end
   --- Clear the actual anchors.
@@ -330,19 +336,46 @@ local function nativeUpdate(self)
   self:ClearAllPoints()
   self:SetPoint("CENTER", Minimap, "CENTER", 80, 0)
 end
-legacy:SetScript("OnDragStart", function(self) self:SetScript("OnUpdate", nativeUpdate) end)
-legacy:SetScript("OnDragStop", function(self) stopped = true; self:SetScript("OnUpdate", nil) end)
+-- Assigned directly: a real addon registers these before our hooks, which SetScript here would discard.
+legacy.scripts.OnDragStart = function(self) self:SetScript("OnUpdate", nativeUpdate) end
+legacy.scripts.OnDragStop = function(self) stopped = true; self:SetScript("OnUpdate", nil) end
 --- Return a cursor position scaled relative to the square border.
 ---@return number, number
 function GetCursorPosition() return 300, 450 end
+local driver
+--- Capture the module's drag driver frame.
+---@return table
+function CreateFrame()
+  driver = frame("DragDriver")
+  return driver
+end
 runScript(legacy, "OnDragStart")
+--- Follow a moving cursor over several frames, with the addon's updater running last or first.
+for _, cursor in ipairs({ { 300, 450 }, { -300, 0 }, { 0, -450 } }) do
+  --- Return the current mocked cursor position.
+  ---@return number, number
+  function GetCursorPosition() return cursor[1], cursor[2] end
+  runScript(legacy, "OnUpdate")
+  runScript(driver, "OnUpdate")
+  assertOnBorder(legacy)
+  assert(math.abs(legacy.db.minimapPos - math.deg(math.atan2(cursor[2], cursor[1])) % 360) < 0.000001,
+    "Dragged icons must follow the cursor every frame")
+end
+assert(updates == 3 and legacy.scripts.OnUpdate == nativeUpdate)
 runScript(legacy, "OnUpdate")
-assert(updates == 1 and legacy.scripts.OnUpdate == nativeUpdate)
-assertOnBorder(legacy)
-assert(math.abs(legacy.db.minimapPos - math.deg(math.atan2(300, 200))) < 0.000001)
 runScript(legacy, "OnDragStop")
 assert(stopped and legacy.scripts.OnUpdate == nil and not legacy.isDraggingOnSquareBorder)
+assert(driver.scripts.OnUpdate == nil and legacy.db.minimapPos == 270,
+  "Releasing must stop tracking and keep the border angle")
 assertOnBorder(legacy)
+
+runScript(legacy, "OnDragStart")
+legacy.shown = false
+runScript(driver, "OnUpdate")
+assert(driver.scripts.OnUpdate == nil and not legacy.isDraggingOnSquareBorder,
+  "Hiding a dragged icon must end the drag")
+legacy.shown = true
+legacy:SetScript("OnUpdate", nil)
 
 SlackHacks.db.profile.minimap.shape = "circle"
 enableButtonStacking(legacy, false)
